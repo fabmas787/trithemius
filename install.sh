@@ -79,6 +79,12 @@ pip install -r "$SCRIPT_DIR/requirements.txt"
 
 echo -e "  ${GREEN}✓ Dependencies check completed.${NC}"
 
+echo -e "  Building optional native acceleration libraries (non-fatal if compiler unavailable)..."
+"$VENV_DIR/bin/python" -c "from ciphers.native_accel import compile_native_dylib; print('  Native C99 engine:', 'built' if compile_native_dylib() else 'skipped (Python/NumPy fallback)')" || true
+if [ "$(uname -s)" = "Darwin" ]; then
+    "$VENV_DIR/bin/python" -c "from ciphers.metal_accel import compile_metal_dylib; print('  Apple Metal engine:', 'built' if compile_metal_dylib() else 'skipped (CPU fallback)')" || true
+fi
+
 echo -e "\n${BOLD}${GREEN}======================================================================${NC}"
 echo -e "${BOLD}${GREEN}                   SETUP COMPLETED SUCCESSFULLY!                      ${NC}"
 echo -e "${BOLD}${GREEN}======================================================================${NC}"

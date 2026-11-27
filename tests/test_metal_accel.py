@@ -128,6 +128,23 @@ class TestMetalAcceleration(unittest.TestCase):
             self.assertEqual(bm["combinations_tested"], 10000)
             self.assertGreater(bm["combinations_per_second"], 0.0)
 
+    def test_missing_metal_dylib_resilience(self):
+        """Verify is_metal_available() returns False cleanly when metal_engine.dylib is missing and cannot compile."""
+        import ciphers.metal_accel as metal_accel
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_dylib = os.path.join(tmp, "missing_metal_engine.dylib")
+            orig_lib = metal_accel._LIB
+            orig_avail = metal_accel._METAL_AVAILABLE
+            try:
+                metal_accel._LIB = None
+                metal_accel._METAL_AVAILABLE = None
+                with patch.object(metal_accel, "DYLIB_PATH", missing_dylib), \
+                     patch.object(metal_accel, "compile_metal_dylib", return_value=False):
+                    self.assertFalse(metal_accel.is_metal_available())
+            finally:
+                metal_accel._LIB = orig_lib
+                metal_accel._METAL_AVAILABLE = orig_avail
+
 
 class TestNeuralEngineAcceleration(unittest.TestCase):
 

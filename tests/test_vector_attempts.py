@@ -139,5 +139,19 @@ class TestVectorAttemptsTracking(unittest.TestCase):
         self.assertIn("tested_words_count", res["stats"])
 
 
+class TestFreshCloneLedgerInit(unittest.TestCase):
+    def test_fresh_clone_missing_db_initializes_cleanly(self):
+        """Verify agents/ledger initializes cleanly when vectordb/ledger.sqlite3 does not yet exist."""
+        from agents.ledger import count_attempts, has_been_tried
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh_db = os.path.join(tmp, "vectordb", "ledger.sqlite3")
+            with patch.dict(os.environ, {"TRITHEMIUS_LEDGER_DB": fresh_db}):
+                self.assertEqual(count_attempts(db_path=fresh_db), 0)
+                self.assertFalse(has_been_tried("56", "vigenere", "WISDOM", db_path=fresh_db))
+                self.assertTrue(os.path.exists(fresh_db))
+                self.assertTrue(record_attempt("56", "WISDOM", method="UNIT_TEST", score=-2.5, passed=True))
+                self.assertEqual(count_attempts(db_path=fresh_db), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

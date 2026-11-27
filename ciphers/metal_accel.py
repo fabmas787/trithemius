@@ -34,10 +34,13 @@ _METAL_AVAILABLE: Optional[bool] = None
 
 def compile_metal_dylib() -> bool:
     """Compile the Metal Objective-C compute engine into a shared library using system clang."""
+    if sys.platform != "darwin":
+        return False
     if not os.path.exists(SOURCE_PATH):
         logger.warning(f"Metal engine source file not found at {SOURCE_PATH}")
         return False
-    
+
+    tmp_dylib = os.path.join(CURRENT_DIR, f".metal_engine_{os.getpid()}.dylib")
     cmd = [
         "clang",
         "-shared",
@@ -46,15 +49,23 @@ def compile_metal_dylib() -> bool:
         "-framework", "Foundation",
         "-framework", "Accelerate",
         "-O3",
-        "-o", DYLIB_PATH,
+        "-o", tmp_dylib,
         SOURCE_PATH
     ]
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, check=True)
+        subprocess.run(cmd, capture_output=True, text=True, check=True)
+        if os.path.exists(tmp_dylib):
+            os.replace(tmp_dylib, DYLIB_PATH)
         return os.path.exists(DYLIB_PATH)
     except Exception as e:
         logger.warning(f"Compilation of Metal engine failed: {e}")
         return False
+    finally:
+        if os.path.exists(tmp_dylib):
+            try:
+                os.remove(tmp_dylib)
+            except OSError:
+                pass
 
 
 def _load_metal_lib() -> Optional[ctypes.CDLL]:

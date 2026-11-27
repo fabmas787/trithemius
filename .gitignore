@@ -3,6 +3,9 @@ __pycache__/
 *.py[cod]
 *$py.class
 *.so
+*.dylib
+ciphers/*.dylib
+ciphers/*.so
 .pytest_cache/
 .coverage
 htmlcov/
@@ -18,6 +21,7 @@ htmlcov/
 
 # Operating System metadata
 .DS_Store
+**/.DS_Store
 .DS_Store?
 ._*
 .Spotlight-V100
@@ -25,11 +29,17 @@ htmlcov/
 ehthumbs.db
 Thumbs.db
 
-# Database WAL, SHM, and backup files (keep primary .sqlite3 tracked)
+# Database, WAL, SHM, journal, and backup files
 *.sqlite3-wal
 *.sqlite3-shm
+*.sqlite3-journal
 *.sqlite3.bak*
 *.bak
+vectordb/ledger.sqlite3
+vectordb/*.sqlite3
+vectordb/*.sqlite3-*
+vectordb/*.bak
+!vectordb/.gitkeep
 
 # Temporary and build artifacts
 *.tmp
