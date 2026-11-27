@@ -48,5 +48,34 @@ class TestGoldenMasterNormalization(unittest.TestCase):
         self.assertIn("real output", normalize(raw))
 
 
+class TestBenchmarkCLIExecution(unittest.TestCase):
+    """Ensure standalone scripts/benchmark.py CLI runs without TypeError or repo writes."""
+
+    def test_benchmark_cli_runs_isolated(self) -> None:
+        import subprocess
+        import tempfile
+
+        script_path = os.path.join(BASE_DIR, "scripts", "benchmark.py")
+        hist_path = os.path.join(BASE_DIR, "vectordb", "bench_history.jsonl")
+        before_size = os.path.getsize(hist_path) if os.path.exists(hist_path) else -1
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            env = {**os.environ, "TRITHEMIUS_BENCH_DIR": tmpdir}
+            proc = subprocess.run(
+                [sys.executable, script_path],
+                cwd=BASE_DIR,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, f"stderr={proc.stderr}\nstdout={proc.stdout}")
+            self.assertIn("TRITHEMIUS PERFORMANCE BENCHMARK", proc.stdout)
+            self.assertTrue(os.path.isfile(os.path.join(tmpdir, "bench_history.jsonl")))
+
+        after_size = os.path.getsize(hist_path) if os.path.exists(hist_path) else -1
+        self.assertEqual(before_size, after_size)
+
+
 if __name__ == "__main__":
     unittest.main()

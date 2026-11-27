@@ -103,12 +103,16 @@ class SystemService:
         import scripts.benchmark as bench_module
         if profile:
             import cProfile, pstats
+            pstats_path = bench_module.get_profile_pstats()
+            pstats_dir = os.path.dirname(pstats_path)
+            if pstats_dir:
+                os.makedirs(pstats_dir, exist_ok=True)
             pr = cProfile.Profile()
             pr.enable()
             bench_module.run_benchmark()
             pr.disable()
-            pr.dump_stats(bench_module.PROFILE_PSTATS)
-            print(f"[+] Saved cProfile stats to: {bench_module.PROFILE_PSTATS}")
+            pr.dump_stats(pstats_path)
+            print(f"[+] Saved cProfile stats to: {pstats_path}")
             print("\n=== Top 20 Hotspots by Cumulative Time ===")
             ps = pstats.Stats(pr).sort_stats(pstats.SortKey.CUMULATIVE)
             ps.print_stats(20)

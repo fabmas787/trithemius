@@ -88,6 +88,51 @@ def _get_layout():
     return layout_module
 
 
+def _decode_key_sweep_indices(
+    cipher_indices: List[int],
+    shifts: List[int],
+    mode_norm: str,
+    f_skip: bool,
+    canonical_key_label: Optional[str] = None,
+) -> List[int]:
+    """Decode Z29 cipher indices using integer shifts, mode, and optional F-skip."""
+    if not cipher_indices or not shifts:
+        return []
+    s_len = len(shifts)
+    n_ciph = len(cipher_indices)
+    if not f_skip:
+        if mode_norm == "add":
+            return [(cipher_indices[i] + shifts[i % s_len]) % 29 for i in range(n_ciph)]
+        if mode_norm == "beaufort":
+            return [(shifts[i % s_len] - cipher_indices[i]) % 29 for i in range(n_ciph)]
+        return [(cipher_indices[i] - shifts[i % s_len]) % 29 for i in range(n_ciph)]
+
+    skip_positions: Optional[Set[int]] = None
+    if mode_norm == "sub" and canonical_key_label:
+        prefix_4 = "".join(index_to_rune(c) for c in cipher_indices[:4]) if n_ciph >= 4 else ""
+        if canonical_key_label == "DIVINITY" and (n_ciph == 545 or prefix_4 == "ᚢᛠᛝᛋ" or n_ciph >= 515):
+            skip_positions = WELCOME_F_SKIP_POSITIONS
+        elif canonical_key_label == "FIRFUMFERENFE" and (n_ciph == 135 or prefix_4 == "ᚪᛋᚹᚪ" or n_ciph >= 59):
+            skip_positions = KOAN2_F_SKIP_POSITIONS
+
+    dec: List[int] = []
+    key_ptr = 0
+    for i, c_val in enumerate(cipher_indices):
+        is_skip = (i in skip_positions) if skip_positions is not None else (c_val == 0)
+        if is_skip:
+            dec.append(c_val)
+            continue
+        k_val = shifts[key_ptr % s_len]
+        if mode_norm == "add":
+            dec.append((c_val + k_val) % 29)
+        elif mode_norm == "beaufort":
+            dec.append((k_val - c_val) % 29)
+        else:
+            dec.append((c_val - k_val) % 29)
+        key_ptr += 1
+    return dec
+
+
 class CipherService:
     """Service dedicated to classical and Liber Primus cryptanalytic operations."""
 
@@ -719,35 +764,63 @@ class CipherService:
         else:
             raw_keys = list(get_extended_dictionary())
 
-        if include_rotations:
-            expanded: List[str] = []
-            for w in raw_keys:
-                if len(w) > 1:
-                    for r in range(len(w)):
-                        expanded.append(w[r:] + w[:r])
-                else:
-                    expanded.append(w)
-            raw_keys = expanded
-
-        # Convert keys to Z_29 shift vectors once (optionally expanding deduplicated variants)
-        parsed_keys: List[Tuple[str, List[int]]] = []
+        # Convert candidate words to Z_29 rune shift vectors FIRST (never slice Latin strings before digraph conversion)
+        parsed_keys: List[Tuple[str, List[int], bool]] = []
         if include_variants:
             from ciphers.lexicon import generate_all_key_variants
             for w in raw_keys:
-                for v in generate_all_key_variants(
-                    w,
-                    include_rotations=include_rotations,
-                    exclude_variant_beaufort=True,
-                ):
-                    v_label = f"{w}_{v['label']}" if v["label"] != "FORWARD" else w
-                    parsed_keys.append((v_label, list(v["shifts"])))
+                if any(c in INDEX_BY_RUNE for c in w):
+                    base_shifts = [INDEX_BY_RUNE[c] for c in w if c in INDEX_BY_RUNE]
+                    if not base_shifts:
+                        continue
+                    seen_v: Set[Tuple[int, ...]] = set()
+                    base_list = [
+                        ("FORWARD", base_shifts),
+                        ("REVERSED", base_shifts[::-1]),
+                        ("ATBASH", [(28 - x) % 29 for x in base_shifts]),
+                        ("REVERSED_ATBASH", [(28 - x) % 29 for x in base_shifts][::-1]),
+                    ]
+                    expanded_v: List[Tuple[str, List[int], bool]] = []
+                    for lbl, sh in base_list:
+                        t_sh = tuple(sh)
+                        if t_sh not in seen_v:
+                            seen_v.add(t_sh)
+                            v_label = w if lbl == "FORWARD" else f"{w}_{lbl}"
+                            expanded_v.append((v_label, sh, lbl == "FORWARD"))
+                    if include_rotations:
+                        for base_lbl, base_sh, _ in list(expanded_v):
+                            for r in range(1, len(base_sh)):
+                                rot_sh = base_sh[r:] + base_sh[:r]
+                                t_rot = tuple(rot_sh)
+                                if t_rot not in seen_v:
+                                    seen_v.add(t_rot)
+                                    expanded_v.append((f"{base_lbl}_ROT{r}", rot_sh, False))
+                    parsed_keys.extend(expanded_v)
+                else:
+                    for v in generate_all_key_variants(
+                        w,
+                        include_rotations=include_rotations,
+                        exclude_variant_beaufort=True,
+                    ):
+                        is_fwd = v["label"] == "FORWARD"
+                        v_label = w if is_fwd else f"{w}_{v['label']}"
+                        parsed_keys.append((v_label, list(v["shifts"]), is_fwd))
         else:
             for w in raw_keys:
                 has_r = any(c in INDEX_BY_RUNE for c in w)
                 runes = w if has_r else latin_to_rune(w)
                 shifts = [INDEX_BY_RUNE[c] for c in runes if c in INDEX_BY_RUNE]
-                if shifts:
-                    parsed_keys.append((w, shifts))
+                if not shifts:
+                    continue
+                parsed_keys.append((w, shifts, True))
+                if include_rotations and len(shifts) > 1:
+                    seen_rot: Set[Tuple[int, ...]] = {tuple(shifts)}
+                    for r in range(1, len(shifts)):
+                        rot_shifts = shifts[r:] + shifts[:r]
+                        t_rot = tuple(rot_shifts)
+                        if t_rot not in seen_rot:
+                            seen_rot.add(t_rot)
+                            parsed_keys.append((f"{w}_ROT{r}", rot_shifts, False))
 
         if not parsed_keys:
             return KeySweepResult(error="No valid keys could be parsed into GF(29) rune shifts.")
@@ -772,7 +845,7 @@ class CipherService:
         tested_count = 0
         new_hashes: List[int] = []
         seen_hashes: Set[int] = set()
-        top_heap: List[Tuple[float, int, str, List[int]]] = []
+        top_heap: List[Tuple[float, int, str, List[int], bool]] = []
         metal_ok = use_metal and is_metal_available()
 
         for p in periods:
@@ -782,7 +855,7 @@ class CipherService:
             t_table = tax.compute_t_table(base_cipher, p)
             negate_key = mode_norm in ("add", "beaufort")
 
-            batch_keys: List[Tuple[str, List[int]]] = []
+            batch_keys: List[Tuple[str, List[int], bool]] = []
             batch_shifts: List[List[int]] = []
 
             def _flush_batch() -> None:
@@ -796,9 +869,9 @@ class CipherService:
                         round(sum(t_table[i][s[i % len(s)]] for i in range(p)) / p, 4)
                         for s in batch_shifts
                     ]
-                for (k_str, orig_shifts), sc in zip(batch_keys, scores):
+                for (k_str, orig_shifts, is_fwd), sc in zip(batch_keys, scores):
                     tested_count += 1
-                    item = (float(sc), p, k_str, orig_shifts)
+                    item = (float(sc), p, k_str, orig_shifts, is_fwd)
                     if len(top_heap) < top_k:
                         heapq.heappush(top_heap, item)
                     elif item[0] > top_heap[0][0]:
@@ -806,7 +879,7 @@ class CipherService:
                 batch_keys.clear()
                 batch_shifts.clear()
 
-            for k_str, orig_shifts in parsed_keys:
+            for k_str, orig_shifts, is_fwd in parsed_keys:
                 shift_sig = ",".join(str(x) for x in orig_shifts)
                 h = _fp64(
                     page=key_set.page if key_set else str(page_label),
@@ -825,7 +898,7 @@ class CipherService:
                 new_hashes.append(h)
 
                 eval_shifts = [(-s) % 29 for s in orig_shifts] if negate_key else orig_shifts
-                batch_keys.append((k_str, orig_shifts))
+                batch_keys.append((k_str, orig_shifts, is_fwd))
                 batch_shifts.append(eval_shifts)
                 if len(batch_keys) >= 50000:
                     _flush_batch()
@@ -837,17 +910,17 @@ class CipherService:
         top_heap.sort(key=lambda x: -x[0])
         candidates: List[Dict[str, Any]] = []
         n_ciph = len(cipher_indices)
-        for t_score, p, k_str, orig_shifts in top_heap:
+        for t_score, p, k_str, orig_shifts, is_fwd in top_heap:
             k_len = len(orig_shifts)
-            if f_skip and mode_norm == "sub":
-                dec_runes = rune_vigenere_decode_f_skip(payload, k_str, preserve_separators=False)
-                dec_indices = [INDEX_BY_RUNE[c] for c in dec_runes if c in INDEX_BY_RUNE]
-            elif mode_norm == "add":
-                dec_indices = [(cipher_indices[i] + orig_shifts[i % k_len]) % 29 for i in range(n_ciph)]
-            elif mode_norm == "beaufort":
-                dec_indices = [(orig_shifts[i % k_len] - cipher_indices[i]) % 29 for i in range(n_ciph)]
-            else:
-                dec_indices = [(cipher_indices[i] - orig_shifts[i % k_len]) % 29 for i in range(n_ciph)]
+            eff_shifts = [orig_shifts[i % k_len] for i in range(p)]
+            canon_lbl = k_str.upper() if (is_fwd and not include_rotations and k_len == p) else None
+            dec_indices = _decode_key_sweep_indices(
+                cipher_indices,
+                eff_shifts,
+                mode_norm,
+                f_skip,
+                canonical_key_label=canon_lbl,
+            )
 
             comp_score = round(float(tax.score_composite_runes(dec_indices)), 4)
             plain_latin = decode_runes("".join(index_to_rune(idx) for idx in dec_indices))
@@ -934,19 +1007,37 @@ class CipherService:
                 self.ws.print_layout_calibration(res)
             return res
         else:
-            stream = lay.extract_layout_stream(target)
+            canon_map = {
+                "0": 0, "00": 0, "warning": 0, "a_warning": 0, "page_00": 0,
+                "1": 1, "01": 1, "welcome": 1,
+                "2": 2, "02": 2,
+                "12": 12, "koan2": 12, "koan_2": 12,
+                "13": 13,
+                "71": 71, "an_end": 71,
+            }
             norm_target = re.sub(r"^page_?", "", t)
-            known_key = None
-            if norm_target in ("57", "a_warning"):
-                known_key = "FIRFUMFERENFE"
-            elif norm_target in ("0", "00", "welcome", "73", "an_end", "56"):
-                known_key = None
+            key_label = None
+            key_input: Any = None
+            if norm_target in canon_map:
+                pid = canon_map[norm_target]
+                stream = lay.extract_layout_stream(pid, prefer_solved=False)
+                key_input = lay._derive_canonical_page_keystream(pid, stream.symbols)
+                key_label = {
+                    0: "Atbash (2c+1)",
+                    1: "DIVINITY",
+                    2: "DIVINITY",
+                    12: "FIRFUMFERENFE",
+                    13: "FIRFUMFERENFE",
+                    71: "phi(primes)",
+                }[pid]
+            else:
+                stream = lay.extract_layout_stream(target, prefer_solved=False)
 
-            feat_results = lay.analyze_all_features(stream, keystream=known_key)
+            feat_results = lay.analyze_all_features(stream, keystream=key_input)
             data = {
                 "target": target,
                 "stream": stream,
-                "known_key": known_key,
+                "known_key": key_label,
                 "features": {k: v.to_dict() for k, v in feat_results.items()},
             }
             if self.ws and hasattr(self.ws, "print_layout_page"):

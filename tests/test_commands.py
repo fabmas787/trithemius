@@ -155,6 +155,91 @@ class TestCommandSpecParity(unittest.TestCase):
             self.assertEqual(res3["skipped_dedup"], 0)
             self.assertEqual(res3["tested_count"], 3)
 
+    def test_key_sweep_rotations_variants_fskip_and_period_parity(self):
+        import tempfile
+        from ciphers.agrippa import INDEX_BY_RUNE, decode_runes, latin_to_rune, index_to_rune
+        from ciphers.interrupter import rune_vigenere_encode_f_skip
+        from ciphers.lexicon import word_to_rune_indices
+        from ciphers.taxonomy import compute_t_table
+
+        # 1. Digraph rotation safety: rotating "THING" (runes TH, I, NG) must preserve digraphs, not slice Latin -> HINGT
+        plain = "WELCOME PILGRIMS"
+        ct_digraph_runes = []
+        thing_rot1 = word_to_rune_indices("THING")  # [TH, I, NG]
+        rot_shifts = thing_rot1[1:] + thing_rot1[:1]
+        p_idx = [INDEX_BY_RUNE[c] for c in latin_to_rune(plain) if c in INDEX_BY_RUNE]
+        ct_digraph_indices = [(p_idx[i] + rot_shifts[i % len(rot_shifts)]) % 29 for i in range(len(p_idx))]
+        ct_digraph = "".join(index_to_rune(x) for x in ct_digraph_indices)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wl_path = os.path.join(tmpdir, "digraph.txt")
+            db_path = os.path.join(tmpdir, "ledger.sqlite3")
+            with open(wl_path, "w", encoding="utf-8") as f:
+                f.write("THING\n")
+
+            res_rot = self.ws.run_key_sweep(
+                ct_digraph, wordlist_path=wl_path, mode="sub", period=len(rot_shifts),
+                include_rotations=True, include_variants=False, use_metal=False, dedup_db_path=db_path
+            )
+            top_plains = [c["plaintext"] for c in res_rot["candidates"]]
+            self.assertTrue(any("WELCOME" in p for p in top_plains), f"Expected rune-level rotation match, got {res_rot['candidates']}")
+
+            # 2. Variants + f_skip must pass numeric shifts (e.g. ATBASH of F-FREE key) and not key label string
+            plain_f = "FINDPATH"
+            div_atbash_shifts = [(28 - s) % 29 for s in word_to_rune_indices("DIVINITY")]
+            ct_f_sub, _ = rune_vigenere_encode_f_skip(plain_f, div_atbash_shifts, preserve_separators=False)
+            with open(wl_path, "w", encoding="utf-8") as f:
+                f.write("DIVINITY\n")
+            res_var_fskip = self.ws.run_key_sweep(
+                ct_f_sub, wordlist_path=wl_path, mode="sub", period=8,
+                f_skip=True, include_variants=True, use_metal=False, force=True, dedup_db_path=db_path
+            )
+            atbash_cands = [c for c in res_var_fskip["candidates"] if c["key"] == "DIVINITY_ATBASH"]
+            self.assertEqual(len(atbash_cands), 1)
+            self.assertEqual(atbash_cands[0]["plaintext"], decode_runes(latin_to_rune(plain_f), preserve_punctuation=False))
+
+            # 3. f_skip must be honored in add and beaufort modes
+            base_shifts = word_to_rune_indices("TRVTH")
+            p_f_idx = [INDEX_BY_RUNE[c] for c in latin_to_rune(plain_f) if c in INDEX_BY_RUNE]
+            for enc_mode in ("add", "beaufort"):
+                ct_m = []
+                kp = 0
+                for pv in p_f_idx:
+                    if pv == 0:
+                        ct_m.append(0)
+                    else:
+                        kv = base_shifts[kp % len(base_shifts)]
+                        # For decode(add) = (c + k), encode is (p - k); for decode(beaufort) = (k - c), encode is (k - p)
+                        cv = (pv - kv) % 29 if enc_mode == "add" else (kv - pv) % 29
+                        ct_m.append(cv)
+                        kp += 1
+                ct_m_str = "".join(index_to_rune(x) for x in ct_m)
+                with open(wl_path, "w", encoding="utf-8") as f:
+                    f.write("TRVTH\n")
+                res_m = self.ws.run_key_sweep(
+                    ct_m_str, wordlist_path=wl_path, mode=enc_mode, period=len(base_shifts),
+                    f_skip=True, use_metal=False, force=True, dedup_db_path=db_path
+                )
+                self.assertEqual(
+                    res_m["candidates"][0]["plaintext"],
+                    decode_runes(latin_to_rune(plain_f), preserve_punctuation=False),
+                    f"f_skip failed for mode={enc_mode}",
+                )
+
+            # 4. Differential T-table vs finalized decryption period alignment when len(orig_shifts) != p
+            with open(wl_path, "w", encoding="utf-8") as f:
+                f.write("WISDOM\n")  # 6 runes vs period=8
+            res_p8 = self.ws.run_key_sweep(
+                ct_digraph, wordlist_path=wl_path, mode="sub", period=8,
+                use_metal=False, force=True, dedup_db_path=db_path
+            )
+            t_tab = compute_t_table(ct_digraph_indices, 8)
+            w_shifts = word_to_rune_indices("WISDOM")
+            expected_t = round(sum(t_tab[i][w_shifts[i % len(w_shifts)]] for i in range(8)) / 8, 4)
+            self.assertAlmostEqual(res_p8["candidates"][0]["t_score"], expected_t, places=4)
+            expected_dec = "".join(index_to_rune((ct_digraph_indices[i] - w_shifts[(i % 8) % len(w_shifts)]) % 29) for i in range(len(ct_digraph_indices)))
+            self.assertEqual(res_p8["candidates"][0]["plaintext"], decode_runes(expected_dec, preserve_punctuation=False))
+
     def test_help_crack_explains_flags_and_key_sweep(self):
         import io
         from contextlib import redirect_stdout

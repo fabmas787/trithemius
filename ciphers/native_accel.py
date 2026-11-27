@@ -24,9 +24,10 @@ _LOAD_ATTEMPTED = False
 
 
 def compile_native_dylib() -> bool:
-    """Compile native_engine.c into native_engine.dylib using system clang."""
+    """Compile native_engine.c into native_engine.dylib atomically using system clang."""
     if not os.path.exists(SOURCE_PATH):
         return False
+    tmp_dylib = f"{DYLIB_PATH}.{os.getpid()}.tmp"
     cmd = [
         "clang",
         "-O3",
@@ -36,15 +37,23 @@ def compile_native_dylib() -> bool:
         "-Wextra",
         "-lm",
         "-o",
-        DYLIB_PATH,
+        tmp_dylib,
         SOURCE_PATH,
     ]
     try:
         subprocess.run(cmd, capture_output=True, text=True, check=True)
+        if os.path.exists(tmp_dylib):
+            os.replace(tmp_dylib, DYLIB_PATH)
         return os.path.exists(DYLIB_PATH)
     except Exception as exc:
         logger.debug(f"Native C engine compilation skipped/failed: {exc}")
         return False
+    finally:
+        if os.path.exists(tmp_dylib):
+            try:
+                os.remove(tmp_dylib)
+            except OSError:
+                pass
 
 
 def _load_native_lib() -> Optional[ctypes.CDLL]:

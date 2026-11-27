@@ -214,9 +214,84 @@ int32_t sliding_entropy_bytes(
     return 0;
 }
 
+#define U32_HASH(k) (((uint32_t)(k) * 2654435761u) & 4095u)
+
+/*
+ * Find existing occupied slot or insert into EMPTY slot.
+ * Precondition: live distinct keys <= 2048 < 4096 (load <= 0.5),
+ * so an EMPTY slot (used[idx] == 0) is strictly guaranteed to exist.
+ */
+static inline int32_t u32_find_or_insert(
+    uint32_t *keys,
+    uint32_t *counts,
+    uint8_t *used,
+    uint32_t k
+) {
+    uint32_t idx = U32_HASH(k);
+    for (uint32_t p = 0; p < 4096u; ++p) {
+        if (used[idx] == 0u) {
+            used[idx] = 1u;
+            keys[idx] = k;
+            counts[idx] = 0u;
+            return (int32_t)idx;
+        }
+        if (keys[idx] == k) {
+            return (int32_t)idx;
+        }
+        idx = (idx + 1u) & 4095u;
+    }
+    return -1;
+}
+
+static inline int32_t u32_find_slot(
+    const uint32_t *keys,
+    const uint8_t *used,
+    uint32_t k
+) {
+    uint32_t idx = U32_HASH(k);
+    for (uint32_t p = 0; p < 4096u; ++p) {
+        if (used[idx] == 0u) {
+            return -1;
+        }
+        if (keys[idx] == k) {
+            return (int32_t)idx;
+        }
+        idx = (idx + 1u) & 4095u;
+    }
+    return -1;
+}
+
+/*
+ * Knuth Algorithm R (Backward-Shift Deletion): removes occupied slot `i`
+ * with zero tombstones, preserving probe-chain invariants and O(1) lookup.
+ */
+static inline void u32_delete_slot(
+    uint32_t *keys,
+    uint32_t *counts,
+    uint8_t *used,
+    uint32_t i
+) {
+    used[i] = 0u;
+    counts[i] = 0u;
+    uint32_t j = (i + 1u) & 4095u;
+    while (used[j] != 0u) {
+        uint32_t h = U32_HASH(keys[j]);
+        if (((i - h) & 4095u) < ((j - h) & 4095u)) {
+            keys[i] = keys[j];
+            counts[i] = counts[j];
+            used[i] = 1u;
+            used[j] = 0u;
+            counts[j] = 0u;
+            i = j;
+        }
+        j = (j + 1u) & 4095u;
+    }
+}
+
 /*
  * O(1) incremental sliding-window Shannon entropy over UTF-32LE codepoints.
- * Uses a 4096-slot open-addressing hash table (supports window_size <= 2048).
+ * Uses a 4096-slot open-addressing hash table with Knuth backward-shift
+ * deletion (supports window_size <= 2048 and unbounded distinct codepoints).
  * Returns 0 on success, -1 if window_size > 2048 or invalid args.
  */
 int32_t sliding_entropy_u32(
@@ -226,7 +301,7 @@ int32_t sliding_entropy_u32(
     size_t step,
     double *out_entropies
 ) {
-    if (!data || !out_entropies || window_size == 0 || step == 0 || data_len < window_size || window_size > 2048) {
+    if (!data || !out_entropies || window_size == 0 || step == 0 || data_len < window_size || window_size > 2048u) {
         return -1;
     }
 
@@ -244,17 +319,12 @@ int32_t sliding_entropy_u32(
     uint8_t used[4096];
     memset(used, 0, sizeof(used));
 
-    #define U32_HASH(k) (((k) * 2654435761u) & 4095u)
-    #define U32_FIND_OR_INSERT(k, slot_var) do { \
-        uint32_t _idx = U32_HASH(k); \
-        while (used[_idx] && keys[_idx] != (k)) { _idx = (_idx + 1u) & 4095u; } \
-        if (!used[_idx]) { used[_idx] = 1; keys[_idx] = (k); counts[_idx] = 0; } \
-        (slot_var) = _idx; \
-    } while (0)
-
     for (size_t j = 0; j < window_size; ++j) {
-        uint32_t sl;
-        U32_FIND_OR_INSERT(data[j], sl);
+        int32_t sl = u32_find_or_insert(keys, counts, used, data[j]);
+        if (sl < 0) {
+            free(term);
+            return -1;
+        }
         counts[sl]++;
     }
 
@@ -274,8 +344,11 @@ int32_t sliding_entropy_u32(
         if (step >= window_size) {
             memset(used, 0, sizeof(used));
             for (size_t j = 0; j < window_size; ++j) {
-                uint32_t sl;
-                U32_FIND_OR_INSERT(data[i + j], sl);
+                int32_t sl = u32_find_or_insert(keys, counts, used, data[i + j]);
+                if (sl < 0) {
+                    free(term);
+                    return -1;
+                }
                 counts[sl]++;
             }
             h = 0.0;
@@ -284,18 +357,27 @@ int32_t sliding_entropy_u32(
             }
         } else {
             for (size_t j = prev_i; j < i; ++j) {
-                uint32_t sl;
-                U32_FIND_OR_INSERT(data[j], sl);
+                int32_t sl = u32_find_slot(keys, used, data[j]);
+                if (sl < 0 || counts[sl] == 0u) {
+                    free(term);
+                    return -1;
+                }
                 uint32_t old_c = counts[sl];
-                uint32_t new_c = old_c - 1;
+                uint32_t new_c = old_c - 1u;
                 counts[sl] = new_c;
                 h += term[new_c] - term[old_c];
+                if (new_c == 0u) {
+                    u32_delete_slot(keys, counts, used, (uint32_t)sl);
+                }
             }
             for (size_t j = prev_i + window_size; j < i + window_size; ++j) {
-                uint32_t sl;
-                U32_FIND_OR_INSERT(data[j], sl);
+                int32_t sl = u32_find_or_insert(keys, counts, used, data[j]);
+                if (sl < 0) {
+                    free(term);
+                    return -1;
+                }
                 uint32_t old_c = counts[sl];
-                uint32_t new_c = old_c + 1;
+                uint32_t new_c = old_c + 1u;
                 counts[sl] = new_c;
                 h += term[new_c] - term[old_c];
             }
@@ -312,8 +394,6 @@ int32_t sliding_entropy_u32(
         out_entropies[out_idx++] = h;
     }
 
-    #undef U32_HASH
-    #undef U32_FIND_OR_INSERT
     free(term);
     return 0;
 }

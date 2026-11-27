@@ -159,7 +159,10 @@ class TestMutualInformationEstimation(unittest.TestCase):
 
 class TestSolvedPagesCalibration(unittest.TestCase):
     def test_calibrate_all_solved_pages(self):
-        """Calibration across pages 0, 56, 57, 73 produces clean negative (Outcome A) and logs to ledger."""
+        """Calibration runs on encrypted canonical pages (0, 1, 12, 71) with ky > 1 and exact round-trip recovery."""
+        from ciphers.solved_pages import solve_page, load_chunk_transcript
+        from ciphers.layout import _derive_canonical_page_keystream
+
         with tempfile.NamedTemporaryFile(suffix=".sqlite3") as tmp_db:
             db_path = tmp_db.name
             init_attempts = count_attempts("layout-carrier", db_path=db_path)
@@ -168,12 +171,28 @@ class TestSolvedPagesCalibration(unittest.TestCase):
             calib = calibrate_solved_pages(db_path=db_path, seed=42, log_to_ledger=True)
             self.assertEqual(calib["status"], "completed")
             self.assertEqual(calib["family"], "layout-carrier")
-            self.assertFalse(calib["any_significant"])
-            self.assertIn("Outcome A", calib["overall_outcome"])
 
-            # 4 solved pages * 5 features = 20 evaluations
+            # 4 canonical encrypted pages * 5 features = 20 evaluations
             self.assertEqual(calib["total_evaluations"], 20)
             self.assertEqual(len(calib["pages"]), 4)
+            self.assertEqual([p["page"] for p in calib["pages"]], [0, 1, 12, 71])
+
+            # Non-degenerate keystream cardinality (ky > 1) and round-trip plaintext recovery
+            for p_rec in calib["pages"]:
+                pid = p_rec["page"]
+                raw = load_chunk_transcript(pid)
+                stream = extract_layout_stream(raw)
+                shifts = _derive_canonical_page_keystream(pid, stream.symbols)
+                self.assertEqual(len(shifts), len(stream.symbols))
+                dec_runes = [(c - k) % 29 for c, k in zip(stream.symbols, shifts)]
+
+                solved_id = {0: "page_00", 1: "welcome", 12: "koan_2", 71: "an_end"}[pid]
+                canonical = solve_page(solved_id, preserve_separators=False)
+                expected_idx = [INDEX_BY_RUNE[r] for r in canonical["decrypted_runes"] if r in INDEX_BY_RUNE][:len(dec_runes)]
+                self.assertEqual(dec_runes, expected_idx)
+
+                for feat_res in p_rec["features"].values():
+                    self.assertGreater(feat_res["y_cardinality"], 1)
 
             # Check ledger persistence without double-counting legacy attempts table
             logged_attempts = count_attempts("layout-carrier", db_path=db_path)

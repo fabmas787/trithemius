@@ -32,6 +32,7 @@ from ciphers.native_accel import (
     is_native_available,
     native_rk_scan_z29,
     native_sliding_entropy_bytes,
+    native_sliding_entropy_text,
 )
 from ciphers.running_key import scan_keystream, scan_reference_file
 from ciphers.taxonomy import (
@@ -132,6 +133,42 @@ class TestDifferentialAccel(unittest.TestCase):
         fast = sliding_window_entropy(text, window_size=128, step=32)
         for (_, r_val), (_, f_val) in zip(ref, fast):
             self.assertAlmostEqual(r_val, f_val, delta=1e-4)
+
+    def test_sliding_entropy_u32_high_cardinality_no_hang_and_window_guard(self):
+        if not is_native_available():
+            self.skipTest("C99 native_engine.dylib unavailable")
+        # > 5,000 unique UTF-32 codepoints with overlapping windows (step=1 < window_size=64)
+        # Previously caused an infinite hang in used[4096] when slots were never freed on eviction.
+        text_6000 = "".join(chr(0x4E00 + i) for i in range(6000))
+        t0 = time.perf_counter()
+        native_vals = native_sliding_entropy_text(text_6000, window_size=64, step=1)
+        elapsed = time.perf_counter() - t0
+        self.assertIsNotNone(native_vals)
+        self.assertLess(elapsed, 1.0, f"sliding_entropy_u32 too slow / hung: {elapsed:.2f}s")
+        expected_len = len(text_6000) - 64 + 1
+        self.assertEqual(len(native_vals), expected_len)
+        # Every window has 64 distinct codepoints => exact H = log2(64) = 6.0 bits
+        self.assertLess(max(abs(v - 6.0) for v in native_vals), 1e-9)
+
+        # Repeated cyclic >4096 distinct codepoints across non-uniform windows
+        rng = random.Random(3301)
+        pool = [chr(0x4E00 + i) for i in range(5200)]
+        mixed = "".join(rng.choice(pool) for _ in range(6500))
+        mixed_vals = native_sliding_entropy_text(mixed, window_size=64, step=1)
+        self.assertIsNotNone(mixed_vals)
+        for idx in (0, len(mixed_vals) // 2, len(mixed_vals) - 1):
+            win = mixed[idx:idx + 64]
+            counts = {}
+            for ch in win:
+                counts[ch] = counts.get(ch, 0) + 1
+            exact_h = -sum((c / 64.0) * math.log2(c / 64.0) for c in counts.values())
+            self.assertAlmostEqual(mixed_vals[idx], exact_h, delta=1e-9)
+
+        # window_size > 2048 must return None from C layer and degrade cleanly via Python fallback
+        big_text = ("ABCD" * 1100)[:4400]
+        self.assertIsNone(native_sliding_entropy_text(big_text, window_size=3000, step=100))
+        fallback_vals = sliding_window_entropy(big_text, window_size=3000, step=100)
+        self.assertGreater(len(fallback_vals), 0)
 
     def test_pure_python_fallback_resilience(self):
         rng = random.Random(101)

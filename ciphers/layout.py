@@ -496,6 +496,59 @@ def analyze_all_features(
     return results
 
 
+def _derive_canonical_page_keystream(page_id: int, symbols: List[int]) -> List[int]:
+    """Derive exact per-symbol Z29 decryption shift k_i = (c_i - p_i) mod 29 for canonical solved chunks."""
+    from ciphers.interrupter import KOAN2_F_SKIP_POSITIONS, WELCOME_F_SKIP_POSITIONS
+    from ciphers.kasiski import generate_primes
+
+    n = len(symbols)
+    if n == 0:
+        return []
+    if page_id == 0:
+        # Atbash: p_i = (28 - c_i) mod 29 => c_i - p_i = (2*c_i + 1) mod 29
+        return [(2 * c + 1) % 29 for c in symbols]
+    if page_id in (1, 2):
+        shifts = canonical_key_shifts("DIVINITY")
+        offset_base = 0 if page_id == 1 else 251
+        kp = 0
+        if page_id == 2:
+            kp = sum(1 for i in range(251) if i not in WELCOME_F_SKIP_POSITIONS)
+        out: List[int] = []
+        for i in range(n):
+            if (offset_base + i) in WELCOME_F_SKIP_POSITIONS:
+                out.append(0)
+            else:
+                out.append(shifts[kp % len(shifts)])
+                kp += 1
+        return out
+    if page_id in (12, 13):
+        shifts = canonical_key_shifts("FIRFUMFERENFE")
+        offset_base = 0 if page_id == 12 else 226
+        kp = 0
+        if page_id == 13:
+            kp = sum(1 for i in range(226) if i not in KOAN2_F_SKIP_POSITIONS)
+        out = []
+        for i in range(n):
+            if (offset_base + i) in KOAN2_F_SKIP_POSITIONS:
+                out.append(0)
+            else:
+                out.append(shifts[kp % len(shifts)])
+                kp += 1
+        return out
+    if page_id == 71:
+        primes = generate_primes(n + 8)
+        jp = 0
+        out = []
+        for i in range(n):
+            if i == 56:
+                out.append(0)
+            else:
+                out.append((primes[jp] - 1) % 29)
+                jp += 1
+        return out
+    raise ValueError(f"Unsupported canonical cipher calibration chunk: {page_id}")
+
+
 def calibrate_solved_pages(
     db_path: Optional[str] = None,
     seed: int = 42,
@@ -503,19 +556,18 @@ def calibrate_solved_pages(
     log_to_ledger: bool = True,
 ) -> Dict[str, Any]:
     """
-    Run layout side-channel calibration across all solved Liber Primus pages
-    (Pages 0, 56, 57, 73) against known ground-truth keystreams.
+    Run layout side-channel calibration across canonical encrypted solved Liber Primus pages
+    (Chunks 0, 1, 12, 71) against ground-truth per-symbol keystream shifts.
     Logs each evaluation to agents/ledger.py under family 'layout-carrier'.
     """
     if features is None:
         features = ["word_lengths", "line_lengths", "separators", "pos_in_words", "fehu_flags"]
 
-    # Known solved pages specifications
     solved_specs = [
-        {"page": 0, "title": "Welcome Page", "key": None, "cipher": "transliteration"},
-        {"page": 56, "title": "Loss of Innocence", "key": "DIVINITY", "cipher": "rune_vigenere"},
-        {"page": 57, "title": "A Warning", "key": "FIRFUMFERENFE", "cipher": "rune_vigenere"},
-        {"page": 73, "title": "An End", "key": None, "cipher": "transliteration"},
+        {"page": 0, "title": "A Warning", "key": "Atbash (2c+1)", "cipher": "atbash_f29"},
+        {"page": 1, "title": "Welcome (Pt 1)", "key": "DIVINITY", "cipher": "vigenere_fskip"},
+        {"page": 12, "title": "Koan 2 (Pt 1)", "key": "FIRFUMFERENFE", "cipher": "vigenere_fskip"},
+        {"page": 71, "title": "An End (56.jpg)", "key": "phi(primes)", "cipher": "totient_fskip"},
     ]
 
     calibration_records: List[Dict[str, Any]] = []
@@ -526,7 +578,8 @@ def calibrate_solved_pages(
         pid = spec["page"]
         title = spec["title"]
         key_str = spec["key"]
-        stream = extract_layout_stream(pid, prefer_solved=True)
+        stream = extract_layout_stream(pid, prefer_solved=False)
+        key_shifts = _derive_canonical_page_keystream(pid, stream.symbols)
 
         page_record = {
             "page": pid,
@@ -541,7 +594,7 @@ def calibrate_solved_pages(
             total_evaluations += 1
             res = estimate_mutual_information(
                 layout_data=stream,
-                keystream=key_str,
+                keystream=key_shifts,
                 feature_name=feat,
                 seed=seed,
             )

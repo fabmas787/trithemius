@@ -28,11 +28,40 @@ except ImportError:
     import entropy
     import taxonomy
 
-BENCH_DIR = os.environ.get("TRITHEMIUS_BENCH_DIR", os.path.join(BASE_DIR, "vectordb"))
 DB_DIR = os.path.join(BASE_DIR, "vectordb")
-HISTORY_FILE = os.path.join(BENCH_DIR, "bench_history.jsonl")
-BASELINES_FILE = os.path.join(BENCH_DIR, "bench_baselines.json")
-PROFILE_PSTATS = os.path.join(BENCH_DIR, "benchmark_profile.pstats")
+BENCH_DIR = os.environ.get("TRITHEMIUS_BENCH_DIR", DB_DIR)
+_INIT_HISTORY_FILE = os.path.join(BENCH_DIR, "bench_history.jsonl")
+_INIT_BASELINES_FILE = os.path.join(BENCH_DIR, "bench_baselines.json")
+_INIT_PROFILE_PSTATS = os.path.join(BENCH_DIR, "benchmark_profile.pstats")
+HISTORY_FILE = _INIT_HISTORY_FILE
+BASELINES_FILE = _INIT_BASELINES_FILE
+PROFILE_PSTATS = _INIT_PROFILE_PSTATS
+
+
+def get_bench_dir() -> str:
+    """Resolve active benchmark directory dynamically from TRITHEMIUS_BENCH_DIR."""
+    return os.environ.get("TRITHEMIUS_BENCH_DIR") or DB_DIR
+
+
+def get_history_file() -> str:
+    """Resolve benchmark history path, honoring dynamic env overrides and monkeypatches."""
+    if HISTORY_FILE != _INIT_HISTORY_FILE:
+        return HISTORY_FILE
+    return os.path.join(get_bench_dir(), "bench_history.jsonl")
+
+
+def get_baselines_file() -> str:
+    """Resolve benchmark baselines path, honoring dynamic env overrides and monkeypatches."""
+    if BASELINES_FILE != _INIT_BASELINES_FILE:
+        return BASELINES_FILE
+    return os.path.join(get_bench_dir(), "bench_baselines.json")
+
+
+def get_profile_pstats() -> str:
+    """Resolve benchmark pstats path, honoring dynamic env overrides and monkeypatches."""
+    if PROFILE_PSTATS != _INIT_PROFILE_PSTATS:
+        return PROFILE_PSTATS
+    return os.path.join(get_bench_dir(), "benchmark_profile.pstats")
 
 
 def time_callable(fn, *args, iterations: int = 20, warmup: int = 3, clear_cache_fn=None) -> Dict[str, float]:
@@ -100,7 +129,9 @@ def clear_agrippa_caches():
 
 def run_benchmark() -> Dict[str, Any]:
     """Run all benchmark components and return structured metrics."""
-    os.makedirs(DB_DIR, exist_ok=True)
+    bench_dir = get_bench_dir()
+    if bench_dir:
+        os.makedirs(bench_dir, exist_ok=True)
     sample_rune_page = "ᛋᚩᛗᛖ᛫ᚹᛁᛋᛞᚩᛗ᛫ᚦᛖ᛫ᛈᚱᛁᛗᛖᛋ᛫ᚪᚱᛖ᛫ᛋᚪᚳᚱᛖᛞ"
     sample_key = "DIVINITY"
     sample_num = 3301
@@ -149,7 +180,11 @@ def run_benchmark() -> Dict[str, Any]:
 
 
 def save_history_entry(results: Dict[str, Any]):
-    """Append benchmark run to vectordb/bench_history.jsonl."""
+    """Append benchmark run to vectordb/bench_history.jsonl (or TRITHEMIUS_BENCH_DIR)."""
+    hist_file = get_history_file()
+    hist_dir = os.path.dirname(hist_file)
+    if hist_dir:
+        os.makedirs(hist_dir, exist_ok=True)
     entry = {
         "timestamp": time.time(),
         "platform": platform.platform(),
@@ -157,27 +192,32 @@ def save_history_entry(results: Dict[str, Any]):
         "cpu_count": os.cpu_count(),
         "results": results,
     }
-    with open(HISTORY_FILE, "a", encoding="utf-8") as f:
+    with open(hist_file, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
 
 
-def load_baselines(baselines_file: str = BASELINES_FILE) -> Dict[str, Any]:
-    if os.path.exists(baselines_file):
+def load_baselines(baselines_file: Optional[str] = None) -> Dict[str, Any]:
+    target = baselines_file or get_baselines_file()
+    if os.path.exists(target):
         try:
-            with open(baselines_file, "r", encoding="utf-8") as f:
+            with open(target, "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception:
             return {}
     return {}
 
 
-def save_baseline(name: str, results: Dict[str, Any], baselines_file: str = BASELINES_FILE):
-    baselines = load_baselines(baselines_file=baselines_file)
+def save_baseline(name: str, results: Dict[str, Any], baselines_file: Optional[str] = None):
+    target = baselines_file or get_baselines_file()
+    target_dir = os.path.dirname(target)
+    if target_dir:
+        os.makedirs(target_dir, exist_ok=True)
+    baselines = load_baselines(baselines_file=target)
     baselines[name] = {
         "timestamp": time.time(),
         "results": results,
     }
-    with open(baselines_file, "w", encoding="utf-8") as f:
+    with open(target, "w", encoding="utf-8") as f:
         json.dump(baselines, f, indent=2)
 
 
@@ -222,40 +262,43 @@ def main():
     parser.add_argument("--profile", action="store_true", help="Run cProfile hotspot profiling")
     parser.add_argument("--save-baseline", type=str, default=None, help="Save run as tagged baseline name")
     parser.add_argument("--compare", type=str, default=None, help="Compare results against a saved baseline")
-    parser.add_argument("--skip-vector", action="store_true", help="Skip ChromaDB vector query benchmark")
-    parser.add_argument("--llm", action="store_true", help="Include LLM time-to-first-token benchmark")
     args = parser.parse_args()
 
     if args.profile:
         print("[*] Running cProfile instrumentation pass...")
+        pstats_path = get_profile_pstats()
+        pstats_dir = os.path.dirname(pstats_path)
+        if pstats_dir:
+            os.makedirs(pstats_dir, exist_ok=True)
         pr = cProfile.Profile()
         pr.enable()
-        run_benchmark(skip_vector=args.skip_vector, include_llm=args.llm)
+        run_benchmark()
         pr.disable()
-        pr.dump_stats(PROFILE_PSTATS)
-        print(f"[+] Saved cProfile stats to: {PROFILE_PSTATS}")
+        pr.dump_stats(pstats_path)
+        print(f"[+] Saved cProfile stats to: {pstats_path}")
         print("\n=== Top 20 Hotspots by Cumulative Time ===")
         ps = pstats.Stats(pr).sort_stats(pstats.SortKey.CUMULATIVE)
         ps.print_stats(20)
         return
 
     print("[*] Running microsecond-precision component benchmarks...")
-    results = run_benchmark(skip_vector=args.skip_vector, include_llm=args.llm)
+    results = run_benchmark()
     save_history_entry(results)
 
     baseline_data = None
+    baselines_path = get_baselines_file()
     if args.compare:
-        baselines = load_baselines()
+        baselines = load_baselines(baselines_file=baselines_path)
         if args.compare in baselines:
             baseline_data = baselines[args.compare]["results"]
         else:
-            print(f"[!] Warning: baseline '{args.compare}' not found in {BASELINES_FILE}.")
+            print(f"[!] Warning: baseline '{args.compare}' not found in {baselines_path}.")
 
     print_telemetry_table(results, baseline_results=baseline_data, baseline_name=args.compare)
 
     if args.save_baseline:
-        save_baseline(args.save_baseline, results)
-        print(f"[+] Saved baseline '{args.save_baseline}' to {BASELINES_FILE}")
+        save_baseline(args.save_baseline, results, baselines_file=baselines_path)
+        print(f"[+] Saved baseline '{args.save_baseline}' to {baselines_path}")
 
 
 if __name__ == "__main__":
