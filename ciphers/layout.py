@@ -33,10 +33,38 @@ except ImportError:
     log_canonical_attempt = None
     count_attempts = None
 
-try:
-    from scripts.router import get_page_corpus_path
-except ImportError:
-    get_page_corpus_path = None
+import glob
+import os
+
+_CORPUS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "corpus")
+
+
+def get_page_corpus_path(page_num: Union[int, str], corpus_dir: str = _CORPUS_DIR) -> Optional[str]:
+    """Locate corpus document for a specific page with directory traversal safeguards."""
+    s_page = str(page_num).strip().lower()
+    norm_page = f"{int(s_page):02d}" if s_page.isdigit() else s_page
+
+    pattern = os.path.join(corpus_dir, f"page_{norm_page}_*.*")
+    matches = glob.glob(pattern)
+    if not matches:
+        pattern = os.path.join(corpus_dir, f"page_{norm_page}.*")
+        matches = glob.glob(pattern)
+    if not matches:
+        pattern = os.path.join(corpus_dir, f"*{s_page}*.*")
+        matches = glob.glob(pattern)
+
+    matches.sort(key=lambda p: (
+        0 if any(sig in os.path.basename(p) for sig in ("welcome", "loss_of_innocence", "a_warning", "an_end"))
+        else (1 if not os.path.basename(p).endswith("_runes.md") else 2),
+        os.path.basename(p)
+    ))
+
+    real_corpus = os.path.realpath(corpus_dir)
+    for m in matches:
+        real_m = os.path.realpath(m)
+        if real_m.startswith(real_corpus + os.sep) and os.path.isfile(real_m):
+            return real_m
+    return None
 
 RUNIC_WORD_SEP = "᛫"    # U+16EB
 RUNIC_CLAUSE_SEP = "᛬"  # U+16EC

@@ -8,31 +8,25 @@ rc=0
 | Consensus Period: Top Period m = 1
 |
 | TOP CANDIDATE DECRYPTIONS (Ranked by Calibrated GF(29) Fitness):
-| 1. [Score: -1.6592] [ANE: +0.259] CANONICAL_ATBASH_F29
-|    Key:     'ATBASH'
+| 1. [Score: -1.5098] Method: CANONICAL_ATBASH_F29 (Key: 'ATBASH')
 |    Latin:   A WARNING...
 |    Surrogate: <SURROGATE_STATS>
-| 2. [Score: -1.6592] [ANE: +0.259] BEAUFORT_REVERSED_ATBASH_PERIOD_1
-|    Key:     'BELIEF_BEAUFORT_REVERSED_ATBASH'
-|    Latin:   A WARNING...
+| 2. [Score: -4.4336] CANONICAL_VIGENERE_DIVINITY_FSKIP
+|    Key:     'DIVINITY (F-skip)'
+|    Latin:   I JOXIY...
 |    Surrogate: <SURROGATE_STATS>
-| 3. [Score: -1.6592] [ANE: +0.259] BEAUFORT_ATBASH_PERIOD_1
-|    Key:     'FAITH_BEAUFORT_ATBASH'
-|    Latin:   A WARNING...
+| 3. [Score: -4.5087] CANONICAL_PRIME_TOTIENT_STREAM_FSKIP
+|    Key:     'phi(primes[i]) = primes[i] - 1 (F-skip @ 56)'
+|    Latin:   O MFENA...
 |    Surrogate: <SURROGATE_STATS>
-| 4. [Score: -1.6592] [ANE: +0.259] BEAUFORT_ATBASH_PERIOD_1
-|    Key:     'FIRFUMFERENFE_BEAUFORT_ATBASH'
-|    Latin:   A WARNING...
+| 4. [Score: -4.5385] CANONICAL_VIGENERE_FIRFUMFERENFE_FSKIP
+|    Key:     'FIRFUMFERENFE (F-skip)'
+|    Latin:   R JFAEB...
 |    Surrogate: <SURROGATE_STATS>
-| 5. [Score: -1.6592] [ANE: +0.259] BEAUFORT_REVERSED_ATBASH_PERIOD_2
-|    Key:     'CLIFF_BEAUFORT_REVERSED_ATBASH'
-|    Latin:   A WARNING...
+| 5. [Score: -4.5638] CANONICAL_DIRECT_TRANSLITERATION
+|    Key:     'IDENTITY'
+|    Latin:   R INGRAMW...
 |    Surrogate: <SURROGATE_STATS>
-|
-| CRIB DRAG MATCHES:
-|    Pos <P>: Crib '<CRIB>' -> Implied Key '<KEY>' [<MATCH>]
-|    Pos <P>: Crib '<CRIB>' -> Implied Key '<KEY>' [<MATCH>]
-|    Pos <P>: Crib '<CRIB>' -> Implied Key '<KEY>' [<MATCH>]
 |
 | VECTOR DATABASE TELEMETRY:
 |    Attempts Recorded This Run: <COUNT>
@@ -40,7 +34,7 @@ rc=0
 |
 | HARDWARE ACCELERATION TELEMETRY:
 |    Metal GPU:     Apple M4 (UMA Zero-Copy, 9093 MB buffer)
-|    Neural Engine: Active (16-Core ANE, 38 TOPS via CoreML)
+|    Neural Engine: Offline / CPU Heuristic
 +--------------------------------------------------------------------------
 
 

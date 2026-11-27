@@ -23,7 +23,6 @@ if BASE_DIR not in sys.path:
 
 import ciphers.container as container
 import ciphers.opsec as opsec
-import scripts.ask as ask
 
 
 class TestContainerGrammarAndOverlay(unittest.TestCase):
@@ -175,31 +174,6 @@ class TestContainerGrammarAndOverlay(unittest.TestCase):
         types = [h["type"] for h in hits]
         self.assertIn("PNG_IMAGE", types)
         self.assertIn("ZIP_ARCHIVE", types)
-
-
-class TestProvenancePriorInRetrieval(unittest.TestCase):
-    def test_relevance_boost_provenance_multipliers(self):
-        doc = "Welcome pilgrims to the sacred primes and totients"
-        query = "sacred primes"
-        query_runes = []
-
-        # 1. Verified official Cicada PGP
-        meta_verified = {"sig_status": "verified_7A35090F", "is_pgp_signed": True}
-        boost_verified = ask._calculate_relevance_boost(doc, meta_verified, query, query_runes)
-
-        # 2. Unsigned chunk
-        meta_unsigned = {"sig_status": "unsigned", "is_pgp_signed": False}
-        boost_unsigned = ask._calculate_relevance_boost(doc, meta_unsigned, query, query_runes)
-
-        # 3. Mismatch / unknown key
-        meta_mismatch = {"sig_status": "mismatch", "is_pgp_signed": True}
-        boost_mismatch = ask._calculate_relevance_boost(doc, meta_mismatch, query, query_runes)
-
-        self.assertGreater(boost_verified, boost_unsigned)
-        self.assertGreater(boost_unsigned, boost_mismatch)
-        # Prior ratio should be 1.5 / 1.0 = 1.5 and 0.4 / 1.0 = 0.4
-        self.assertAlmostEqual(boost_verified / boost_unsigned, 1.5, places=2)
-        self.assertAlmostEqual(boost_mismatch / boost_unsigned, 0.4, places=2)
 
 
 class TestLosslessSteganalysis(unittest.TestCase):

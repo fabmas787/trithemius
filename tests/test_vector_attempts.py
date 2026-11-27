@@ -6,7 +6,6 @@ import os
 from unittest.mock import patch
 import agents.ledger as ledger
 from agents.ledger import (
-    deterministic_embed,
     record_attempt,
     record_attempts_batch,
     get_tested_words,
@@ -39,16 +38,12 @@ class TestVectorAttemptsTracking(unittest.TestCase):
                         db_path if d == orig_db else (self.test_dir if d == orig_vec else d)
                         for d in defs
                     )
-        ledger._VECTOR_CLIENT = None
-        ledger._VECTOR_COLLECTION = None
         p_db = patch.object(ledger, "DB_PATH", db_path)
         p_vec = patch.object(ledger, "VECTOR_DIR", self.test_dir)
         p_db.start()
         p_vec.start()
 
         def _cleanup_ledger():
-            ledger._VECTOR_CLIENT = None
-            ledger._VECTOR_COLLECTION = None
             for fn, defs in saved_defaults:
                 fn.__defaults__ = defs
 
@@ -58,23 +53,6 @@ class TestVectorAttemptsTracking(unittest.TestCase):
 
     def tearDown(self):
         pass
-
-    def test_deterministic_embed_geometry(self):
-        v1 = deterministic_embed("DIVINITY", dim=768)
-        self.assertEqual(len(v1), 768)
-        norm = math.sqrt(sum(x * x for x in v1))
-        self.assertAlmostEqual(norm, 1.0, places=4)
-
-        # Reproducibility
-        v1_again = deterministic_embed("DIVINITY", dim=768)
-        self.assertEqual(v1, v1_again)
-
-        # Morphological proximity
-        v2 = deterministic_embed("DIVINE", dim=768)
-        v3 = deterministic_embed("ANARCHY", dim=768)
-        cos_12 = sum(a * b for a, b in zip(v1, v2))
-        cos_13 = sum(a * b for a, b in zip(v1, v3))
-        self.assertGreater(cos_12, cos_13)
 
     def test_record_and_get_tested_words(self):
         page = "test_page_99"
@@ -118,7 +96,7 @@ class TestVectorAttemptsTracking(unittest.TestCase):
         record_attempt(page=page, word="DIVINITY", method="CRIB", score=-3.8, db_dir=self.test_dir)
         record_attempt(page=page, word="ANARCHY", method="CRIB", score=-4.5, db_dir=self.test_dir)
 
-        hits = query_similar_attempts("DIVINE", n_results=2, page=page, db_dir=self.test_dir)
+        hits = query_similar_attempts("DIVIN", n_results=2, page=page, db_dir=self.test_dir)
         self.assertGreaterEqual(len(hits), 1)
         self.assertEqual(hits[0]["word"], "DIVINITY")
 

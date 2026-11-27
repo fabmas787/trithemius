@@ -2,7 +2,7 @@ rc=0
 --stdout--
 ==============================================================================
 TRITHEMIUS — LIBER PRIMUS CRYPTANALYTIC WORKSTATION [TERMINAL CORE]
-Model: SparkLLM/Spark-X2.5-4B | Chunks: 143 | Corpus: 104 files | Boost: OFF
+Corpus: 104 files | Profile: STANDARD
 ==============================================================================
 Tip: Type '/help' for full command manual or '/help <cmd>' for focused guide.
 
@@ -21,10 +21,11 @@ trithemius>
 
 trithemius> 
 +--- [LIBER PRIMUS PAGE 56] ----------------------------------------
-| Document: page_56_loss_of_innocence.md
-| Total Lines: 16
+| Document: page_56_solved.md
+| Total Lines: 17
 | Preview:
-# Page 56: Loss of Innocence
+# Liber Primus — Page 56: Loss of Innocence (Solved)
+<!-- cicada:page=56 -->
 # Status: Solved
 # Cipher: Rune Vigenere (mod 29)
 # Key: DIVINITY
@@ -38,8 +39,7 @@ trithemius>
 ## Decrypted Text
 SOME WISDOM:
 THE PRIMES ARE SACRED.
-THE TOTIENT FUNCTION IS SACRED.
-|   [...] (run 'cat corpus/page_56_loss_of_innocence.md' for full document)
+|   [...] (run 'cat corpus/page_56_solved.md' for full document)
 | Document: page_56_runes.md
 | Total Lines: 53
 | Preview:
@@ -101,38 +101,21 @@ TRITHEMIUS WORKSTATION — COMPLETE COMMAND REFERENCE MANUAL
                                   reference text
   /running-key-scan <p>           Sliding window running-key scan across
                                   reference texts
+  /key-sweep <target>             Batch-test large key lists with Metal GPU &
+                                  TestedKeySet dedup
   /lexicon [phrases|words]        Inspect master vocabulary and philosophical
                                   phrases
-  /ledger [page]                  Inspect tested words and attempts in
-                                  ChromaDB vector store
+  /ledger [page]                  Inspect tested words and attempts in SQLite
+                                  ledger
 
---- 3. CORPUS MANAGEMENT & INGESTION -----------------------------------------
+--- 3. CORPUS MANAGEMENT -----------------------------------------------------
   /organize                       Deduplicate and classify corpus documents
                                   via Porta
-  /ingest                         Chunk and index corpus documents into
-                                  ChromaDB vector database
 
---- 4. MODEL, ENGINE & HARDWARE CONFIGURATION --------------------------------
-  /key [show|clear|<p> <k>]       AI API keys & cloud provider configuration
-                                  section
-  /think [on|off|toggle]          Toggle Chain-of-Thought (CoT) reasoning for
-                                  reasoning models
-  /boost [on|off|status]          Toggle Deep Cryptanalytic Retrieval &
-                                  Reranking Boost mode
-  /provider [name]                Switch active LLM provider (ollama, groq,
-                                  openai, anthropic, etc.)
-  /model [key_or_name]            Switch active language model key or specify
-                                  custom model
-  /host [url]                     Set remote Ollama streaming endpoint host
-                                  URL
+--- 4. HARDWARE & SYSTEM -----------------------------------------------------
   /profile [mode]                 Toggle hardware profile between standard and
                                   low-spec footprint
-  /cache clear                    Clear exact RAG response cache in
-                                  vectordb/cache.sqlite3
-
---- 5. TELEMETRY, BENCHMARKING & SYSTEM --------------------------------------
-  /status                         Display system telemetry, provider health,
-                                  model & corpus metrics
+  /status                         Display system telemetry and corpus metrics
   /bench [options]                Run microsecond latency benchmark suite &
                                   hotspot profiling
   /clear                          Clear terminal screen buffer
@@ -173,15 +156,8 @@ and English dictionary word ratio to determine plausibility.
 
 trithemius> 
 +--- [TRITHEMIUS SYSTEM TELEMETRY] ---------------------------------------
-| Active Provider: OLLAMA (Host: http://localhost:11434)
-| Active Model:    SparkLLM/Spark-X2.5-4B (spark)
-| Hardware Profile:STANDARD (num_ctx: 8192)
-| Chain-of-Thought:DISABLED
-| Retrieval Boost: DISABLED
-| Context Window:  8192 tokens
-| Configured Keys: None (Local Mode)
+| Hardware Profile:STANDARD
 | Corpus Files:    102 files in corpus/
-| Vector Database: 143 chunks indexed in vectordb/ (BM25 zero-VRAM ready)
 | Official PGP:    7A35090F (6D854CD7933322A601C...)
 +--------------------------------------------------------------------------
 

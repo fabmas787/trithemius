@@ -35,22 +35,9 @@ if "%PY_CMD%"=="" (
 echo   Found Python command: %PY_CMD%
 %PY_CMD% --version
 
-REM 2. Check Ollama
+REM 2. Virtual Environment
 echo.
-echo [2/5] Checking Ollama for Windows...
-where ollama >nul 2>nul
-if %ERRORLEVEL% equ 0 (
-    echo   Found Ollama:
-    ollama --version
-) else (
-    echo   [!] NOTICE: Ollama was not detected in PATH.
-    echo       Download and install it from: https://ollama.com/download/windows
-    echo       (Continuing setup; you can install Ollama later)
-)
-
-REM 3. Virtual Environment
-echo.
-echo [3/5] Setting up Python virtual environment (venv)...
+echo [2/3] Setting up Python virtual environment (venv)...
 if not exist "venv" (
     echo   Creating virtual environment in venv\...
     %PY_CMD% -m venv venv
@@ -64,9 +51,9 @@ if not exist "venv" (
     echo   Existing virtual environment found.
 )
 
-REM 4. Activate & Install Dependencies
+REM 3. Activate & Install Dependencies
 echo.
-echo [4/5] Installing Python dependencies...
+echo [3/3] Installing Python dependencies...
 call venv\Scripts\activate.bat
 python -m pip install --upgrade pip --quiet
 python -m pip install -r requirements.txt
@@ -76,17 +63,6 @@ if %ERRORLEVEL% neq 0 (
     exit /b 1
 )
 echo   All Python dependencies installed successfully.
-
-REM 5. Ollama Models Check
-echo.
-echo [5/5] Checking Ollama models...
-where ollama >nul 2>nul
-if %ERRORLEVEL% equ 0 (
-    echo   Pulling required embedding model (nomic-embed-text)...
-    ollama pull nomic-embed-text
-    echo   Pulling primary LLM (SparkLLM/Spark-X2.5-4B)...
-    ollama pull SparkLLM/Spark-X2.5-4B
-)
 
 echo.
 echo ======================================================================

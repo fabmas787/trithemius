@@ -365,7 +365,7 @@ class TestPhilosophicalCorpusAndLexicon(unittest.TestCase):
     def test_terminal_workstation_running_key_integration(self):
         """Verify workstation runners execute running-key, scan, and lexicon actions."""
         from trithemius import TerminalWorkstation
-        ws = TerminalWorkstation(model_key="spark")
+        ws = TerminalWorkstation()
 
         # 1. run_running_key
         ref_file = os.path.join(REFERENCE_DIR, "hermes_emerald_tablet.txt")
@@ -374,8 +374,8 @@ class TestPhilosophicalCorpusAndLexicon(unittest.TestCase):
         self.assertEqual(res_rk["page"], "56")
         self.assertIn("plain_latin", res_rk)
 
-        # 2. run_running_key_scan with step
-        res_scan = ws.run_running_key_scan("56", step=100, top_k=2)
+        # 2. run_running_key_scan with step (force=True to bypass live ledger dedup)
+        res_scan = ws.run_running_key_scan("56", step=100, top_k=2, force=True)
         self.assertNotIn("error", res_scan)
         self.assertGreaterEqual(len(res_scan["candidates"]), 1)
 

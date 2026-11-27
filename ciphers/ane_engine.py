@@ -74,7 +74,7 @@ def _init_ane_session():
         
         tok = Tokenizer.from_file(t_path)
         tok.enable_truncation(max_length=128)
-        tok.enable_padding(pad_id=0, pad_token="[PAD]", length=128)
+        tok.enable_padding(pad_id=0, pad_token="[PAD]")
         _TOKENIZER = tok
 
         # Verify CoreML provider active
@@ -144,7 +144,7 @@ def compute_ane_embeddings(texts: Sequence[str], batch_size: int = 32) -> Any:
     all_embeddings = []
     for i in range(0, len(texts), batch_size):
         batch = list(texts[i : i + batch_size])
-        encoded = [_TOKENIZER.encode(t) for t in batch]
+        encoded = _TOKENIZER.encode_batch(batch)
 
         input_ids = np.array([e.ids for e in encoded], dtype=np.int64)
         attention_mask = np.array([e.attention_mask for e in encoded], dtype=np.int64)

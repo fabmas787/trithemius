@@ -15,18 +15,23 @@ Features Level 1 Canonical Deduplication:
 - Preserved historical attempts with safe backup migration
 """
 
+import array
+import bisect
+import heapq
 import sqlite3
 import os
 import re
 import json
 import math
 import hashlib
+import struct
+import sys
+import zlib
 from datetime import datetime, timezone
-from typing import Union, Optional, List, Dict, Any, Set
+from typing import Union, Optional, List, Dict, Any, Sequence, Set, Tuple
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "..", "vectordb", "ledger.sqlite3")
 VECTOR_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "vectordb"))
-ATTEMPTS_COLLECTION_NAME = "cryptanalytic_attempts"
 
 
 def backup_ledger(db_path: str = DB_PATH) -> Optional[str]:
@@ -70,7 +75,7 @@ def _connect(db_path: str = DB_PATH) -> sqlite3.Connection:
     except Exception:
         pass
     conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA busy_timeout=30000")
 
     # Legacy attempts table preserved for full backward compatibility
     conn.execute("""
@@ -121,8 +126,56 @@ def _connect(db_path: str = DB_PATH) -> sqlite3.Connection:
         if "word" not in cols:
             conn.execute("ALTER TABLE canonical_attempts ADD COLUMN word TEXT")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_canonical_page_word ON canonical_attempts (page, word)")
+        if "fingerprint" not in cols:
+            conn.execute("ALTER TABLE canonical_attempts ADD COLUMN fingerprint TEXT")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_canonical_fingerprint ON canonical_attempts (fingerprint)")
     except Exception:
         pass
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS sweep_summaries (
+            sweep_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            page TEXT NOT NULL,
+            cipher_family TEXT NOT NULL,
+            trials_n INTEGER NOT NULL DEFAULT 0,
+            seed INTEGER NOT NULL DEFAULT 0,
+            runtime_ms REAL NOT NULL DEFAULT 0.0,
+            metadata_json TEXT NOT NULL,
+            batch_digest TEXT,
+            status TEXT NOT NULL DEFAULT 'completed',
+            completed_offsets INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    try:
+        cur = conn.execute("PRAGMA table_info(sweep_summaries)")
+        s_cols = [r[1] for r in cur.fetchall()]
+        if "batch_digest" not in s_cols:
+            conn.execute("ALTER TABLE sweep_summaries ADD COLUMN batch_digest TEXT")
+        if "status" not in s_cols:
+            conn.execute("ALTER TABLE sweep_summaries ADD COLUMN status TEXT NOT NULL DEFAULT 'completed'")
+        if "completed_offsets" not in s_cols:
+            conn.execute("ALTER TABLE sweep_summaries ADD COLUMN completed_offsets INTEGER NOT NULL DEFAULT 0")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sweep_batch_digest ON sweep_summaries (batch_digest, status)"
+        )
+    except Exception:
+        pass
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS tested_key_chunks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            page TEXT NOT NULL,
+            cipher_family TEXT NOT NULL,
+            key_count INTEGER NOT NULL DEFAULT 0,
+            hashes_zlib BLOB NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_tested_key_chunks_scope
+        ON tested_key_chunks (page, cipher_family)
+    """)
     return conn
 
 
@@ -133,13 +186,44 @@ def canonical_json(data: Any) -> str:
     return json.dumps(data, sort_keys=True, separators=(",", ":"))
 
 
+def compute_canonical_fingerprint(
+    page: Union[str, int],
+    cipher_family: str,
+    mode: str = "",
+    key_or_offset: Any = "",
+    f_skip: bool = False,
+    interrupt_mask: Any = None,
+    alphabet_shift: int = 0,
+    polarity: int = 1,
+    slice_id: str = "",
+    reference_source: str = "",
+) -> str:
+    """Compute a deterministic SHA-256 fingerprint across all decryption-affecting parameters."""
+    payload = {
+        "page": canonical_page(page),
+        "cipher_family": str(cipher_family).strip().lower(),
+        "mode": str(mode).strip().lower(),
+        "key_or_offset": key_or_offset,
+        "f_skip": bool(f_skip),
+        "interrupt_mask": interrupt_mask,
+        "alphabet_shift": int(alphabet_shift),
+        "polarity": int(polarity),
+        "slice_id": str(slice_id),
+        "reference_source": str(reference_source),
+    }
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+
+
 def canonical_page(page: Union[int, str]) -> str:
-    """Normalize page string: strip directory paths, file extensions, leading zeros unless '0'."""
+    """Normalize page string: strip quotes, paths, extensions, flags, and leading zeros unless '0'."""
     if isinstance(page, int):
         return str(page)
-    s = str(page).strip().lower()
+    s = str(page).strip().strip("'\"").lower()
     s = os.path.basename(s)
     s = os.path.splitext(s)[0]
+    m = re.match(r"^(?:page[_\s-]*)?(\d+)(?:[_\s-].*)?$", s)
+    if m:
+        return str(int(m.group(1)))
     m = re.search(r"(?:page[_-]?)(\d+)", s)
     if m:
         return str(int(m.group(1)))
@@ -287,16 +371,43 @@ def log_attempt(page: str, method: str, key: str = None, result: str = None,
     conn.execute(
         "INSERT INTO attempts (page, method, key, result, success, notes, timestamp) "
         "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (page, method, key, result, int(success), notes, datetime.now(timezone.utc).isoformat()),
+        (canonical_page(page), method, key, result, int(success), notes, datetime.now(timezone.utc).isoformat()),
     )
     conn.commit()
     conn.close()
 
 
-def has_been_tried(page: str, method: str, key: str = None, db_path: str = DB_PATH) -> bool:
+def has_been_tried(
+    page: str,
+    method: str,
+    key: str = None,
+    db_path: str = DB_PATH,
+    parameters: Optional[Dict[str, Any]] = None,
+) -> bool:
     conn = _connect(db_path)
     c_page = canonical_page(page)
     c_method = method.strip().lower()
+    if parameters is not None:
+        fp = compute_canonical_fingerprint(
+            page=c_page,
+            cipher_family=parameters.get("family", c_method),
+            mode=parameters.get("mode", ""),
+            key_or_offset=parameters.get("key_or_offset", key or ""),
+            f_skip=parameters.get("f_skip", False),
+            interrupt_mask=parameters.get("interrupt_mask", None),
+            alphabet_shift=parameters.get("alphabet_shift", 0),
+            polarity=parameters.get("polarity", 1),
+            slice_id=parameters.get("slice_id", ""),
+            reference_source=parameters.get("source_file", parameters.get("reference_source", "")),
+        )
+        cur = conn.execute(
+            "SELECT 1 FROM canonical_attempts WHERE fingerprint=? LIMIT 1",
+            (fp,),
+        )
+        found = cur.fetchone() is not None
+        conn.close()
+        return found
+
     prefix = f"{c_method}:"
     prefix_len = len(prefix)
     if key is not None:
@@ -328,6 +439,333 @@ def has_been_tried(page: str, method: str, key: str = None, db_path: str = DB_PA
             found = cur.fetchone() is not None
     conn.close()
     return found
+
+
+def record_sweep_summary_and_candidates(
+    page: Union[str, int],
+    sweep_meta: Dict[str, Any],
+    candidates: List[Dict[str, Any]],
+    db_path: str = DB_PATH,
+    batch_digest: Optional[str] = None,
+    status: str = "completed",
+    completed_offsets: int = 0,
+) -> int:
+    """Persist sweep metadata and surviving candidates in a single SQLite transaction."""
+    c_page = canonical_page(page)
+    conn = _connect(db_path)
+    inserted = 0
+    eff_digest = batch_digest if batch_digest is not None else sweep_meta.get("batch_digest")
+    eff_status = status or sweep_meta.get("status", "completed")
+    eff_completed = int(completed_offsets or sweep_meta.get("completed_offsets", sweep_meta.get("trials_N", 0)))
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO sweep_summaries (page, cipher_family, trials_n, seed, runtime_ms, metadata_json, batch_digest, status, completed_offsets)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    c_page,
+                    str(sweep_meta.get("cipher_family", "unknown")),
+                    int(sweep_meta.get("trials_N", 0)),
+                    int(sweep_meta.get("seed", 0)),
+                    float(sweep_meta.get("runtime_ms", 0.0)),
+                    canonical_json(sweep_meta),
+                    eff_digest,
+                    eff_status,
+                    eff_completed,
+                ),
+            )
+            for cand in candidates:
+                params = dict(cand.get("cipher_params") or {})
+                c_method = str(params.get("family", sweep_meta.get("cipher_family", "unknown"))).strip().lower()
+                fp = compute_canonical_fingerprint(
+                    page=c_page,
+                    cipher_family=c_method,
+                    mode=params.get("mode", cand.get("mode", "")),
+                    key_or_offset=params.get("key_or_offset", cand.get("offset", "")),
+                    f_skip=params.get("f_skip", cand.get("f_skip", False)),
+                    interrupt_mask=params.get("interrupt_mask", None),
+                    alphabet_shift=params.get("alphabet_shift", 0),
+                    polarity=params.get("polarity", 1),
+                    slice_id=params.get("slice_id", ""),
+                    reference_source=params.get("source_file", ""),
+                )
+                p_json = canonical_json(params)
+                c_key = hashlib.sha256(f"{c_page}:{c_method}:{fp}".encode("utf-8")).hexdigest()
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO canonical_attempts
+                    (page, method, method_version, parameters_json, input_digest, canonical_key, score, scorer_version, passed_gatekeeper, result_preview, fingerprint)
+                    VALUES (?, ?, 1, ?, ?, ?, ?, 1, ?, ?, ?)
+                    """,
+                    (
+                        c_page,
+                        c_method,
+                        p_json,
+                        str(cand.get("candidate_id", fp[:16])),
+                        c_key,
+                        float(cand.get("score", 0.0)),
+                        1 if cand.get("passed", False) else 0,
+                        str(cand.get("plaintext_preview", ""))[:200],
+                        fp,
+                    ),
+                )
+                if cur.rowcount > 0:
+                    inserted += 1
+    finally:
+        conn.close()
+    return inserted
+
+
+def compute_batch_digest(
+    page: Union[str, int],
+    cipher_family: str,
+    mode: str,
+    f_skip: bool,
+    source_digest: str,
+    ciphertext_digest: str,
+    start_offset: int,
+    end_offset: int,
+    step: int,
+    interrupt_mask: Any = None,
+    alphabet_shift: int = 0,
+    polarity: int = 1,
+    slice_id: Optional[str] = None,
+    scorer_version: str = "v1",
+    top_k: int = 20,
+) -> str:
+    """Compute a full 64-hex-char SHA-256 batch digest for O(1) sweep deduplication."""
+    payload = {
+        "page": canonical_page(page),
+        "cipher_family": str(cipher_family).strip().lower(),
+        "mode": str(mode).strip().lower(),
+        "f_skip": bool(f_skip),
+        "source_digest": str(source_digest),
+        "ciphertext_digest": str(ciphertext_digest),
+        "start_offset": int(start_offset),
+        "end_offset": int(end_offset),
+        "step": int(step),
+        "interrupt_mask": interrupt_mask,
+        "alphabet_shift": int(alphabet_shift),
+        "polarity": int(polarity),
+        "slice_id": slice_id,
+        "scorer_version": str(scorer_version),
+        "top_k": int(top_k),
+    }
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+def has_sweep_run(batch_digest: str, db_path: str = DB_PATH) -> bool:
+    """Return True only if an identical sweep has completed."""
+    conn = _connect(db_path)
+    try:
+        cur = conn.execute(
+            "SELECT 1 FROM sweep_summaries WHERE batch_digest=? AND status='completed' LIMIT 1",
+            (batch_digest,),
+        )
+        return cur.fetchone() is not None
+    finally:
+        conn.close()
+
+
+def _fp64(
+    page: Union[str, int],
+    cipher_family: str,
+    mode: str = "",
+    key_or_offset: Any = "",
+    f_skip: bool = False,
+    interrupt_mask: Any = None,
+    alphabet_shift: int = 0,
+    polarity: int = 1,
+    slice_id: str = "",
+    reference_source: str = "",
+) -> int:
+    """Truncated big-endian uint64 from canonical SHA-256 fingerprint."""
+    payload = {
+        "page": canonical_page(page),
+        "cipher_family": str(cipher_family).strip().lower(),
+        "mode": str(mode).strip().lower(),
+        "key_or_offset": key_or_offset,
+        "f_skip": bool(f_skip),
+        "interrupt_mask": interrupt_mask,
+        "alphabet_shift": int(alphabet_shift),
+        "polarity": int(polarity),
+        "slice_id": str(slice_id),
+        "reference_source": str(reference_source),
+    }
+    digest = hashlib.sha256(canonical_json(payload).encode("utf-8")).digest()
+    return struct.unpack(">Q", digest[:8])[0]
+
+
+def _merge_sorted_unique(arrays: Sequence[array.array]) -> array.array:
+    """Linear O(sum N_i) merge of sorted uint64 arrays without building a Python set."""
+    out = array.array("Q")
+    prev: Optional[int] = None
+    for val in heapq.merge(*arrays):
+        if val != prev:
+            out.append(val)
+            prev = val
+    return out
+
+
+class TestedKeySet:
+    """
+    Append-only, byte-transposed zlib-compressed uint64 key-fingerprint set.
+    Provides O(log N) lookup via bisect_left and bounded-RAM merging.
+    """
+
+    VERSION = 1
+    COMPACT_THRESHOLD = 16
+
+    def __init__(self, page: Union[str, int], cipher_family: str, arr: Optional[array.array] = None):
+        self.page = canonical_page(page)
+        self.cipher_family = str(cipher_family).strip().lower()
+        self._arr = arr if arr is not None else array.array("Q")
+
+    def __len__(self) -> int:
+        return len(self._arr)
+
+    def contains(self, h: int) -> bool:
+        idx = bisect.bisect_left(self._arr, h)
+        return idx < len(self._arr) and self._arr[idx] == h
+
+    @classmethod
+    def encode_blob(cls, arr: array.array) -> bytes:
+        if len(arr) == 0:
+            return bytes([cls.VERSION]) + zlib.compress(b"", level=6)
+        work = arr
+        if sys.byteorder != "little":
+            work = array.array("Q", arr)
+            work.byteswap()
+        mv = memoryview(work).cast("B")
+        transposed = b"".join(mv[i::8].tobytes() for i in range(7, -1, -1))
+        return bytes([cls.VERSION]) + zlib.compress(transposed, level=6)
+
+    @classmethod
+    def decode_blob(cls, blob: bytes) -> array.array:
+        if not blob:
+            return array.array("Q")
+        version = blob[0]
+        if version != cls.VERSION:
+            raise ValueError(f"Unsupported TestedKeySet blob version: {version}")
+        transposed = zlib.decompress(blob[1:])
+        if len(transposed) == 0:
+            return array.array("Q")
+        if len(transposed) % 8 != 0:
+            raise ValueError(f"Corrupt TestedKeySet payload length: {len(transposed)}")
+        count = len(transposed) // 8
+        out = bytearray(len(transposed))
+        out_mv = memoryview(out)
+        for plane_idx, byte_pos in enumerate(range(7, -1, -1)):
+            out_mv[byte_pos::8] = transposed[plane_idx * count : (plane_idx + 1) * count]
+        arr = array.array("Q")
+        arr.frombytes(out)
+        if sys.byteorder != "little":
+            arr.byteswap()
+        return arr
+
+    @classmethod
+    def load(cls, page: Union[str, int], cipher_family: str, db_path: str = DB_PATH) -> "TestedKeySet":
+        c_page = canonical_page(page)
+        c_fam = str(cipher_family).strip().lower()
+        conn = _connect(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT hashes_zlib FROM tested_key_chunks WHERE page=? AND cipher_family=? ORDER BY id ASC",
+                (c_page, c_fam),
+            ).fetchall()
+        finally:
+            conn.close()
+        if not rows:
+            return cls(c_page, c_fam)
+        chunks = [cls.decode_blob(bytes(r[0])) for r in rows]
+        merged = chunks[0] if len(chunks) == 1 else _merge_sorted_unique(chunks)
+        return cls(c_page, c_fam, merged)
+
+    @classmethod
+    def filter_untested(
+        cls,
+        page: Union[str, int],
+        cipher_family: str,
+        param_dicts: Sequence[Dict[str, Any]],
+        db_path: str = DB_PATH,
+    ) -> Tuple[List[Dict[str, Any]], List[int]]:
+        key_set = cls.load(page, cipher_family, db_path=db_path)
+        c_page = key_set.page
+        c_fam = key_set.cipher_family
+        untested_dicts: List[Dict[str, Any]] = []
+        untested_hashes: List[int] = []
+        seen: Set[int] = set()
+        for d in param_dicts:
+            h = _fp64(
+                page=c_page,
+                cipher_family=d.get("family", c_fam),
+                mode=d.get("mode", ""),
+                key_or_offset=d.get("key_or_offset", d.get("key", "")),
+                f_skip=d.get("f_skip", False),
+                interrupt_mask=d.get("interrupt_mask", None),
+                alphabet_shift=d.get("alphabet_shift", 0),
+                polarity=d.get("polarity", 1),
+                slice_id=d.get("slice_id", ""),
+                reference_source=d.get("source_file", d.get("reference_source", "")),
+            )
+            if h in seen or key_set.contains(h):
+                continue
+            seen.add(h)
+            untested_dicts.append(d)
+            untested_hashes.append(h)
+        return untested_dicts, untested_hashes
+
+    def add_and_save(self, new_hashes: Sequence[int], db_path: str = DB_PATH) -> int:
+        if not new_hashes:
+            return 0
+        delta_sorted = sorted(set(int(h) for h in new_hashes))
+        delta_arr = array.array("Q")
+        for h in delta_sorted:
+            if not self.contains(h):
+                delta_arr.append(h)
+        if len(delta_arr) == 0:
+            return 0
+
+        blob = self.encode_blob(delta_arr)
+        conn = _connect(db_path)
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                conn.execute(
+                    "INSERT INTO tested_key_chunks (page, cipher_family, key_count, hashes_zlib) VALUES (?, ?, ?, ?)",
+                    (self.page, self.cipher_family, len(delta_arr), sqlite3.Binary(blob)),
+                )
+                cnt = conn.execute(
+                    "SELECT COUNT(*) FROM tested_key_chunks WHERE page=? AND cipher_family=?",
+                    (self.page, self.cipher_family),
+                ).fetchone()[0]
+                if cnt >= self.COMPACT_THRESHOLD:
+                    rows = conn.execute(
+                        "SELECT hashes_zlib FROM tested_key_chunks WHERE page=? AND cipher_family=? ORDER BY id ASC",
+                        (self.page, self.cipher_family),
+                    ).fetchall()
+                    compacted = _merge_sorted_unique([self.decode_blob(bytes(r[0])) for r in rows])
+                    comp_blob = self.encode_blob(compacted)
+                    conn.execute(
+                        "DELETE FROM tested_key_chunks WHERE page=? AND cipher_family=?",
+                        (self.page, self.cipher_family),
+                    )
+                    conn.execute(
+                        "INSERT INTO tested_key_chunks (page, cipher_family, key_count, hashes_zlib) VALUES (?, ?, ?, ?)",
+                        (self.page, self.cipher_family, len(compacted), sqlite3.Binary(comp_blob)),
+                    )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.close()
+
+        self._arr = _merge_sorted_unique([self._arr, delta_arr])
+        return len(delta_arr)
 
 
 def get_history(page: str = None, method: str = None, successful_only: bool = False, db_path: str = DB_PATH) -> list:
@@ -366,78 +804,6 @@ def summary(db_path: str = DB_PATH) -> str:
     return "\n".join(lines)
 
 
-# =============================================================================
-# Level 2 Vector Database Attempt Persistence (ChromaDB + Cosine Geometry)
-# =============================================================================
-
-_VECTOR_CLIENT = None
-_VECTOR_COLLECTION = None
-
-
-def deterministic_embed(text: str, dim: int = 768) -> List[float]:
-    """
-    Computes a fast, deterministic, 100% offline unit-normalized embedding vector
-    for a word or cryptanalytic hypothesis using character frequency, positional
-    n-grams, and Futhorc rune hashing.
-    Runs in < 2 microseconds with zero network or external dependencies.
-    """
-    vec = [0.0] * dim
-    t_clean = text.strip().upper()
-    if not t_clean:
-        val = 1.0 / math.sqrt(dim)
-        return [val] * dim
-
-    for i, c in enumerate(t_clean):
-        slot = int(hashlib.sha256(f"uni:{c}:{i % 8}".encode()).hexdigest()[:8], 16) % dim
-        sign = 1.0 if (ord(c) % 2 == 0) else -1.0
-        vec[slot] += sign * 1.5
-
-    for i in range(len(t_clean) - 1):
-        bg = t_clean[i:i + 2]
-        slot = int(hashlib.sha256(f"bi:{bg}".encode()).hexdigest()[:8], 16) % dim
-        vec[slot] += 2.0
-
-    for i in range(len(t_clean) - 2):
-        tg = t_clean[i:i + 3]
-        slot = int(hashlib.sha256(f"tri:{tg}".encode()).hexdigest()[:8], 16) % dim
-        vec[slot] += 2.5
-
-    norm = math.sqrt(sum(x * x for x in vec))
-    if norm > 0.0:
-        return [x / norm for x in vec]
-    val = 1.0 / math.sqrt(dim)
-    return [val] * dim
-
-
-def get_attempts_vector_collection(db_dir: str = VECTOR_DIR):
-    """Return persistent ChromaDB collection for cryptanalytic attempts."""
-    global _VECTOR_CLIENT, _VECTOR_COLLECTION
-    try:
-        os.environ["ANONYMIZED_TELEMETRY"] = "False"
-        import chromadb
-        from chromadb.config import Settings
-        os.makedirs(db_dir, exist_ok=True)
-        chroma_settings = Settings(anonymized_telemetry=False)
-        if db_dir == VECTOR_DIR:
-            if _VECTOR_COLLECTION is not None:
-                return _VECTOR_COLLECTION
-            if _VECTOR_CLIENT is None:
-                _VECTOR_CLIENT = chromadb.PersistentClient(path=db_dir, settings=chroma_settings)
-            _VECTOR_COLLECTION = _VECTOR_CLIENT.get_or_create_collection(
-                name=ATTEMPTS_COLLECTION_NAME,
-                metadata={"hnsw:space": "cosine"}
-            )
-            return _VECTOR_COLLECTION
-        else:
-            client = chromadb.PersistentClient(path=db_dir, settings=chroma_settings)
-            return client.get_or_create_collection(
-                name=ATTEMPTS_COLLECTION_NAME,
-                metadata={"hnsw:space": "cosine"}
-            )
-    except Exception:
-        return None
-
-
 def record_attempt(
     page: Union[str, int],
     word: str,
@@ -448,10 +814,10 @@ def record_attempt(
     parameters: Optional[dict] = None,
     result_preview: str = "",
     db_dir: str = VECTOR_DIR,
-    sync_vector: bool = True,
+    sync_vector: bool = False,
 ) -> bool:
     """
-    Records a cryptanalytic attempt into both the ChromaDB vector database and SQLite ledger.
+    Records a cryptanalytic attempt into the SQLite ledger.
     Ensures that words tested on a page are never re-tested.
     """
     c_page = canonical_page(page)
@@ -462,33 +828,6 @@ def record_attempt(
     params = dict(parameters or {})
     params["word"] = word_clean
 
-    # 1. Record to ChromaDB vector store
-    if sync_vector:
-        try:
-            coll = get_attempts_vector_collection(db_dir)
-            if coll is not None:
-                attempt_id = f"{c_page}:{c_method}:{word_clean}"
-                doc = f"Attempted keyword '{word_clean}' on page {c_page} using method {c_method}. Score: {score:.4f}"
-                meta = {
-                    "page": str(c_page),
-                    "word": word_clean,
-                    "method": c_method,
-                    "score": float(score),
-                    "passed": int(passed),
-                    "notes": str(notes)[:200],
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                }
-                emb = deterministic_embed(f"{word_clean} {c_method}")
-                coll.upsert(
-                    ids=[attempt_id],
-                    embeddings=[emb],
-                    documents=[doc],
-                    metadatas=[meta],
-                )
-        except Exception:
-            pass
-
-    # 2. Record to SQLite relational ledger
     db_sqlite = os.path.join(db_dir, "ledger.sqlite3") if db_dir != VECTOR_DIR else DB_PATH
     try:
         log_canonical_attempt(
@@ -511,11 +850,10 @@ def record_attempt(
 def record_attempts_batch(
     attempts: List[Dict[str, Any]],
     db_dir: str = VECTOR_DIR,
-    sync_vector: bool = True,
+    sync_vector: bool = False,
 ) -> int:
     """
-    Batch records multiple cryptanalytic attempts into the ChromaDB vector database
-    and SQLite ledger in a single high-performance operation.
+    Batch records multiple cryptanalytic attempts into the SQLite ledger.
     """
     if not attempts:
         return 0
@@ -529,7 +867,6 @@ def record_attempts_batch(
         m = str(a.get("method", "UNKNOWN")).strip().upper()
         score = float(a.get("score", 0.0))
         passed = bool(a.get("passed", False))
-        notes = str(a.get("notes", ""))[:200]
         preview = str(a.get("result_preview", ""))[:200]
         valid_attempts.append({
             "page": p,
@@ -537,7 +874,6 @@ def record_attempts_batch(
             "method": m,
             "score": score,
             "passed": passed,
-            "notes": notes,
             "result_preview": preview,
             "parameters": a.get("parameters") or {"word": w},
         })
@@ -545,35 +881,6 @@ def record_attempts_batch(
     if not valid_attempts:
         return 0
 
-    # 1. Batch upsert into ChromaDB
-    if sync_vector:
-        try:
-            coll = get_attempts_vector_collection(db_dir)
-            if coll is not None:
-                ids = [f"{a['page']}:{a['method']}:{a['word']}" for a in valid_attempts]
-                docs = [
-                    f"Attempted keyword '{a['word']}' on page {a['page']} using method {a['method']}. Score: {a['score']:.4f}"
-                    for a in valid_attempts
-                ]
-                now_str = datetime.now(timezone.utc).isoformat()
-                metas = [
-                    {
-                        "page": a["page"],
-                        "word": a["word"],
-                        "method": a["method"],
-                        "score": a["score"],
-                        "passed": int(a["passed"]),
-                        "notes": a["notes"],
-                        "timestamp": now_str,
-                    }
-                    for a in valid_attempts
-                ]
-                embs = [deterministic_embed(f"{a['word']} {a['method']}") for a in valid_attempts]
-                coll.upsert(ids=ids, embeddings=embs, documents=docs, metadatas=metas)
-        except Exception:
-            pass
-
-    # 2. Batch insert into SQLite
     db_sqlite = os.path.join(db_dir, "ledger.sqlite3") if db_dir != VECTOR_DIR else DB_PATH
     try:
         for a in valid_attempts:
@@ -598,42 +905,20 @@ def get_tested_words(
     page: Optional[Union[str, int]] = None,
     method: Optional[str] = None,
     db_dir: str = VECTOR_DIR,
+    method_prefix: Optional[str] = None,
 ) -> Set[str]:
     """
     Retrieves all words that have already been tested from the ChromaDB vector database
     and SQLite ledger. If page is specified, returns words tested on that page.
-    If method is specified, returns words tested with that method.
+    If method is specified, returns words tested with that exact method.
+    If method_prefix is specified, restricts SQLite rows to methods starting with that prefix.
     """
     tested: Set[str] = set()
     c_page = canonical_page(page) if page is not None else None
     c_method = method.strip().upper() if method is not None else None
+    c_prefix = method_prefix.strip().upper() if method_prefix is not None else None
 
-    # 1. Query ChromaDB vector database
-    try:
-        coll = get_attempts_vector_collection(db_dir)
-        if coll is not None:
-            where_dict = {}
-            if c_page is not None:
-                where_dict["page"] = c_page
-            if c_method is not None:
-                where_dict["method"] = c_method
-
-            if len(where_dict) > 1:
-                where_clause = {"$and": [{k: v} for k, v in where_dict.items()]}
-            elif len(where_dict) == 1:
-                where_clause = where_dict
-            else:
-                where_clause = None
-
-            res = coll.get(where=where_clause, include=["metadatas"]) if where_clause else coll.get(include=["metadatas"])
-            if res and "metadatas" in res and res["metadatas"]:
-                for meta in res["metadatas"]:
-                    if meta and "word" in meta and meta["word"]:
-                        tested.add(str(meta["word"]).strip().upper())
-    except Exception:
-        pass
-
-    # 2. Query SQLite canonical_attempts and legacy attempts for full coverage
+    # Query SQLite canonical_attempts and legacy attempts for full coverage
     db_sqlite = os.path.join(db_dir, "ledger.sqlite3") if db_dir != VECTOR_DIR else DB_PATH
     if os.path.exists(db_sqlite):
         try:
@@ -645,8 +930,11 @@ def get_tested_words(
                 clauses.append("page = ?")
                 params.append(c_page)
             if c_method is not None:
-                clauses.append("method = ?")
-                params.append(c_method)
+                clauses.append("LOWER(method) = ?")
+                params.append(c_method.lower())
+            if c_prefix is not None:
+                clauses.append("LOWER(method) LIKE ?")
+                params.append(f"{c_prefix.lower()}%")
             if clauses:
                 query += " WHERE " + " AND ".join(clauses)
 
@@ -673,6 +961,9 @@ def get_tested_words(
             if c_method is not None:
                 leg_clauses.append("method = ?")
                 leg_params.append(c_method)
+            if c_prefix is not None:
+                leg_clauses.append("method LIKE ?")
+                leg_params.append(f"{c_prefix}%")
             leg_query += " WHERE " + " AND ".join(leg_clauses)
             cur_leg = conn.execute(leg_query, leg_params)
             for (k,) in cur_leg.fetchall():
@@ -685,6 +976,56 @@ def get_tested_words(
             pass
 
     return tested
+
+
+def get_tested_cribs_by_mode(
+    page: Union[str, int],
+    db_path: Optional[str] = None,
+) -> Dict[str, Set[str]]:
+    """
+    Return phase-isolated, mode-aware tested crib words for a page from SQLite.
+    Strictly ignores non-crib-drag methods (e.g. DICTIONARY_*, METAL_COMPOUND_*).
+    Legacy 'CRIB_DRAG' rows without a mode suffix map to 'sub'.
+    """
+    by_mode: Dict[str, Set[str]] = {"sub": set(), "beaufort": set(), "add": set()}
+    c_page = canonical_page(page)
+    db_sqlite = db_path if db_path is not None else DB_PATH
+    if not os.path.exists(db_sqlite):
+        return by_mode
+
+    try:
+        conn = sqlite3.connect(db_sqlite)
+        cur = conn.execute(
+            "SELECT method, word, parameters_json FROM canonical_attempts "
+            "WHERE page = ? AND (LOWER(method) = 'crib_drag' OR LOWER(method) LIKE 'crib_drag_%')",
+            (c_page,),
+        )
+        for m_raw, r_word, r_json in cur.fetchall():
+            w = r_word.strip().upper() if r_word else ""
+            p_mode = ""
+            if r_json:
+                try:
+                    p = json.loads(r_json)
+                    if isinstance(p, dict):
+                        if not w and p.get("word"):
+                            w = str(p["word"]).strip().upper()
+                        if p.get("cipher_mode"):
+                            p_mode = str(p["cipher_mode"]).strip().lower()
+                except (ValueError, TypeError):
+                    pass
+            if not w:
+                continue
+            m_up = str(m_raw or "").strip().upper()
+            if m_up == "CRIB_DRAG_BEAUFORT" or p_mode == "beaufort":
+                by_mode["beaufort"].add(w)
+            elif m_up == "CRIB_DRAG_ADD" or p_mode == "add":
+                by_mode["add"].add(w)
+            else:
+                by_mode["sub"].add(w)
+        conn.close()
+    except sqlite3.Error:
+        pass
+    return by_mode
 
 
 def is_word_tested(word: str, page: Optional[Union[str, int]] = None, method: Optional[str] = None, db_dir: str = VECTOR_DIR) -> bool:
@@ -700,56 +1041,55 @@ def filter_untested_words(words: List[str], page: Optional[Union[str, int]] = No
 
 def query_similar_attempts(query_word_or_text: str, n_results: int = 5, page: Optional[str] = None, db_dir: str = VECTOR_DIR) -> List[dict]:
     """
-    Queries ChromaDB vector database using cosine distance to retrieve nearest attempted hypotheses.
+    Queries the SQLite ledger using case-insensitive substring matching to retrieve matching attempted hypotheses.
     """
+    q_clean = (query_word_or_text or "").strip().upper()
+    if not q_clean:
+        return []
+    db_sqlite = os.path.join(db_dir, "ledger.sqlite3") if db_dir != VECTOR_DIR else DB_PATH
+    if not os.path.exists(db_sqlite):
+        return []
+    c_page = canonical_page(page) if page is not None else None
     try:
-        coll = get_attempts_vector_collection(db_dir)
-        if coll is None or coll.count() == 0:
-            return []
-        q_emb = deterministic_embed(query_word_or_text)
-        where_clause = {"page": canonical_page(page)} if page is not None else None
-        res = coll.query(
-            query_embeddings=[q_emb],
-            n_results=min(n_results, coll.count()),
-            where=where_clause,
-            include=["documents", "metadatas", "distances"],
+        conn = sqlite3.connect(db_sqlite)
+        like_pat = f"%{q_clean}%"
+        params: List[Any] = [like_pat, like_pat, like_pat]
+        sql = (
+            "SELECT page, method, word, score, created_at FROM canonical_attempts "
+            "WHERE (UPPER(COALESCE(word, '')) LIKE ? OR UPPER(method) LIKE ? OR UPPER(COALESCE(parameters_json, '')) LIKE ?)"
         )
-        hits = []
-        if res and "ids" in res and res["ids"] and res["ids"][0]:
-            for i, aid in enumerate(res["ids"][0]):
-                meta = res["metadatas"][0][i] if res["metadatas"] else {}
-                dist = res["distances"][0][i] if res["distances"] else 0.0
-                doc = res["documents"][0][i] if res["documents"] else ""
-                hits.append({
-                    "id": aid,
-                    "word": meta.get("word", ""),
-                    "page": meta.get("page", ""),
-                    "method": meta.get("method", ""),
-                    "score": meta.get("score", 0.0),
-                    "distance": round(dist, 4),
-                    "similarity": round(1.0 - dist, 4),
-                    "document": doc,
-                    "timestamp": meta.get("timestamp", ""),
-                })
-        return hits
+        if c_page is not None:
+            sql += " AND page = ?"
+            params.append(c_page)
+        sql += " ORDER BY score DESC, attempt_id DESC LIMIT ?"
+        params.append(max(1, int(n_results)))
+        rows = conn.execute(sql, params).fetchall()
+        conn.close()
+        return [
+            {
+                "id": f"{r_page}:{r_method}:{r_word or ''}",
+                "word": r_word or "",
+                "page": r_page or "",
+                "method": r_method or "",
+                "score": float(r_score or 0.0),
+                "distance": 0.0,
+                "similarity": 1.0,
+                "document": f"Attempted keyword '{r_word or ''}' on page {r_page} using method {r_method}.",
+                "timestamp": r_ts or "",
+            }
+            for r_page, r_method, r_word, r_score, r_ts in rows
+        ]
     except Exception:
         return []
 
 
 def get_attempts_stats(page: Optional[str] = None, db_dir: str = VECTOR_DIR) -> dict:
-    """Returns summary telemetry of recorded attempts from vector store and ledger."""
+    """Returns summary telemetry of recorded attempts from the SQLite ledger."""
     c_page = canonical_page(page) if page is not None else None
     tested = get_tested_words(page=c_page, db_dir=db_dir)
-    total_coll = 0
-    try:
-        coll = get_attempts_vector_collection(db_dir)
-        if coll is not None:
-            total_coll = coll.count()
-    except Exception:
-        pass
     return {
         "page": c_page,
         "tested_words_count": len(tested),
-        "total_vector_records": total_coll,
+        "total_vector_records": 0,
         "sample_words": sorted(list(tested))[:10],
     }

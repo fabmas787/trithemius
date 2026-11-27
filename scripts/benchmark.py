@@ -22,12 +22,10 @@ if BASE_DIR not in sys.path:
 import config
 try:
     from ciphers import agrippa, kasiski, entropy, taxonomy
-    from scripts import ask
 except ImportError:
     import agrippa
     import kasiski
     import entropy
-    import ask
     import taxonomy
 
 BENCH_DIR = os.environ.get("TRITHEMIUS_BENCH_DIR", os.path.join(BASE_DIR, "vectordb"))
@@ -100,7 +98,7 @@ def clear_agrippa_caches():
     agrippa.prime_factors.cache_clear()
 
 
-def run_benchmark(skip_vector: bool = False, include_llm: bool = False) -> Dict[str, Any]:
+def run_benchmark() -> Dict[str, Any]:
     """Run all benchmark components and return structured metrics."""
     os.makedirs(DB_DIR, exist_ok=True)
     sample_rune_page = "ᛋᚩᛗᛖ᛫ᚹᛁᛋᛞᚩᛗ᛫ᚦᛖ᛫ᛈᚱᛁᛗᛖᛋ᛫ᚪᚱᛖ᛫ᛋᚪᚳᚱᛖᛞ"
@@ -133,57 +131,19 @@ def run_benchmark(skip_vector: bool = False, include_llm: bool = False) -> Dict[
 
     results["entropy_features"] = time_callable(bench_entropy, iterations=30)
 
-    # 4. BM25 Retrieval (Cold scan vs Persisted Index)
-    bench_query = "sacred primes loss of innocence"
-    def bench_bm25():
-        ask.bm25_retrieve(bench_query, k=5)
-
-    results["bm25_retrieval"] = time_callable(bench_bm25, iterations=15)
-
-    # 5. ChromaDB Vector Query (if active)
-    if not skip_vector:
-        try:
-            coll = ask.get_collection()
-            if coll and coll.count() > 0:
-                def bench_vector():
-                    ask.retrieve(coll, bench_query, k=5)
-                results["vector_retrieval"] = time_callable(bench_vector, iterations=10)
-            else:
-                results["vector_retrieval"] = {"p50_ms": 0.0, "min_ms": 0.0, "max_ms": 0.0, "skipped": True}
-        except Exception as e:
-            results["vector_retrieval"] = {"p50_ms": 0.0, "min_ms": 0.0, "max_ms": 0.0, "error": str(e)}
-    else:
-        results["vector_retrieval"] = {"p50_ms": 0.0, "min_ms": 0.0, "max_ms": 0.0, "skipped": True}
-
-    # 6. Micro-benchmark: Pair-table build (Phase 0)
+    # 4. Micro-benchmark: Pair-table build (Phase 0)
     sample_indices = [i % 29 for i in range(120)]
     def bench_pair_table():
         taxonomy.compute_t_table(sample_indices, period=8)
     results["pair_table_build"] = time_callable(bench_pair_table, iterations=30)
 
-    # 7. Micro-benchmark: Sliding-window entropy on >= 1 MB buffer (Phase 0)
+    # 5. Micro-benchmark: Sliding-window entropy on >= 1 MB buffer (Phase 0)
     large_1mb_buffer = (sample_rune_page * 35000)[:1_000_000]
     if len(large_1mb_buffer) < 1_000_000:
         large_1mb_buffer = ("ABCDEF" * 170000)[:1_000_000]
     def bench_sliding_1mb():
         entropy.sliding_window_entropy(large_1mb_buffer, window_size=256, step=64)
     results["entropy_sliding_1mb"] = time_callable(bench_sliding_1mb, iterations=5, warmup=1)
-
-    # 8. Micro-benchmark: BM25 Cold load vs Warm retrieval (Phase 0)
-    def bench_bm25_cold():
-        ask.load_persisted_bm25(corpus_dir=ask.CORPUS_DIR)
-    results["bm25_cold_load"] = time_callable(bench_bm25_cold, iterations=15)
-
-    # 9. Micro-benchmark: RAG Cache Hit vs Miss (Phase 0)
-    test_key_hit = ask.rag_cache_key("benchmark_hit_query", "test_digest", "ollama", "spark", False)
-    ask.store_rag_cache(test_key_hit, "benchmark_hit_query", "test_digest", "ollama", "spark", False, "v1", "bm25", "Answer hit", [])
-    test_key_miss = "non_existent_cache_key_miss_12345"
-    def bench_cache_hit():
-        ask.lookup_rag_cache(test_key_hit)
-    def bench_cache_miss():
-        ask.lookup_rag_cache(test_key_miss)
-    results["rag_cache_hit"] = time_callable(bench_cache_hit, iterations=40)
-    results["rag_cache_miss"] = time_callable(bench_cache_miss, iterations=40)
 
     return results
 

@@ -211,6 +211,21 @@ def sliding_window_entropy(text: str, window_size: int = 64, step: int = 16) -> 
     if window_size <= 0 or step <= 0:
         return []
 
+    # Fast C99 O(1) path for large buffers with transparent fallback
+    if n >= 4096:
+        try:
+            from ciphers.native_accel import native_sliding_entropy_bytes, native_sliding_entropy_text
+            if isinstance(text, (bytes, bytearray)):
+                native_vals = native_sliding_entropy_bytes(bytes(text), window_size, step)
+            elif text.isascii():
+                native_vals = native_sliding_entropy_bytes(text.encode("ascii"), window_size, step)
+            else:
+                native_vals = native_sliding_entropy_text(text, window_size, step)
+            if native_vals is not None:
+                return [(idx * step, round(val, 4)) for idx, val in enumerate(native_vals)]
+        except Exception:
+            pass
+
     log2_w = math.log2(window_size)
     inv_w = 1.0 / window_size
 

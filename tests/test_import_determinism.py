@@ -16,12 +16,12 @@ class TestImportDeterminism(unittest.TestCase):
         from ciphers.entropy import shannon_entropy
         from ciphers.agrippa import decode_runes
         from ciphers.kasiski import rune_vigenere_decode
-        from scripts.bodleian import iter_corpus_documents
+        from scripts.porta import organize_corpus
         from agents.ledger import has_been_tried
         self.assertTrue(callable(shannon_entropy))
         self.assertTrue(callable(decode_runes))
         self.assertTrue(callable(rune_vigenere_decode))
-        self.assertTrue(callable(iter_corpus_documents))
+        self.assertTrue(callable(organize_corpus))
         self.assertTrue(callable(has_been_tried))
 
     def test_cli_execution_from_external_working_directory(self):

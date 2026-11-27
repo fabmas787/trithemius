@@ -271,21 +271,72 @@ class TestTextualAppHeadless(unittest.IsolatedAsyncioTestCase):
             self.assertIn("+3.14", cell_val)
             self.assertIn("SIG", cell_val)
 
-            # Test /boost command execution inside TUI
-            self.assertFalse(ws.boost)
+            # Test /profile command execution inside TUI
+            self.assertFalse(ws.low_spec)
             cmd_input = app.query_one("#command_input")
             cmd_input.focus()
-            cmd_input.value = "/boost"
+            cmd_input.value = "/profile low-spec"
             await pilot.press("enter")
             await pilot.pause()
             await app.workers.wait_for_complete()
-            self.assertTrue(ws.boost)
+            self.assertTrue(ws.low_spec)
 
-            cmd_input.value = "/boost off"
+            cmd_input.value = "/profile standard"
             await pilot.press("enter")
             await pilot.pause()
             await app.workers.wait_for_complete()
-            self.assertFalse(ws.boost)
+            self.assertFalse(ws.low_spec)
+
+    async def test_crack_summary_displays_extended_plaintext_preview(self) -> None:
+        from textual.widgets import RichLog
+        from workstation.core.workstation import TerminalWorkstation
+        from workstation.ui.tui_dashboard import TrithemiusApp
+
+        ws = TerminalWorkstation()
+        app = TrithemiusApp(workstation=ws)
+        long_plaintext = ("AAAA " * 32) + "MARKER_350 " + ("BBBB " * 60)
+
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.press("f2")
+            await pilot.pause()
+
+            trace = app.query_one("#calc_trace", RichLog)
+            app._display_crack_summary(
+                {
+                    "winner": {
+                        "method": "BEAUFORT_TEST",
+                        "key_latin": "TESTKEY",
+                        "score": -2.5,
+                        "plaintext_latin": long_plaintext,
+                    },
+                    "top_candidates": [],
+                }
+            )
+            await pilot.pause()
+
+            rendered_text = "\n".join(line.text for line in trace.lines)
+            self.assertIn("MARKER_350", rendered_text)
+            self.assertLess(rendered_text.count("BBBB"), 55)
+            self.assertIn("...", rendered_text)
+
+            trace.clear()
+            short_plaintext = "SHORT DECRYPTED TEXT"
+            app._display_crack_summary(
+                {
+                    "winner": {
+                        "method": "ATBASH_TEST",
+                        "key_latin": "ATBASH",
+                        "score": -1.8,
+                        "plaintext_latin": short_plaintext,
+                    },
+                    "top_candidates": [],
+                }
+            )
+            await pilot.pause()
+
+            short_rendered = "\n".join(line.text for line in trace.lines)
+            self.assertIn(short_plaintext, short_rendered)
+            self.assertNotIn("...", short_rendered)
 
 
 if __name__ == "__main__":

@@ -217,10 +217,10 @@ class ConsoleRenderer:
             ],
         },
         "/crack": {
-            "syntax": "/crack <text_filepath_or_page> [--deep] [--compound] [--randomize] [--rotations] [--crib-limit N] [--top-k N] [--no-metal] [--no-ane]",
+            "syntax": "/crack <text_filepath_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--crib-limit N] [--top-k N] [--no-metal] [--no-ane]",
             "summary": "Automated Liber Primus GF(29) Cryptanalytic Cascade Solver with Apple Silicon Acceleration",
             "description": (
-                "Executes the full end-to-end cryptanalytic taxonomy pipeline:\n"
+                "Executes the full 10-stage end-to-end cryptanalytic taxonomy pipeline:\n"
                 "1. Triage: Unigram IC, normalized kappa, bigram IC, and conditional entropy.\n"
                 "2. Period Detection: Kasiski weighted GCD, difference periodogram comb, and column IoC.\n"
                 "3. Periodic Solvers: Separable T-table coordinate optimization, MIC gauge scan, and coupled hill climbing.\n"
@@ -230,17 +230,20 @@ class ConsoleRenderer:
                 "7. Crib Dragging: Implied key linear complexity (Berlekamp-Massey) and stream hash bank matching.\n"
                 "8. Apple Neural Engine Reranking: Cosine semantic naturalness scoring on CoreML ANE.\n"
                 "9. Deep Mode (--deep): 812-space affine transforms, autokey, and cross-page running-key correlation.\n"
-                "10. Verification & Ledger: Monte Carlo surrogate shuffle test and persistent SQLite logging."
+                "10. Verification & Ledger: Monte Carlo surrogate shuffle test and persistent SQLite logging.\n\n"
+                "Tip: To sweep millions of keys from a wordlist or book with compressed TestedKeySet\n"
+                "deduplication (automatically skipping already-tested keys), use /key-sweep or /running-key-scan."
             ),
             "options": [
-                "--deep: Expand search to affine GF(29) transforms, autokey, and cross-page running keys",
-                "--compound: Sweep exhaustive compound multi-word phrases (w1 + w2) on Metal GPU",
-                "--randomize / --random: Randomize candidate vocabulary selection from full corpus lexicon",
-                "--rotations: Evaluate all cyclic phase rotations for every dictionary keyword",
-                "--crib-limit N: Maximum number of crib candidates to evaluate (positive int)",
-                "--top-k N: Number of top candidate decryptions to display (default: 5)",
-                "--no-metal: Disable Apple Silicon Metal GPU acceleration",
-                "--no-ane: Disable Apple Neural Engine semantic reranking",
+                "--deep:              Slow exhaustive search: enables 812 affine GF(29) transforms, autokey, cross-page running keys, and Metal compound sweeps. Use when fast stages fail.",
+                "--compound:          Sweep all W^2 two-word compound keys (w1 + w2) on Metal GPU without running the rest of --deep. Best for multi-word Vigenere keys.",
+                "--randomize/--random: Shuffle and sample from the full corpus lexicon instead of only top-ranked curated words. Use across runs for wider vocabulary coverage.",
+                "--rotations:         Test every cyclic phase rotation of each dictionary keyword (e.g. DIVINITY, IVINITYD...). Use when ciphertext starts mid-key.",
+                "--f-skip:            Enable cleartext Fehu (F) keystream pause sweeps in Vigenere and stream stages (opt-in).",
+                "--crib-limit N:      Cap the number of crib words dragged across ciphertext in Stage 7 (positive int). Lower N speeds up triage; omit for full crib set.",
+                "--top-k N:           Number of highest-scoring candidate decryptions to validate with Monte Carlo surrogates and display (default: 5).",
+                "--no-metal:          Force CPU execution instead of Apple Silicon Metal GPU shaders (useful for debugging or hardware comparison).",
+                "--no-ane:            Skip Apple Neural Engine (CoreML) semantic reranking; rely purely on statistical rune n-gram and IoC scoring.",
             ],
             "examples": [
                 "/crack 56",
@@ -344,7 +347,7 @@ class ConsoleRenderer:
             ),
             "options": [],
             "examples": [
-                "/opsec corpus/page_73_an_end.md",
+                "/opsec corpus/page_73_solved.md",
                 "/opsec \"-----BEGIN PGP SIGNED MESSAGE-----\\n...\"",
             ],
         },
@@ -615,21 +618,47 @@ class ConsoleRenderer:
             ],
         },
         "/running-key-scan": {
-            "syntax": "/running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N]",
+            "syntax": "/running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N] [--force] [--f-skip]",
             "summary": "Sliding window running-key scan across canonical reference texts",
             "description": (
-                "Scans all .txt reference texts in corpus/reference_texts/ across shift modes\n"
-                "and Fehu-skip settings, scoring candidate alignments with calibrated runic models."
+                "Scans all .txt reference texts in corpus/reference_texts/ across shift modes,\n"
+                "skipping already-completed sweeps via O(1) batch_digest unless --force is set. Pass --f-skip to also test Fehu-skip."
             ),
             "options": [
                 "--ref-dir: Reference texts directory (default: corpus/reference_texts)",
                 "--step: Sliding window step size (default: 1)",
                 "--top-k / --limit: Number of top candidate alignments to retain (default: 5)",
+                "--force: Bypass O(1) batch_digest dedup cache and re-scan",
+                "--f-skip: Also test cleartext Fehu (F) keystream pause mode",
             ],
             "examples": [
                 "/running-key-scan 56",
                 "/running-key-scan 56 --step 2 --top-k 10",
-                "/running-key-scan 56 --limit 5",
+                "/running-key-scan 56 --force",
+            ],
+        },
+        "/key-sweep": {
+            "syntax": "/key-sweep <page_or_file> [--wordlist FILE] [--mode sub|add|beaufort] [--period N] [--f-skip] [--rotations] [--top-k N] [--force] [--no-metal]",
+            "summary": "Batch-test large key lists at once with Metal GPU & compressed TestedKeySet dedup",
+            "description": (
+                "Evaluates large wordlists or the full master dictionary against a target page in batches.\n"
+                "Previously tested keys are skipped automatically using compressed TestedKeySet\n"
+                "fingerprints stored in vectordb/ledger.sqlite3."
+            ),
+            "options": [
+                "--wordlist / --keys-file FILE: Newline-delimited key/wordlist file (default: master dictionary)",
+                "--mode / -m: Decryption mode: sub, add, or beaufort (default: sub)",
+                "--period / -p N: Fixed key period (default: top-3 consensus periods)",
+                "--f-skip: Decode top survivors with cleartext Fehu (F) keystream pause",
+                "--rotations: Expand each key with all cyclic phase rotations",
+                "--top-k / -k N: Number of top candidates to retain (default: 10)",
+                "--force: Bypass TestedKeySet deduplication and re-test all keys",
+                "--no-metal: Disable Apple Silicon Metal GPU batch scoring",
+            ],
+            "examples": [
+                "/key-sweep 56",
+                "/key-sweep 56 --wordlist keys.txt --period 14",
+                "/key-sweep 56 --rotations --top-k 20 --force",
             ],
         },
         "/lexicon": {
@@ -1061,6 +1090,35 @@ class ConsoleRenderer:
             print("| No viable candidate alignments found.")
         print("+--------------------------------------------------------------------------\n")
 
+    def print_key_sweep(self, data: dict):
+        if "error" in data:
+            print(f"\n[!] Error: {data['error']}\n")
+            return
+
+        print("\n+--- [GF(29) BATCH KEY SWEEP (TestedKeySet DEDUP)] -------------------------")
+        print(f"| Target Page:     {data.get('page')} ({data.get('rune_count')} runes)")
+        print(f"| Mode / F-Skip:   {str(data.get('mode', 'sub')).upper()} | F-Skip={'ON' if data.get('f_skip') else 'OFF'}")
+        print(f"| Periods Tested:  {data.get('periods', [])}")
+        print(
+            f"| Keys Summary:    total={data.get('total_keys', 0):,} | "
+            f"skipped_dedup={data.get('skipped_dedup', 0):,} | "
+            f"newly_tested={data.get('tested_count', 0):,} | "
+            f"time={data.get('elapsed_ms', 0.0):.1f} ms"
+        )
+        candidates = data.get("candidates", [])
+        if candidates:
+            print("|\n| Top Survivors:")
+            for idx, c in enumerate(candidates, 1):
+                status = "PLAUSIBLE" if c.get("passed") else "REJECT"
+                preview = str(c.get("plaintext", ""))[:54]
+                print(
+                    f"|   #{idx:<2d} [{status:<9}] score={c.get('score', 0):+.4f} "
+                    f"(T={c.get('t_score', 0):+.4f}) p={c.get('period')} key={c.get('key')} | {preview}..."
+                )
+        else:
+            print("| No untested keys remained (use --force to re-test) or no candidates scored.")
+        print("+--------------------------------------------------------------------------\n")
+
 
     def print_lexicon(self, data: dict):
         action = data.get("action", "phrases")
@@ -1074,10 +1132,11 @@ class ConsoleRenderer:
                 c1 = f"{items[i]:<34}"
                 c2 = f"{items[i+1]:<34}" if i + 1 < len(items) else ""
                 print(f"|   {c1} {c2}")
-        elif action == "words":
+        elif action in ("words", "extended"):
             total = data.get("total", 0)
             items = data.get("items", [])
-            print(f"| Master Keyword Vocabulary: {total} words (showing first {len(items)}):")
+            label = "Extended Dictionary Vocabulary" if action == "extended" else "Master Keyword Vocabulary"
+            print(f"| {label}: {total} words (showing first {len(items)}):")
             print("|")
             for i in range(0, len(items), 3):
                 row = "  ".join(f"{items[j]:<22}" for j in range(i, min(i + 3, len(items))))
@@ -1243,25 +1302,16 @@ class ConsoleRenderer:
                 ("/layout [target|calibrate]", "Layout side-channel mutual information & calibration"),
                 ("/running-key <p> <t>", "GF(29) running-key decryption against reference text"),
                 ("/running-key-scan <p>", "Sliding window running-key scan across reference texts"),
+                ("/key-sweep <target>", "Batch-test large key lists with Metal GPU & TestedKeySet dedup"),
                 ("/lexicon [phrases|words]", "Inspect master vocabulary and philosophical phrases"),
-                ("/ledger [page]", "Inspect tested words and attempts in ChromaDB vector store"),
+                ("/ledger [page]", "Inspect tested words and attempts in SQLite ledger"),
             ]),
-            ("3. CORPUS MANAGEMENT & INGESTION", [
+            ("3. CORPUS MANAGEMENT", [
                 ("/organize", "Deduplicate and classify corpus documents via Porta"),
-                ("/ingest", "Chunk and index corpus documents into ChromaDB vector database"),
             ]),
-            ("4. MODEL, ENGINE & HARDWARE CONFIGURATION", [
-                ("/key [show|clear|<p> <k>]", "AI API keys & cloud provider configuration section"),
-                ("/think [on|off|toggle]", "Toggle Chain-of-Thought (CoT) reasoning for reasoning models"),
-                ("/boost [on|off|status]", "Toggle Deep Cryptanalytic Retrieval & Reranking Boost mode"),
-                ("/provider [name]", "Switch active LLM provider (ollama, groq, openai, anthropic, etc.)"),
-                ("/model [key_or_name]", "Switch active language model key or specify custom model"),
-                ("/host [url]", "Set remote Ollama streaming endpoint host URL"),
+            ("4. HARDWARE & SYSTEM", [
                 ("/profile [mode]", "Toggle hardware profile between standard and low-spec footprint"),
-                ("/cache clear", "Clear exact RAG response cache in vectordb/cache.sqlite3"),
-            ]),
-            ("5. TELEMETRY, BENCHMARKING & SYSTEM", [
-                ("/status", "Display system telemetry, provider health, model & corpus metrics"),
+                ("/status", "Display system telemetry and corpus metrics"),
                 ("/bench [options]", "Run microsecond latency benchmark suite & hotspot profiling"),
                 ("/clear", "Clear terminal screen buffer"),
                 ("/help [command]", "Display command manual or detailed help for a specific command"),
@@ -1291,25 +1341,7 @@ class ConsoleRenderer:
 
     def print_status(self, telemetry: dict, probe_results: Optional[list] = None):
         print("\n+--- [TRITHEMIUS SYSTEM TELEMETRY] ---------------------------------------")
-        print(f"| Active Provider: {telemetry['provider_desc']}")
-        print(f"| Active Model:    {telemetry['active_model']} ({telemetry['model_key']})")
         print(f"| Hardware Profile:{telemetry['profile_desc']}")
-        print(f"| Chain-of-Thought:{'ENABLED' if telemetry.get('think') else 'DISABLED'}")
-        print(f"| Retrieval Boost: {'ENABLED (Top-K=10, 2x Rerank Multiplier)' if telemetry.get('boost') else 'DISABLED'}")
-        print(f"| Context Window:  {telemetry['context_window']} tokens")
-        print(f"| Configured Keys: {telemetry['keys_summary']}")
         print(f"| Corpus Files:    {telemetry['corpus_files']} files in corpus/")
-        print(f"| Vector Database: {telemetry['chunk_count']} chunks indexed in vectordb/ (BM25 zero-VRAM ready)")
         print(f"| Official PGP:    {telemetry['pgp_key_id']} ({telemetry['pgp_fingerprint']}...)")
         print("+--------------------------------------------------------------------------\n")
-
-        if probe_results is not None:
-            print("\n+--- [PROVIDER & MODEL HEALTH PROBE] -------------------------------------------------------------+")
-            print(f"| {'Provider':<12} | {'Model':<30} | {'Status':<6} | {'Latency':<9} | {'Details':<26} |")
-            print("+--------------+--------------------------------+--------+-----------+----------------------------+")
-            for r in probe_results:
-                status_str = "[OK]" if r["ok"] else "[FAIL]"
-                lat_str = f"{r['latency_ms']:.1f} ms" if r["latency_ms"] > 0 else "-"
-                detail_str = (r.get("details") or r.get("reason") or "")[:26]
-                print(f"| {r['provider'].upper():<12} | {r['model']:<30} | {status_str:<6} | {lat_str:<9} | {detail_str:<26} |")
-            print("+--------------+--------------------------------+--------+-----------+----------------------------+\n")

@@ -177,6 +177,21 @@ class RunningKeyScanResult(TypedResult):
     candidates: List[Dict[str, Any]]
 
 
+class KeySweepResult(TypedResult):
+    """Result of batch dictionary/wordlist key sweep with TestedKeySet dedup."""
+    page: str
+    rune_count: int
+    mode: str
+    f_skip: bool
+    periods: List[int]
+    total_keys: int
+    skipped_dedup: int
+    tested_count: int
+    elapsed_ms: float
+    top_k: int
+    candidates: List[Dict[str, Any]]
+
+
 class LexiconResult(TypedResult):
     """Result of philosophical lexicon generation or vocabulary lookup."""
     action: str

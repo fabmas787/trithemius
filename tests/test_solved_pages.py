@@ -305,7 +305,7 @@ class TestWorkstationCipherMethods(unittest.TestCase):
     """Test TerminalWorkstation methods and CLI execution."""
 
     def setUp(self):
-        self.ws = TerminalWorkstation(model_key="spark")
+        self.ws = TerminalWorkstation()
 
     def test_workstation_run_atbash(self):
         """ws.run_atbash produces valid data and plausible gatekeeper verdict."""

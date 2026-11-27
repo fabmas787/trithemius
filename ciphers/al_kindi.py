@@ -72,11 +72,11 @@ CORE_WORDS = {
 
 # Augment with clean master reference & solved-corpus vocabulary (excluding raw unsolved transliterations)
 _CLEAN_CORPUS_PROSE_FILES: Tuple[str, ...] = (
-    "page_00_welcome.md",
-    "page_06_page_06.md",
-    "page_56_loss_of_innocence.md",
-    "page_57_a_warning.md",
-    "page_73_an_end.md",
+    "page_00_solved.md",
+    "harvest_fandom_page_06.md",
+    "page_56_solved.md",
+    "page_57_solved.md",
+    "page_73_solved.md",
     "harvest_wikipedia_Cicada_3301.md",
     "harvest_wikipedia_Steganography.md",
     "harvest_fandom_Liber_Primus.md",
@@ -106,7 +106,7 @@ def _load_clean_lexicon_words() -> Set[str]:
         except ImportError:
             return words
 
-    words.update(_get_master_set(include_corpus=False, include_references=True))
+    words.update(_get_master_set(include_corpus=False, include_references=True, include_phrases=False))
     for fname in _CLEAN_CORPUS_PROSE_FILES:
         fpath = os.path.join(_LEX_CORPUS_DIR, fname)
         if not os.path.isfile(fpath):
@@ -630,12 +630,13 @@ def analyze_runic_lexical_coverage(
 
 def doublet_rate_plausibility(
     indices_or_runes: Union[Sequence[int], str],
-    min_length: int = 120,
+    min_length: int = 220,
     min_rate: float = 0.005,
 ) -> Tuple[bool, float]:
     """
     Evaluate whether adjacent identical rune frequency is plausible for English plaintext.
-    Flags (False, rate) if length >= min_length and doublet rate < min_rate (< 0.5% for n >= 120).
+    Flags (False, rate) if length >= min_length and doublet rate < min_rate
+    (default min_length=220 where P(0 doublets) < 2% on English Futhorc).
     """
     if isinstance(indices_or_runes, str):
         try:

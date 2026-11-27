@@ -60,10 +60,17 @@ def compile_metal_dylib() -> bool:
 def _load_metal_lib() -> Optional[ctypes.CDLL]:
     """Load and initialize the Metal dynamic library via ctypes."""
     global _LIB, _METAL_AVAILABLE
+    if os.environ.get("TRITHEMIUS_NO_METAL", "") in ("1", "true", "TRUE"):
+        return None
     if _LIB is not None:
         return _LIB
 
-    if not os.path.exists(DYLIB_PATH):
+    needs_compile = not os.path.exists(DYLIB_PATH)
+    if not needs_compile and os.path.exists(SOURCE_PATH):
+        if os.path.getmtime(SOURCE_PATH) > os.path.getmtime(DYLIB_PATH):
+            needs_compile = True
+
+    if needs_compile:
         if not compile_metal_dylib():
             _METAL_AVAILABLE = False
             return None
@@ -133,6 +140,21 @@ def _load_metal_lib() -> Optional[ctypes.CDLL]:
             ctypes.c_int,                            # period
             ctypes.c_int,                            # num_trials
             ctypes.c_uint32,                         # base_seed
+            ctypes.POINTER(ctypes.c_float),          # out_scores
+        ]
+
+        lib.metal_scan_running_key_chunk.restype = ctypes.c_int
+        lib.metal_scan_running_key_chunk.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8),          # cipher_indices
+            ctypes.c_uint32,                         # cipher_len
+            ctypes.POINTER(ctypes.c_uint8),          # key_stream
+            ctypes.c_uint32,                         # key_len
+            ctypes.POINTER(ctypes.c_float),          # unigram_table
+            ctypes.POINTER(ctypes.c_float),          # bigram_table
+            ctypes.c_uint32,                         # start_offset
+            ctypes.c_uint32,                         # num_offsets
+            ctypes.c_uint32,                         # step
+            ctypes.c_uint32,                         # mode
             ctypes.POINTER(ctypes.c_float),          # out_scores
         ]
 
@@ -231,6 +253,22 @@ def metal_score_keys_batch(
             logger.warning(f"Metal scoring failed, using CPU fallback: {e}")
 
     # CPU Fallback
+    if HAS_NUMPY and period > 0:
+        t_np = np.asarray(t_table, dtype=np.float32)
+        key_matrix = np.zeros((num_keys, period), dtype=np.int64)
+        valid_mask = np.ones(num_keys, dtype=bool)
+        for i, k in enumerate(keys):
+            k_len = len(k)
+            if k_len == 0:
+                valid_mask[i] = False
+                continue
+            k_arr = np.asarray(k, dtype=np.int64) % 29
+            key_matrix[i] = k_arr[np.arange(period) % k_len]
+        col_idx = np.arange(period)[None, :]
+        raw_scores = t_np[col_idx, key_matrix].mean(axis=1)
+        raw_scores = np.where(valid_mask, raw_scores, 0.0)
+        return [round(float(s), 4) for s in raw_scores]
+
     scores = []
     for k in keys:
         k_len = len(k)
@@ -314,6 +352,63 @@ def metal_sweep_2words(
             logger.warning(f"Metal 2-word sweep failed, using CPU fallback: {e}")
 
     # CPU Fallback
+    if HAS_NUMPY and period > 0:
+        t_np = np.asarray(t_table, dtype=np.float32)
+        by_len: Dict[int, Tuple[List[str], np.ndarray]] = {}
+        tmp_groups: Dict[int, Tuple[List[str], List[List[int]]]] = {}
+        for w, s in words_shifts:
+            l = len(s)
+            if l not in tmp_groups:
+                tmp_groups[l] = ([], [])
+            tmp_groups[l][0].append(w)
+            tmp_groups[l][1].append([int(x) % 29 for x in s])
+        for l, (names, rows) in tmp_groups.items():
+            arr = np.asarray(rows, dtype=np.int64) if l > 0 else np.zeros((len(names), 0), dtype=np.int64)
+            by_len[l] = (names, arr)
+
+        results: List[Tuple[str, str, float]] = []
+        lengths_sorted = sorted(by_len.keys())
+        cols = np.arange(period, dtype=np.int64)
+        inv_period = 1.0 / float(period)
+
+        for l1 in lengths_sorted:
+            names1, arr1 = by_len[l1]
+            n1 = len(names1)
+            for l2 in lengths_sorted:
+                c_len = l1 + l2
+                if c_len == 0:
+                    continue
+                names2, arr2 = by_len[l2]
+                n2 = len(names2)
+                p_idx = cols % c_len
+
+                mask1 = p_idx < l1
+                if np.any(mask1):
+                    k1 = cols[mask1]
+                    s1_scores = t_np[k1[None, :], arr1[:, p_idx[mask1]]].sum(axis=1)
+                else:
+                    s1_scores = np.zeros(n1, dtype=np.float32)
+
+                mask2 = ~mask1
+                if np.any(mask2):
+                    k2 = cols[mask2]
+                    s2_scores = t_np[k2[None, :], arr2[:, p_idx[mask2] - l1]].sum(axis=1)
+                else:
+                    s2_scores = np.zeros(n2, dtype=np.float32)
+
+                chunk = max(1, min(n1, 512))
+                for start in range(0, n1, chunk):
+                    end = min(n1, start + chunk)
+                    mat = (s1_scores[start:end, None] + s2_scores[None, :]) * inv_period
+                    ii, jj = np.nonzero(mat >= threshold)
+                    if len(ii) > 0:
+                        vals = mat[ii, jj]
+                        for a, b, v in zip(ii.tolist(), jj.tolist(), vals.tolist()):
+                            results.append((names1[start + a], names2[b], round(float(v), 4)))
+
+        results.sort(key=lambda x: -x[2])
+        return results[:max_hits]
+
     results = []
     for w1, s1 in words_shifts:
         l1 = len(s1)
@@ -515,3 +610,90 @@ def benchmark_metal_throughput(num_words: int = 1000, period: int = 17) -> Dict[
         "throughput_m_keys_per_sec": round(rate / 1_000_000, 2),
         "hits_found": len(hits),
     }
+
+
+def metal_scan_running_key(
+    cipher_bytes: bytes,
+    key_bytes: bytes,
+    unigram_flat: Sequence[float],
+    bigram_flat: Sequence[float],
+    mode_code: int = 0,
+    step: int = 1,
+    top_k: int = 200,
+    chunk_size: int = 262144,
+    cancel_event: Any = None,
+) -> Optional[List[Tuple[float, int]]]:
+    """
+    Chunked Metal GPU Stage-1 running-key sweep over uint8 Z29 buffers.
+    Returns list of (score, offset) sorted descending, or None if Metal is unavailable.
+    """
+    import heapq
+    if not is_metal_available() or not HAS_NUMPY:
+        return None
+    lib = _load_metal_lib()
+    if lib is None:
+        return None
+
+    c_len = len(cipher_bytes)
+    k_len = len(key_bytes)
+    if c_len == 0 or k_len < c_len or step <= 0:
+        return []
+
+    max_offset = k_len - c_len
+    total_offsets = (max_offset // step) + 1
+
+    c_np = np.frombuffer(cipher_bytes, dtype=np.uint8)
+    k_np = np.frombuffer(key_bytes, dtype=np.uint8)
+    u_np = np.asarray(unigram_flat, dtype=np.float32)
+    b_np = np.asarray(bigram_flat, dtype=np.float32)
+
+    c_ptr = c_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+    k_ptr = k_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
+    u_ptr = u_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+    b_ptr = b_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+
+    heap: List[Tuple[float, int]] = []
+    out_buf = np.empty(min(chunk_size, total_offsets), dtype=np.float32)
+    out_ptr = out_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
+
+    idx_start = 0
+    while idx_start < total_offsets:
+        if cancel_event is not None and cancel_event.is_set():
+            break
+        n_chunk = min(chunk_size, total_offsets - idx_start)
+        start_off = idx_start * step
+        rc = lib.metal_scan_running_key_chunk(
+            c_ptr,
+            ctypes.c_uint32(c_len),
+            k_ptr,
+            ctypes.c_uint32(k_len),
+            u_ptr,
+            b_ptr,
+            ctypes.c_uint32(start_off),
+            ctypes.c_uint32(n_chunk),
+            ctypes.c_uint32(step),
+            ctypes.c_uint32(mode_code),
+            out_ptr,
+        )
+        if rc != 0:
+            return None
+
+        chunk_scores = out_buf[:n_chunk]
+        # Pre-filter on NumPy when chunk is larger than top_k to avoid Python loop overhead
+        if n_chunk > top_k:
+            top_local_idx = np.argpartition(chunk_scores, -top_k)[-top_k:]
+        else:
+            top_local_idx = range(n_chunk)
+
+        for local_i in top_local_idx:
+            s = float(chunk_scores[local_i])
+            off = start_off + int(local_i) * step
+            if len(heap) < top_k:
+                heapq.heappush(heap, (s, off))
+            elif s > heap[0][0]:
+                heapq.heapreplace(heap, (s, off))
+
+        idx_start += n_chunk
+
+    heap.sort(key=lambda x: (-x[0], x[1]))
+    return heap

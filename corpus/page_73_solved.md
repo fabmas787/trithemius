@@ -1,4 +1,5 @@
-# Liber Primus — Page 73: An End
+# Liber Primus — Page 73: An End (Solved)
+<!-- cicada:page=73 -->
 # Status: Solved
 # Cipher: Direct Futhorc Transliteration & Hash Verification
 

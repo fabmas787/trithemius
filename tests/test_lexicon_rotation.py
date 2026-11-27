@@ -132,6 +132,87 @@ class TestLexiconRotationAndRandomization(unittest.TestCase):
         self.assertEqual(res["target_input"], sample_runes)
         self.assertIn("top_candidates", res)
 
+    def test_mode_aware_and_phase_isolated_crib_plan(self):
+        from ciphers.lexicon import get_rotated_crib_plan
+
+        page = "test_mode_iso_p34"
+        ledger.record_attempts_batch(
+            [
+                {"page": page, "word": "DIVINITY", "method": "DICTIONARY_FORWARD_PERIOD_8", "score": -3.5},
+                {"page": page, "word": "WISDOM", "method": "CRIB_DRAG", "score": -4.0},
+            ],
+            sync_vector=False,
+        )
+        by_mode = ledger.get_tested_cribs_by_mode(page)
+        self.assertNotIn("DIVINITY", by_mode["sub"])
+        self.assertIn("WISDOM", by_mode["sub"])
+        self.assertNotIn("WISDOM", by_mode["beaufort"])
+        self.assertNotIn("WISDOM", by_mode["add"])
+
+        plan = get_rotated_crib_plan(page_id=page, limit=200, filter_tested=True, modes=("sub", "beaufort", "add"))
+        items_dict = dict(plan["items"])
+        self.assertEqual(plan["active_tier"], "TIER_1_MASTER")
+        if "WISDOM" in items_dict:
+            self.assertEqual(items_dict["WISDOM"], ("beaufort", "add"))
+
+    def test_tier2_overflow_and_exhaustion(self):
+        from ciphers.lexicon import get_rotated_crib_plan
+
+        master = set(get_master_dictionary())
+        all_tested = {"sub": master, "beaufort": master, "add": master}
+        with patch("ciphers.lexicon.get_tested_cribs_by_mode", return_value=all_tested):
+            plan = get_rotated_crib_plan(
+                page_id="exhausted_p34",
+                limit=10,
+                randomize=True,
+                seed=7,
+                filter_tested=True,
+                modes=("sub", "beaufort", "add"),
+                allow_exhausted_fallback=False,
+            )
+        self.assertEqual(plan["active_tier"], "TIER_2A_ENGLISH")
+        self.assertEqual(len(plan["items"]), 10)
+        self.assertFalse(plan["exhausted"])
+        for w, _ in plan["items"]:
+            self.assertNotIn(w, master)
+
+        with patch("ciphers.lexicon._load_wordlist_tier", return_value=()), \
+             patch("ciphers.lexicon.get_tested_cribs_by_mode", return_value=all_tested):
+            ex_plan = get_rotated_crib_plan(
+                page_id="exhausted_all",
+                limit=10,
+                filter_tested=True,
+                allow_exhausted_fallback=False,
+            )
+        self.assertTrue(ex_plan["exhausted"])
+        self.assertEqual(ex_plan["items"], [])
+
+    def test_rune_length_filtering_excludes_short_digram_words(self):
+        from ciphers.lexicon import word_rune_length
+
+        self.assertEqual(word_rune_length("THING"), 2)
+        self.assertEqual(word_rune_length("WISDOM"), 6)
+        vocab = get_rotated_vocabulary(limit=30, filter_tested=False, min_rune_len=4)
+        for w in vocab:
+            self.assertGreaterEqual(word_rune_length(w), 4)
+
+    def test_generate_all_key_variants_dedup_and_rotations(self):
+        for w in ("DIVINITY", "LEVEL", "AAA", "ABAB"):
+            variants = generate_all_key_variants(w, include_rotations=True)
+            shift_tuples = [tuple(v["shifts"]) for v in variants]
+            self.assertEqual(len(shift_tuples), len(set(shift_tuples)), f"Duplicate shifts for {w}")
+
+        no_vb = generate_all_key_variants("DIVINITY", include_rotations=False, exclude_variant_beaufort=True)
+        self.assertFalse(any(v["label"] == "VARIANT_BEAUFORT" for v in no_vb))
+
+    def test_randomization_preserves_global_prng(self):
+        import random
+
+        random.seed(12345)
+        state_before = random.getstate()
+        _ = get_rotated_vocabulary(limit=15, randomize=True, seed=99, filter_tested=False)
+        self.assertEqual(random.getstate(), state_before)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,5 @@
-# Page 0: Welcome
+# Liber Primus — Page 00: Welcome (Solved)
+<!-- cicada:page=00 -->
 # Status: Solved
 # Cipher: Direct Futhorc Transliteration
 

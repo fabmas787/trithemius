@@ -297,6 +297,60 @@ class TestCryptanalysisTaxonomy(unittest.TestCase):
         crack_data = self.workstation.run_crack(self.sample_ct_runes)
         self.assertIsNotNone(crack_data["winner"])
 
+    def test_drag_crib_three_modes_alignment_and_bm_dedup(self):
+        """Verify sub, beaufort, and add crib dragging, word-boundary alignment, and BM non-redundancy."""
+        pt_str = "A•WELCOME•PILGRIMS•JOURNEY•DIVINITY•WISDOM"
+        pt_idx = taxonomy.clean_runes_to_indices(latin_to_rune(pt_str))
+        # 'A' (1) + 'WELCOME' (7) = 8, so 'PILGRIMS' (len 8) starts at pos=8 (8 % 8 == 0)
+        key_idx = taxonomy.clean_runes_to_indices(latin_to_rune("DIVINITY"))
+        p = len(key_idx)
+
+        # 1. Beaufort ciphertext: C = (K - P) mod 29 => K = (C + P) mod 29
+        ct_beau = [(key_idx[i % p] - pt_idx[i]) % 29 for i in range(len(pt_idx))]
+        bounds = taxonomy._extract_word_boundaries(latin_to_rune(pt_str), len(pt_idx))
+        splits = [0] + bounds + [len(pt_idx)]
+        spans = [(a, b - a) for a, b in zip(splits[:-1], splits[1:]) if b > a]
+
+        beau_hits = taxonomy.drag_crib(
+            ct_beau,
+            "PILGRIMS",
+            modes=("sub", "beaufort", "add"),
+            word_token_spans=spans,
+            aligned_only=True,
+        )
+        self.assertTrue(any(h["cipher_mode"] == "beaufort" and h["is_lexicon_word"] for h in beau_hits))
+
+        # 2. Variant Beaufort ('add') ciphertext: C = (P - K) mod 29 => K = (P - C) mod 29
+        ct_add = [(pt_idx[i] - key_idx[i % p]) % 29 for i in range(len(pt_idx))]
+        add_hits = taxonomy.drag_crib(
+            ct_add,
+            "PILGRIMS",
+            modes=("sub", "beaufort", "add"),
+            word_token_spans=spans,
+            aligned_only=True,
+        )
+        self.assertTrue(any(h["cipher_mode"] == "add" and h["is_lexicon_word"] for h in add_hits))
+
+        # 3. Verify BM is skipped on 'add' when 'sub' is also in modes
+        with patch("ciphers.taxonomy.berlekamp_massey_gf29", wraps=taxonomy.berlekamp_massey_gf29) as bm_spy:
+            taxonomy.drag_crib(
+                ct_add,
+                "PILGRIMS",
+                modes=("sub", "beaufort", "add"),
+                word_token_spans=spans,
+                aligned_only=True,
+            )
+            # 2 aligned 8-rune spans ('PILGRIMS', 'DIVINITY') x 2 BM modes ('sub', 'beaufort') = 4
+            self.assertEqual(bm_spy.call_count, 4)
+
+        # 4. Verify bidirectional LFSR extension from pos > 0
+        # Simple recurrence s_t = (s_{t-1} + 2*s_{t-2}) mod 29 => c = [1, 28, 27]
+        lfsr_seq = [1, 3]
+        for _ in range(20):
+            lfsr_seq.append((lfsr_seq[-1] + 2 * lfsr_seq[-2]) % 29)
+        ext = taxonomy._extend_lfsr_bidirectional_gf29(lfsr_seq[5:13], [1, 28, 27], pos=5, total_len=len(lfsr_seq))
+        self.assertEqual(ext, lfsr_seq)
+
 
 if __name__ == "__main__":
     unittest.main()

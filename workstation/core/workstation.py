@@ -4,7 +4,6 @@ Trithemius — Unified Terminal Cryptanalytic Workstation Kernel.
 Clean modular orchestrator composing domain services:
 - ciphers: CipherService
 - corpus: CorpusService
-- assistant: AssistantService
 - system: SystemService
 """
 
@@ -17,7 +16,6 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 import config
-from config import get_model, MODELS, SUPPORTED_PROVIDERS
 from workstation.ui.formatters import ConsoleRenderer
 from workstation.core.results import (
     TypedResult,
@@ -34,19 +32,16 @@ from workstation.core.results import (
     CribResult,
     RunningKeyResult,
     RunningKeyScanResult,
+    KeySweepResult,
     LexiconResult,
     OpsecResult,
     StatusResult,
 )
-from workstation.services.cipher_service import CipherService
 from workstation.services.corpus_service import CorpusService
-from workstation.services.assistant_service import AssistantService
 from workstation.services.system_service import SystemService
 
 CORPUS_DIR = os.path.join(BASE_DIR, "corpus")
 DB_DIR = os.path.join(BASE_DIR, "vectordb")
-
-from workstation.services.assistant_service import _get_ask
 
 
 class TerminalWorkstation:
@@ -59,60 +54,31 @@ class TerminalWorkstation:
 
     def __init__(
         self,
-        model_key: str = None,
-        provider: str = None,
-        think: bool = False,
-        boost: Optional[bool] = None,
         low_spec: bool = False,
-        ollama_host: str = None,
-        api_key: str = None,
         renderer: Optional[Any] = None,
     ) -> None:
-        self.provider = (provider or config.ACTIVE_PROVIDER).lower()
-        if self.provider not in SUPPORTED_PROVIDERS:
-            self.provider = "ollama"
-
-        if ollama_host:
-            config.OLLAMA_HOST = ollama_host.strip()
-
-        if api_key:
-            config.set_api_key(self.provider, api_key)
-
         self.low_spec = low_spec or config.LOW_SPEC_MODE
         if self.low_spec:
             config.LOW_SPEC_MODE = True
-            config.DEFAULT_NUM_CTX = 2048
-
-        self.model_key = model_key or config.ACTIVE_MODEL_KEY
-        self.active_model = get_model(self.model_key, provider=self.provider)
-        self.think = bool(think) if think is not None else False
-        if boost is not None:
-            self.boost = bool(boost)
-            os.environ["TRITHEMIUS_BOOST"] = "on" if self.boost else "off"
-        else:
-            self.boost = (os.environ.get("TRITHEMIUS_BOOST", "off").lower() in ("on", "true", "1"))
-            if self.boost:
-                os.environ["TRITHEMIUS_BOOST"] = "on"
 
         self.ui = renderer if renderer is not None else ConsoleRenderer()
         self.last_calc_steps: List[Dict[str, Any]] = []
 
-        # Domain Services Composition
-        self.ciphers = CipherService(self)
+        # Domain Services Composition (ciphers is lazy-loaded to keep CLI cold-start < 50ms)
+        self._ciphers: Optional[Any] = None
         self.corpus = CorpusService(self)
-        self.assistant = AssistantService(self)
         self.system = SystemService(self)
 
     @property
-    def collection(self) -> Any:
-        return self.assistant.collection
+    def ciphers(self) -> Any:
+        if self._ciphers is None:
+            from workstation.services.cipher_service import CipherService
+            self._ciphers = CipherService(self)
+        return self._ciphers
 
-    @collection.setter
-    def collection(self, val: Any) -> None:
-        self.assistant.collection = val
-
-    def _ensure_collection(self) -> Any:
-        return self.assistant._ensure_collection()
+    @ciphers.setter
+    def ciphers(self, val: Any) -> None:
+        self._ciphers = val
 
     def _resolve_cipher_input(self, target: str) -> Tuple[str, Optional[dict]]:
         return self.ciphers._resolve_cipher_input(target)
@@ -172,6 +138,10 @@ class TerminalWorkstation:
         crib_limit: Optional[int] = None,
         seed: Optional[int] = None,
         compound: bool = False,
+        f_skip: bool = False,
+        extended_dict: bool = False,
+        force_retest_cribs: bool = False,
+        aligned_cribs: bool = True,
         use_metal: bool = True,
         use_ane: bool = True,
         progress_callback: Optional[Callable[[Any], None]] = None,
@@ -186,6 +156,10 @@ class TerminalWorkstation:
             crib_limit=crib_limit,
             seed=seed,
             compound=compound,
+            f_skip=f_skip,
+            extended_dict=extended_dict,
+            force_retest_cribs=force_retest_cribs,
+            aligned_cribs=aligned_cribs,
             use_metal=use_metal,
             use_ane=use_ane,
             progress_callback=progress_callback,
@@ -220,6 +194,9 @@ class TerminalWorkstation:
         ref_dir: Optional[str] = None,
         step: int = 1,
         top_k: int = 5,
+        force: bool = False,
+        f_skip: bool = False,
+        dedup_db_path: Optional[str] = None,
         progress_callback: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
     ) -> RunningKeyScanResult:
@@ -228,8 +205,39 @@ class TerminalWorkstation:
             ref_dir=ref_dir,
             step=step,
             top_k=top_k,
+            force=force,
+            f_skip=f_skip,
+            dedup_db_path=dedup_db_path,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
+        )
+
+    def run_key_sweep(
+        self,
+        page_target: str,
+        wordlist_path: Optional[str] = None,
+        mode: str = "sub",
+        period: Optional[int] = None,
+        f_skip: bool = False,
+        include_rotations: bool = False,
+        include_variants: bool = False,
+        top_k: int = 10,
+        force: bool = False,
+        use_metal: bool = True,
+        dedup_db_path: Optional[str] = None,
+    ) -> KeySweepResult:
+        return self.ciphers.run_key_sweep(
+            page_target,
+            wordlist_path=wordlist_path,
+            mode=mode,
+            period=period,
+            f_skip=f_skip,
+            include_rotations=include_rotations,
+            include_variants=include_variants,
+            top_k=top_k,
+            force=force,
+            use_metal=use_metal,
+            dedup_db_path=dedup_db_path,
         )
 
     def run_explain(self) -> List[Dict[str, Any]]:
@@ -251,25 +259,12 @@ class TerminalWorkstation:
     def run_organize(self) -> None:
         return self.corpus.run_organize()
 
-    def run_ingest(self) -> None:
-        return self.corpus.run_ingest()
-
     def run_page(self, page_num: str) -> None:
         return self.corpus.run_page(page_num)
 
     # -------------------------------------------------------------------------
-    # Assistant & Knowledge Engine Operations (Delegated to AssistantService)
-    # -------------------------------------------------------------------------
-
-    def run_ask(self, query: str, use_web: bool = False, fresh: bool = False) -> Optional[str]:
-        return self.assistant.run_ask(query, use_web=use_web, fresh=fresh)
-
-    # -------------------------------------------------------------------------
     # System, Hardware & Telemetry Operations (Delegated to SystemService)
     # -------------------------------------------------------------------------
-
-    def run_boost(self, mode: Optional[str] = None) -> bool:
-        return self.system.run_boost(mode=mode)
 
     def run_hardware(self) -> HardwareResult:
         return self.system.run_hardware()
@@ -277,42 +272,20 @@ class TerminalWorkstation:
     def run_ledger(self, target: Optional[str] = None) -> LedgerResult:
         return self.system.run_ledger(target=target)
 
-    def run_key_section(self, args: Optional[List[str]] = None) -> None:
-        return self.system.run_key_section(args=args)
-
-    def run_think(self, state: Optional[str] = None) -> bool:
-        return self.system.run_think(state=state)
-
-    def run_provider(self, name: Optional[str] = None) -> str:
-        return self.system.run_provider(name=name)
-
-    def run_model(self, model_key: Optional[str] = None) -> str:
-        return self.system.run_model(model_key=model_key)
-
-    def run_host(self, url: Optional[str] = None) -> str:
-        return self.system.run_host(url=url)
-
     def run_profile(self, mode: Optional[str] = None) -> bool:
         return self.system.run_profile(mode=mode)
 
-    def run_cache(self, action: str = "clear") -> bool:
-        return self.system.run_cache(action=action)
-
-    def run_status(self, probe: bool = False) -> StatusResult:
-        return self.system.run_status(probe=probe)
+    def run_status(self) -> StatusResult:
+        return self.system.run_status()
 
     def run_bench(
         self,
         profile: bool = False,
-        skip_vector: bool = False,
-        include_llm: bool = False,
         compare: str = None,
         save_baseline: str = None,
     ) -> None:
         return self.system.run_bench(
             profile=profile,
-            skip_vector=skip_vector,
-            include_llm=include_llm,
             compare=compare,
             save_baseline=save_baseline,
         )

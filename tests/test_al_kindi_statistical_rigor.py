@@ -189,8 +189,8 @@ class TestLexicalAndDoubletGates(unittest.TestCase):
             self.assertFalse(raw_cov["word_coverage_ok"], f"Unsolved raw runes passed lexical gate: {rel_path}")
 
     def test_doublet_rate_plausibility_and_canonical_pages(self):
-        # Suppressed adjacent doublets on >= 120 runes must fail
-        zero_doublets = _make_doublet_suppressed_sequence(180, target_doublets=0, seed=11)
+        # Suppressed adjacent doublets on >= 220 runes must fail
+        zero_doublets = _make_doublet_suppressed_sequence(230, target_doublets=0, seed=11)
         ok_zero, rate_zero = doublet_rate_plausibility(zero_doublets)
         self.assertFalse(ok_zero)
         self.assertEqual(rate_zero, 0.0)
@@ -200,8 +200,8 @@ class TestLexicalAndDoubletGates(unittest.TestCase):
         self.assertFalse(ok_one)
         self.assertLess(rate_one, 0.005)
 
-        # Short sequences < 120 runes are never rejected for zero doublets
-        short_zero = _make_doublet_suppressed_sequence(90, target_doublets=0, seed=23)
+        # Short sequences < 220 runes are never rejected for zero doublets
+        short_zero = _make_doublet_suppressed_sequence(180, target_doublets=0, seed=23)
         ok_short, rate_short = doublet_rate_plausibility(short_zero)
         self.assertTrue(ok_short)
         self.assertEqual(rate_short, 0.0)
@@ -439,7 +439,7 @@ class TestEndToEndRigorAndPlantRecover(unittest.TestCase):
             self.assertEqual(cand["is_significant"], cand["significance"]["is_significant"])
 
     def test_top5_uniform_phase10_zscore_consistency(self):
-        # 1. Canonical page_00 produces multiple identical-score candidates in top 5
+        # 1. Canonical page_00 with deep=False triggers Phase 3 EARLY_EXIT with 1 deduped winner
         raw_p0 = load_solved_page_transcript(resolve_solved_page("page_00"))
         events_p0: List[Any] = []
         res_p0 = taxonomy.crack_liber_primus(
@@ -452,23 +452,9 @@ class TestEndToEndRigorAndPlantRecover(unittest.TestCase):
             progress_callback=events_p0.append,
         )
         top_p0 = res_p0["top_candidates"]
-        self.assertEqual(len(top_p0), 5)
+        self.assertTrue(res_p0["early_exit"])
+        self.assertGreaterEqual(len(top_p0), 1)
         self._assert_phase10_uniform_fields(top_p0)
-
-        # Candidates sharing identical raw_score and tier=1 must share identical Phase 10 z_score/p_value/e_value
-        by_sig_group: Dict[Tuple[int, float], List[Dict[str, Any]]] = {}
-        for cand in top_p0:
-            if cand["tier"] == 1:
-                by_sig_group.setdefault((cand["tier"], cand["raw_score"]), []).append(cand)
-        tied_groups = [grp for grp in by_sig_group.values() if len(grp) >= 2]
-        self.assertTrue(tied_groups, "Expected at least one tied tier-1 score group on page_00")
-        for grp in tied_groups:
-            z_vals = {c["z_score"] for c in grp}
-            p_vals = {c["p_value"] for c in grp}
-            e_vals = {c["e_value"] for c in grp}
-            self.assertEqual(len(z_vals), 1, f"Inconsistent Z-scores for identical-score candidates: {z_vals}")
-            self.assertEqual(len(p_vals), 1, f"Inconsistent p-values for identical-score candidates: {p_vals}")
-            self.assertEqual(len(e_vals), 1, f"Inconsistent e-values for identical-score candidates: {e_vals}")
 
         update_events = [e for e in events_p0 if isinstance(e, CandidateUpdateEvent)]
         self.assertEqual(len(update_events), len(top_p0))
@@ -514,10 +500,25 @@ class TestEndToEndRigorAndPlantRecover(unittest.TestCase):
         ct_runes, skips = rune_vigenere_encode_f_skip(unseen_runes, key, preserve_separators=True)
         self.assertGreaterEqual(len(skips), 4)
 
+        # Default f_skip=False must not run automated F-skip periodic sweeps
+        res_no_fskip = taxonomy.crack_liber_primus(
+            ct_runes,
+            page_id="plant_recover_neg_no_fskip",
+            deep=False,
+            f_skip=False,
+            top_k=5,
+            use_metal=False,
+            use_ane=False,
+        )
+        for cand in res_no_fskip["top_candidates"]:
+            self.assertNotIn("FSKIP", cand["method"])
+            self.assertNotIn("FEHU_SKIP", cand["method"])
+
         res = taxonomy.crack_liber_primus(
             ct_runes,
             page_id="plant_recover_pos_fskip",
             deep=False,
+            f_skip=True,
             top_k=5,
             use_metal=False,
             use_ane=False,

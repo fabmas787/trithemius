@@ -101,13 +101,15 @@ def mean_columnar_ioc(indices: Sequence[int], period: int, n: int = 29) -> float
 def passes_sinkov_columnar_ioc_gate(
     indices: Sequence[int],
     period: int,
-    expected_ioc: float = 0.066,
-    sigma_threshold: float = 2.0,
+    expected_ioc: float = 0.0565,
+    sigma_threshold: float = 2.2,
     min_per_col: int = 12,
     n: int = 29,
 ) -> Tuple[bool, float, float]:
     """
     Sinkov columnar Index-of-Coincidence pre-gate for unconstrained periodic search.
+    Uses calibrated Z29 Futhorc expected IoC (0.0565) and exact columnar coincidence
+    standard deviation sigma_ioc with default sigma_threshold=2.2.
     Returns (passed, mean_ioc, threshold); never prunes period <= 1 or N/p < min_per_col.
     """
     col_iocs, n_pairs = _columnar_stats(indices, period)
@@ -115,6 +117,6 @@ def passes_sinkov_columnar_ioc_gate(
     if period <= 1 or (len(indices) / period) < min_per_col:
         return (True, mean_ioc, 0.0)
 
-    se = math.sqrt(max(0.0, expected_ioc * (1.0 - expected_ioc)) / max(1, n_pairs))
-    threshold = expected_ioc - sigma_threshold * se
+    sigma_ioc = math.sqrt(max(0.0, expected_ioc * (1.0 - expected_ioc)) / max(1, n_pairs))
+    threshold = expected_ioc - sigma_threshold * sigma_ioc
     return (mean_ioc >= threshold, round(mean_ioc, 5), round(threshold, 5))

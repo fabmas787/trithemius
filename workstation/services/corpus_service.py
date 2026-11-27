@@ -1,6 +1,6 @@
 """
 Corpus management and document inspection service.
-Handles corpus deduplication, classification (Porta), vector chunk ingestion (Bodleian), and page browsing.
+Handles corpus deduplication, classification (Porta), and page browsing.
 """
 
 import glob
@@ -11,7 +11,6 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 CORPUS_DIR = os.path.join(BASE_DIR, "corpus")
 
 porta_module = None
-bodleian_module = None
 
 
 def _get_porta():
@@ -19,13 +18,6 @@ def _get_porta():
     if porta_module is None:
         import scripts.porta as porta_module
     return porta_module
-
-
-def _get_bodleian():
-    global bodleian_module
-    if bodleian_module is None:
-        import scripts.bodleian as bodleian_module
-    return bodleian_module
 
 
 class CorpusService:
@@ -40,15 +32,6 @@ class CorpusService:
         porta = _get_porta()
         res = porta.organize_corpus(auto_rename=True)
         print(f"[+] Porta complete. Total: {res['total_files']}, Reorganized: {res['organized']}.\n")
-
-    def run_ingest(self) -> None:
-        """Chunk corpus and embed into ChromaDB."""
-        print("\n[*] Invoking Bodleian Vector Ingestion Engine...")
-        bodleian = _get_bodleian()
-        bodleian.main()
-        if self.ws:
-            self.ws.collection = None
-        print("[+] Ingestion complete. Vector store updated.\n")
 
     def run_page(self, page_num: str) -> None:
         """Inspect specific Liber Primus page from corpus."""

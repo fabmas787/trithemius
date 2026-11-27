@@ -77,6 +77,9 @@ class JsonRenderer:
     def print_running_key_scan(self, data: Any) -> None:
         self.print_json(data)
 
+    def print_key_sweep(self, data: Any) -> None:
+        self.print_json(data)
+
     def print_lexicon(self, data: Any) -> None:
         self.print_json(data)
 

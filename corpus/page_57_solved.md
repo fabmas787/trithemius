@@ -1,4 +1,5 @@
-# Page 57: A Warning
+# Liber Primus — Page 57: A Warning (Solved)
+<!-- cicada:page=57 -->
 # Status: Solved
 # Cipher: Rune Vigenere (mod 29)
 # Key: FIRFUMFERENFE (Circumference)

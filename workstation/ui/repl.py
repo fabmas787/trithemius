@@ -8,9 +8,7 @@ import shlex
 from typing import List, Optional
 
 import config
-from config import get_model, MODELS, SUPPORTED_PROVIDERS
 from workstation.core.workstation import CORPUS_DIR
-from workstation.services.assistant_service import _get_ask
 
 def run_repl(self, ui_mode: Optional[bool] = None):
         # Determine whether to launch Textual TUI
@@ -42,12 +40,10 @@ def run_repl(self, ui_mode: Optional[bool] = None):
                 sys.stderr.write(f"[!] Warning: Textual TUI failed to load ({e}). Falling back to text REPL.\n")
 
         files_count = len(os.listdir(CORPUS_DIR)) if os.path.exists(CORPUS_DIR) else 0
-        coll = self._ensure_collection()
-        chunks = coll.count() if coll else 0
 
         print("=" * 78)
         print("TRITHEMIUS — LIBER PRIMUS CRYPTANALYTIC WORKSTATION [TERMINAL CORE]")
-        print(f"Model: {self.active_model} | Chunks: {chunks} | Corpus: {files_count} files | Boost: {'ON' if self.boost else 'OFF'}")
+        print(f"Corpus: {files_count} files | Profile: {'LOW-SPEC' if self.low_spec else 'STANDARD'}")
         print("=" * 78)
         print("Tip: Type '/help' for full command manual or '/help <cmd>' for focused guide.\n")
 
@@ -117,17 +113,11 @@ def dispatch_repl_command(
                     print(f"|   Result:  {s.get('result')} [{s.get('verdict')}]")
                 print("+--------------------------------------------------------------------------\n")
 
-        elif cmd == "/boost":
-            arg = args[0] if args else None
-            self.run_boost(arg)
-
         elif cmd in ("/clear",):
             os.system("clear" if os.name != "nt" else "cls")
 
         elif cmd == "/bench":
             profile = "--profile" in args
-            skip_vector = "--skip-vector" in args
-            include_llm = "--llm" in args
             compare = None
             save_baseline = None
             for i, a in enumerate(args):
@@ -137,37 +127,9 @@ def dispatch_repl_command(
                     save_baseline = args[i + 1]
             self.run_bench(
                 profile=profile,
-                skip_vector=skip_vector,
-                include_llm=include_llm,
                 compare=compare,
                 save_baseline=save_baseline,
             )
-
-        elif cmd == "/cache":
-            if args and args[0].lower() == "clear":
-                ask = _get_ask()
-                ask.clear_rag_cache()
-                print("[+] Exact RAG response cache cleared.\n")
-            else:
-                print("Usage: /cache clear\n")
-
-        elif cmd == "/ask":
-            fresh = False
-            if args and args[0] == "--fresh":
-                fresh = True
-                args = args[1:]
-            q = " ".join(args)
-            if not q:
-                print("Usage: /ask [--fresh] <question>")
-            else:
-                self.run_ask(q, use_web=False, fresh=fresh)
-
-        elif cmd == "/web":
-            q = " ".join(args)
-            if not q:
-                print("Usage: /web <query>")
-            else:
-                self.run_ask(q, use_web=True)
 
         elif cmd == "/page":
             if not args:
@@ -275,7 +237,7 @@ def dispatch_repl_command(
             self.print_solve(res)
 
         elif cmd == "/crack":
-            usage = "Usage: /crack <text_or_page> [--deep] [--compound] [--randomize] [--rotations] [--crib-limit N] [--top-k N] [--no-metal] [--no-ane]\n"
+            usage = "Usage: /crack <text_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane]\n"
             if not args:
                 print(usage)
             else:
@@ -283,10 +245,15 @@ def dispatch_repl_command(
                 compound = False
                 randomize = False
                 rotations = False
-                use_metal = True
-                use_ane = True
+                f_skip = False
+                extended_dict = False
+                force_retest_cribs = False
+                aligned_cribs = True
                 crib_limit = None
                 top_k = 5
+                seed = None
+                use_metal = True
+                use_ane = True
                 clean_args = []
                 parse_error = None
                 i = 0
@@ -295,7 +262,7 @@ def dispatch_repl_command(
                     i += 1
                     if a.startswith("-"):
                         norm_flag, has_inline, inline_val = a.lstrip("-").lower().partition("=")
-                        if norm_flag in ("crib-limit", "criblimit", "top-k", "topk"):
+                        if norm_flag in ("crib-limit", "criblimit", "top-k", "topk", "k", "limit"):
                             if has_inline:
                                 raw_val = inline_val
                             elif i < len(args):
@@ -315,6 +282,20 @@ def dispatch_repl_command(
                                 crib_limit = ivalue
                             else:
                                 top_k = ivalue
+                        elif norm_flag == "seed":
+                            if has_inline:
+                                raw_val = inline_val
+                            elif i < len(args):
+                                raw_val = args[i]
+                                i += 1
+                            else:
+                                parse_error = "--seed requires an integer value"
+                                break
+                            try:
+                                seed = int(raw_val)
+                            except ValueError:
+                                parse_error = f"--seed expects an integer, got {raw_val!r}"
+                                break
                         elif has_inline:
                             parse_error = f"--{norm_flag} does not take a value"
                             break
@@ -326,6 +307,14 @@ def dispatch_repl_command(
                             randomize = True
                         elif norm_flag in ("rotations", "rotation", "rot", "rots"):
                             rotations = True
+                        elif norm_flag in ("f-skip", "fskip"):
+                            f_skip = True
+                        elif norm_flag in ("extended-dict", "ext-dict"):
+                            extended_dict = True
+                        elif norm_flag in ("force-retest-cribs", "force-cribs"):
+                            force_retest_cribs = True
+                        elif norm_flag in ("unaligned-cribs",):
+                            aligned_cribs = False
                         elif norm_flag in ("no-metal", "nometal"):
                             use_metal = False
                         elif norm_flag in ("no-ane", "noane"):
@@ -349,8 +338,13 @@ def dispatch_repl_command(
                         compound=compound,
                         randomize=randomize,
                         include_rotations=rotations,
+                        f_skip=f_skip,
+                        extended_dict=extended_dict,
+                        force_retest_cribs=force_retest_cribs,
+                        aligned_cribs=aligned_cribs,
                         crib_limit=crib_limit,
                         top_k=top_k,
+                        seed=seed,
                         use_metal=use_metal,
                         use_ane=use_ane,
                         progress_callback=progress_callback,
@@ -407,9 +401,6 @@ def dispatch_repl_command(
         elif cmd == "/organize":
             self.run_organize()
 
-        elif cmd == "/ingest":
-            self.run_ingest()
-
         elif cmd == "/running-key":
             if len(args) < 2:
                 print("Usage: /running-key <page> <text_file> [--mode sub|add|beaufort] [--f-skip] [--offset N]\n")
@@ -437,12 +428,14 @@ def dispatch_repl_command(
 
         elif cmd == "/running-key-scan":
             if not args:
-                print("Usage: /running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N]\n")
+                print("Usage: /running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N] [--force] [--f-skip]\n")
             else:
                 page = args[0]
                 ref_dir = None
                 step = 1
                 top_k = 5
+                force = False
+                f_skip = False
                 i = 1
                 while i < len(args):
                     if args[i] == "--ref-dir" and i + 1 < len(args):
@@ -460,6 +453,12 @@ def dispatch_repl_command(
                         except ValueError:
                             pass
                         i += 2
+                    elif args[i] == "--force":
+                        force = True
+                        i += 1
+                    elif args[i] in ("--f-skip", "--fskip"):
+                        f_skip = True
+                        i += 1
                     else:
                         i += 1
                 res = self.run_running_key_scan(
@@ -467,10 +466,78 @@ def dispatch_repl_command(
                     ref_dir=ref_dir,
                     step=step,
                     top_k=top_k,
+                    force=force,
+                    f_skip=f_skip,
                     progress_callback=progress_callback,
                     cancel_event=cancel_event,
                 )
                 self.print_running_key_scan(res)
+                return res
+
+        elif cmd in ("/key-sweep", "/keysweep"):
+            if not args:
+                print("Usage: /key-sweep <page_or_file> [--wordlist FILE] [--mode sub|add|beaufort] [--period N] [--f-skip] [--rotations] [--top-k N] [--force] [--no-metal]\n")
+            else:
+                target = args[0]
+                wordlist = None
+                mode = "sub"
+                period = None
+                f_skip = False
+                rotations = False
+                variants = False
+                top_k = 10
+                force = False
+                use_metal = True
+                i = 1
+                while i < len(args):
+                    if args[i] in ("--wordlist", "--keys-file") and i + 1 < len(args):
+                        wordlist = args[i + 1]
+                        i += 2
+                    elif args[i] in ("--mode", "-m") and i + 1 < len(args):
+                        mode = args[i + 1]
+                        i += 2
+                    elif args[i] in ("--period", "-p") and i + 1 < len(args):
+                        try:
+                            period = int(args[i + 1])
+                        except ValueError:
+                            pass
+                        i += 2
+                    elif args[i] in ("--top-k", "-k", "--limit", "-l") and i + 1 < len(args):
+                        try:
+                            top_k = int(args[i + 1])
+                        except ValueError:
+                            pass
+                        i += 2
+                    elif args[i] == "--f-skip":
+                        f_skip = True
+                        i += 1
+                    elif args[i] in ("--rotations", "--rot"):
+                        rotations = True
+                        i += 1
+                    elif args[i] in ("--variants", "--var"):
+                        variants = True
+                        i += 1
+                    elif args[i] == "--force":
+                        force = True
+                        i += 1
+                    elif args[i] == "--no-metal":
+                        use_metal = False
+                        i += 1
+                    else:
+                        i += 1
+                res = self.run_key_sweep(
+                    target,
+                    wordlist_path=wordlist,
+                    mode=mode,
+                    period=period,
+                    f_skip=f_skip,
+                    include_rotations=rotations,
+                    include_variants=variants,
+                    top_k=top_k,
+                    force=force,
+                    use_metal=use_metal,
+                )
+                self.print_key_sweep(res)
                 return res
 
         elif cmd == "/lexicon":
@@ -482,61 +549,14 @@ def dispatch_repl_command(
             self.print_lexicon(res)
 
         elif cmd == "/status":
-            probe = bool(args and ("--probe" in args or "-p" in args or "probe" in args))
-            self.run_status(probe=probe)
-
-        elif cmd == "/think":
-            if args:
-                val = args[0].lower()
-                self.think = val in ("on", "true", "1", "yes")
-            else:
-                self.think = not self.think
-            print(f"[*] Chain-of-Thought reasoning: {'ENABLED' if self.think else 'DISABLED'}\n")
-
-        elif cmd == "/provider":
-            if not args:
-                print(f"[*] Current provider: {self.provider.upper()}")
-                print(f"Available providers: {', '.join(SUPPORTED_PROVIDERS)}")
-            else:
-                p = args[0].lower()
-                if p in SUPPORTED_PROVIDERS:
-                    self.provider = p
-                    self.active_model = get_model(self.model_key, provider=self.provider)
-                    print(f"[+] Switched provider to: {self.provider.upper()} (Default Model: {self.active_model})\n")
-                else:
-                    print(f"[!] Unknown provider '{p}'. Supported: {', '.join(SUPPORTED_PROVIDERS)}\n")
-
-        elif cmd == "/model":
-            if not args:
-                print(f"[*] Current provider: {self.provider.upper()} | Model: {self.active_model} ({self.model_key})")
-                print(f"Available keys: {', '.join(MODELS.keys())}")
-            else:
-                key = args[0]
-                if key.lower() in MODELS:
-                    self.model_key = key.lower()
-                    self.active_model = get_model(self.model_key, provider=self.provider)
-                else:
-                    self.model_key = "custom"
-                    self.active_model = key
-                print(f"[+] Switched to model: {self.active_model}\n")
-
-        elif cmd in ("/key", "/keys", "/api"):
-            self.run_key_section(args)
+            self.run_status()
 
         elif cmd in ("/menu", "/commands"):
             self.print_command_list()
 
-        elif cmd == "/host":
-            if not args:
-                print(f"[*] Current Ollama Host: {config.OLLAMA_HOST}")
-            else:
-                new_host = args[0].strip()
-                config.OLLAMA_HOST = new_host
-                print(f"[+] Ollama streaming host set to: {config.OLLAMA_HOST}\n")
-
         elif cmd == "/profile":
             if not args:
-                prof = "LOW-SPEC (num_ctx: 2048)" if self.low_spec else f"STANDARD (num_ctx: {config.DEFAULT_NUM_CTX})"
+                prof = "LOW-SPEC" if self.low_spec else "STANDARD"
                 print(f"[*] Current Profile: {prof}")
                 print("Usage: /profile <standard|low-spec>")
             else:
@@ -544,19 +564,16 @@ def dispatch_repl_command(
                 if choice in ("low", "low-spec", "lowspec"):
                     self.low_spec = True
                     config.LOW_SPEC_MODE = True
-                    config.DEFAULT_NUM_CTX = 2048
-                    print("[+] Hardware Profile: LOW-SPEC enabled (num_ctx: 2048, reduced memory footprint).\n")
+                    print("[+] Hardware Profile: LOW-SPEC enabled (reduced memory footprint).\n")
                 elif choice in ("standard", "std", "high"):
                     self.low_spec = False
                     config.LOW_SPEC_MODE = False
-                    config.DEFAULT_NUM_CTX = 8192
-                    print("[+] Hardware Profile: STANDARD enabled (num_ctx: 8192).\n")
+                    print("[+] Hardware Profile: STANDARD enabled.\n")
                 else:
                     print("[!] Valid options: /profile standard | /profile low-spec")
 
         else:
             print(f"[!] Unknown command '{cmd}'. Type '/help' for command list.")
     else:
-        # Direct natural language query routes to RAG
-        self.run_ask(raw, use_web=False)
+        print("[!] Commands must start with '/'. Type '/help' for available commands.")
 

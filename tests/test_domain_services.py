@@ -7,7 +7,6 @@ import unittest
 from workstation.core.workstation import TerminalWorkstation
 from workstation.services.cipher_service import CipherService
 from workstation.services.corpus_service import CorpusService
-from workstation.services.assistant_service import AssistantService
 from workstation.services.system_service import SystemService
 from workstation.core.results import GematriaResult, HardwareResult
 
@@ -21,7 +20,6 @@ class TestDomainServices(unittest.TestCase):
     def test_services_composition(self):
         self.assertIsInstance(self.ws.ciphers, CipherService)
         self.assertIsInstance(self.ws.corpus, CorpusService)
-        self.assertIsInstance(self.ws.assistant, AssistantService)
         self.assertIsInstance(self.ws.system, SystemService)
 
     def test_cipher_service_delegation(self):

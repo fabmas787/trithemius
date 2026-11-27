@@ -51,7 +51,7 @@ class TestCommandSpecParity(unittest.TestCase):
     def test_alias_resolution(self):
         self.assertEqual(get_command("/gpu").name, "hardware")
         self.assertEqual(get_command("metal").name, "hardware")
-        self.assertEqual(get_command("/keys").name, "key")
+        self.assertEqual(get_command("/trace").name, "explain")
         self.assertEqual(get_command("quit").name, "exit")
 
     def test_status_json_dual_flag_positions(self):
@@ -67,18 +67,22 @@ class TestCommandSpecParity(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 payload = json.loads(proc.stdout)
                 self.assertIsInstance(payload, dict)
-                self.assertIn("active_model", payload)
+                self.assertIn("profile_desc", payload)
 
     def test_crack_flags_and_invalid_cli_args_rejected(self):
         args = self.parser.parse_args(
-            ["crack", "56", "--compound", "--no-metal", "--no-ane", "--top-k", "3"]
+            ["crack", "56", "--compound", "--f-skip", "--no-metal", "--no-ane", "--top-k", "3"]
         )
         self.assertEqual(args.subcommand, "crack")
         self.assertEqual(args.text, "56")
         self.assertTrue(args.compound)
+        self.assertTrue(args.f_skip)
         self.assertTrue(args.no_metal)
         self.assertTrue(args.no_ane)
         self.assertEqual(args.top_k, 3)
+        self.assertFalse(self.parser.parse_args(["crack", "56"]).f_skip)
+        self.assertFalse(self.parser.parse_args(["running-key-scan", "56"]).f_skip)
+        self.assertTrue(self.parser.parse_args(["running-key-scan", "56", "--f-skip"]).f_skip)
 
         for bad_argv in (
             ["crack", "56", "--top-k", "0"],
@@ -111,27 +115,58 @@ class TestCommandSpecParity(unittest.TestCase):
                 dispatch_repl_command(self.ws, bad)
             run_crack.assert_not_called()
 
-    def test_agents_crew_imports_cleanly_without_crewai(self):
-        code = (
-            "import sys; sys.modules['crewai'] = None; sys.modules['crewai.tools'] = None; "
-            "import agents.crew as c; assert not c.CREWAI_AVAILABLE; print('OK')"
+    def test_key_sweep_cli_and_dedup_cycle(self):
+        import tempfile
+        args = self.parser.parse_args(
+            ["key-sweep", "56", "--wordlist", "keys.txt", "--mode", "beaufort", "--period", "8", "--rotations", "--top-k", "5", "--force", "--no-metal"]
         )
-        proc = subprocess.run(
-            [sys.executable, "-c", code],
-            cwd=BASE_DIR,
-            capture_output=True,
-            text=True,
-            timeout=15,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("OK", proc.stdout)
+        self.assertEqual(args.subcommand, "key-sweep")
+        self.assertEqual(args.wordlist, "keys.txt")
+        self.assertEqual(args.mode, "beaufort")
+        self.assertEqual(args.period, 8)
+        self.assertTrue(args.rotations)
+        self.assertEqual(args.top_k, 5)
+        self.assertTrue(args.force)
+        self.assertTrue(args.no_metal)
 
-    def test_agents_crew_build_crew_when_installed(self):
-        import agents.crew as crew_mod
-        if not getattr(crew_mod, "CREWAI_AVAILABLE", False):
-            self.skipTest("crewai is not installed")
-        crew_obj = crew_mod.build_crew("Test Liber Primus query")
-        self.assertIsNotNone(crew_obj)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            wl_path = os.path.join(tmpdir, "keys.txt")
+            db_path = os.path.join(tmpdir, "ledger.sqlite3")
+            with open(wl_path, "w", encoding="utf-8") as f:
+                f.write("# sample keys\nDIVINITY\nCIRCUMFERENCE\nWISDOM\n")
+
+            res1 = self.ws.run_key_sweep(
+                "56", wordlist_path=wl_path, period=8, use_metal=False, dedup_db_path=db_path
+            )
+            self.assertEqual(res1["total_keys"], 3)
+            self.assertEqual(res1["skipped_dedup"], 0)
+            self.assertEqual(res1["tested_count"], 3)
+            self.assertGreater(len(res1["candidates"]), 0)
+
+            res2 = self.ws.run_key_sweep(
+                "56", wordlist_path=wl_path, period=8, use_metal=False, dedup_db_path=db_path
+            )
+            self.assertEqual(res2["skipped_dedup"], 3)
+            self.assertEqual(res2["tested_count"], 0)
+
+            res3 = self.ws.run_key_sweep(
+                "56", wordlist_path=wl_path, period=8, use_metal=False, force=True, dedup_db_path=db_path
+            )
+            self.assertEqual(res3["skipped_dedup"], 0)
+            self.assertEqual(res3["tested_count"], 3)
+
+    def test_help_crack_explains_flags_and_key_sweep(self):
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.ws.print_help("crack")
+        out = buf.getvalue()
+        self.assertIn("--deep", out)
+        self.assertIn("--compound", out)
+        self.assertIn("--crib-limit", out)
+        self.assertIn("/key-sweep", out)
+        self.assertIn("/running-key-scan", out)
 
 
 if __name__ == "__main__":

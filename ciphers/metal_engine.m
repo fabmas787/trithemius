@@ -13,6 +13,7 @@ static id<MTLComputePipelineState> g_pipe_score_keys = nil;
 static id<MTLComputePipelineState> g_pipe_sweep_2words = nil;
 static id<MTLComputePipelineState> g_pipe_sweep_3words = nil;
 static id<MTLComputePipelineState> g_pipe_surrogate = nil;
+static id<MTLComputePipelineState> g_pipe_running_key = nil;
 
 static NSString *const kMetalSource = @""
 "#include <metal_stdlib>\n"
@@ -170,11 +171,59 @@ static NSString *const kMetalSource = @""
 "        if (count > 0) total_score += (col_sum / float(count));\n"
 "    }\n"
 "    out_scores[id] = total_score / float(period);\n"
+"}\n"
+"\n"
+"// 5. Branchless O(L) Z29 Running-Key Scan Kernel\n"
+"kernel void running_key_scan_kernel(\n"
+"    device const uchar *cipher_indices [[buffer(0)]],\n"
+"    device const uchar *key_stream     [[buffer(1)]],\n"
+"    constant float *unigram_table      [[buffer(2)]], // 29\n"
+"    constant float *bigram_table       [[buffer(3)]], // 841\n"
+"    constant uint &cipher_len          [[buffer(4)]],\n"
+"    constant uint &start_offset        [[buffer(5)]],\n"
+"    constant uint &num_offsets         [[buffer(6)]],\n"
+"    constant uint &step                [[buffer(7)]],\n"
+"    constant uint &mode                [[buffer(8)]], // 0=sub, 1=add, 2=beaufort\n"
+"    device float *out_scores           [[buffer(9)]],\n"
+"    uint id                            [[thread_position_in_grid]])\n"
+"{\n"
+"    if (id >= num_offsets) return;\n"
+"    if (cipher_len == 0) { out_scores[id] = -999.0f; return; }\n"
+"    uint offset = start_offset + id * step;\n"
+"    float u_sum = 0.0f;\n"
+"    float b_sum = 0.0f;\n"
+"    uchar prev_p = 0;\n"
+"    for (uint i = 0; i < cipher_len; ++i) {\n"
+"        int cv = int(cipher_indices[i] % 29);\n"
+"        int kv = int(key_stream[offset + i] % 29);\n"
+"        int p_int;\n"
+"        if (mode == 0) {\n"
+"            p_int = cv - kv;\n"
+"            if (p_int < 0) p_int += 29;\n"
+"        } else if (mode == 1) {\n"
+"            p_int = cv + kv;\n"
+"            if (p_int >= 29) p_int -= 29;\n"
+"        } else {\n"
+"            p_int = kv - cv;\n"
+"            if (p_int < 0) p_int += 29;\n"
+"        }\n"
+"        uchar p = uchar(p_int);\n"
+"        u_sum += unigram_table[p];\n"
+"        if (i > 0) {\n"
+"            b_sum += bigram_table[uint(prev_p) * 29 + uint(p)];\n"
+"        }\n"
+"        prev_p = p;\n"
+"    }\n"
+"    if (cipher_len == 1) {\n"
+"        out_scores[id] = u_sum;\n"
+"    } else {\n"
+"        out_scores[id] = 0.3f * (u_sum / float(cipher_len)) + 0.7f * (b_sum / float(cipher_len - 1));\n"
+"    }\n"
 "}\n";
 
 int metal_init(void) {
     @autoreleasepool {
-        if (g_pipe_score_keys && g_pipe_sweep_2words && g_pipe_sweep_3words && g_pipe_surrogate) {
+        if (g_pipe_score_keys && g_pipe_sweep_2words && g_pipe_sweep_3words && g_pipe_surrogate && g_pipe_running_key) {
             return 0;
         }
         g_device = MTLCreateSystemDefaultDevice();
@@ -201,7 +250,10 @@ int metal_init(void) {
         id<MTLFunction> fn_surr = [lib newFunctionWithName:@"surrogate_shuffle_kernel"];
         g_pipe_surrogate = [g_device newComputePipelineStateWithFunction:fn_surr error:&err];
 
-        if (!g_pipe_score_keys || !g_pipe_sweep_2words || !g_pipe_sweep_3words || !g_pipe_surrogate) {
+        id<MTLFunction> fn_rk = [lib newFunctionWithName:@"running_key_scan_kernel"];
+        g_pipe_running_key = [g_device newComputePipelineStateWithFunction:fn_rk error:&err];
+
+        if (!g_pipe_score_keys || !g_pipe_sweep_2words || !g_pipe_sweep_3words || !g_pipe_surrogate || !g_pipe_running_key) {
             return -4;
         }
         return 0;
@@ -505,6 +557,69 @@ int metal_surrogate_shuffles(
         [cmd waitUntilCompleted];
 
         memcpy(out_scores, [bufScores contents], num_trials * sizeof(float));
+        return 0;
+    }
+}
+
+// -----------------------------------------------------------------------------
+// 5. Branchless O(L) Z29 Running-Key Scan
+// -----------------------------------------------------------------------------
+int metal_scan_running_key_chunk(
+    const unsigned char *cipher_indices,
+    uint32_t cipher_len,
+    const unsigned char *key_stream,
+    uint32_t key_len,
+    const float *unigram_table,
+    const float *bigram_table,
+    uint32_t start_offset,
+    uint32_t num_offsets,
+    uint32_t step,
+    uint32_t mode,
+    float *out_scores)
+{
+    @autoreleasepool {
+        int rc = metal_init();
+        if (rc != 0) return rc;
+        if (num_offsets == 0 || cipher_len == 0 || key_len < cipher_len || step == 0) return -1;
+
+        id<MTLBuffer> bufCipher = [g_device newBufferWithBytes:cipher_indices length:cipher_len * sizeof(unsigned char) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufKey = [g_device newBufferWithBytes:key_stream length:key_len * sizeof(unsigned char) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufUni = [g_device newBufferWithBytes:unigram_table length:29 * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufBi = [g_device newBufferWithBytes:bigram_table length:841 * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufScores = [g_device newBufferWithLength:num_offsets * sizeof(float) options:MTLResourceStorageModeShared];
+
+        id<MTLBuffer> bufCLen = [g_device newBufferWithBytes:&cipher_len length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufStart = [g_device newBufferWithBytes:&start_offset length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufNum = [g_device newBufferWithBytes:&num_offsets length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufStep = [g_device newBufferWithBytes:&step length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufMode = [g_device newBufferWithBytes:&mode length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+
+        id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        [enc setComputePipelineState:g_pipe_running_key];
+        [enc setBuffer:bufCipher offset:0 atIndex:0];
+        [enc setBuffer:bufKey offset:0 atIndex:1];
+        [enc setBuffer:bufUni offset:0 atIndex:2];
+        [enc setBuffer:bufBi offset:0 atIndex:3];
+        [enc setBuffer:bufCLen offset:0 atIndex:4];
+        [enc setBuffer:bufStart offset:0 atIndex:5];
+        [enc setBuffer:bufNum offset:0 atIndex:6];
+        [enc setBuffer:bufStep offset:0 atIndex:7];
+        [enc setBuffer:bufMode offset:0 atIndex:8];
+        [enc setBuffer:bufScores offset:0 atIndex:9];
+
+        MTLSize grid = MTLSizeMake(num_offsets, 1, 1);
+        NSUInteger maxThreads = g_pipe_running_key.maxTotalThreadsPerThreadgroup;
+        if (maxThreads > (NSUInteger)num_offsets) maxThreads = num_offsets;
+        MTLSize tg = MTLSizeMake(maxThreads, 1, 1);
+
+        [enc dispatchThreads:grid threadsPerThreadgroup:tg];
+        [enc endEncoding];
+
+        [cmd commit];
+        [cmd waitUntilCompleted];
+
+        memcpy(out_scores, [bufScores contents], num_offsets * sizeof(float));
         return 0;
     }
 }

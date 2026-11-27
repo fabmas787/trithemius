@@ -4,6 +4,7 @@ Encapsulates all Liber Primus ciphers, cascaded solvers, statistical triage, and
 """
 
 import glob
+import hashlib
 import os
 import re
 import sys
@@ -38,6 +39,7 @@ from ciphers.running_key import (
 )
 from ciphers.lexicon import (
     generate_philosophical_phrases,
+    get_extended_dictionary,
     get_master_dictionary,
 )
 from workstation.core.results import (
@@ -52,6 +54,7 @@ from workstation.core.results import (
     CribResult,
     RunningKeyResult,
     RunningKeyScanResult,
+    KeySweepResult,
     LexiconResult,
     OpsecResult,
 )
@@ -91,41 +94,28 @@ class CipherService:
     def __init__(self, workstation: Optional[Any] = None) -> None:
         self.ws = workstation
 
-    def _resolve_cipher_input(self, target: str) -> Tuple[str, Optional[dict]]:
-        """Resolves input string, file path, or corpus page identifier."""
-        if not target or not isinstance(target, str):
-            return target, None
+    def _resolve_page_path(self, p_num: int) -> Optional[str]:
+        """Resolve a corpus page number to its file path using exact matches before boundary-safe fallback."""
+        norm = f"{p_num:02d}"
+        for exact_name in (f"page_{norm}_runes.md", f"page_{norm}_runes.txt"):
+            exact_path = os.path.join(CORPUS_DIR, exact_name)
+            if os.path.isfile(exact_path):
+                return exact_path
 
-        stripped = target.strip()
-        if "\n" in stripped or len(stripped) > 260:
-            return stripped, None
+        rx = re.compile(rf"(?<!\d)0*{p_num}(?!\d)")
+        for pattern in (f"page_{norm}_*.*", "*.*"):
+            for cand in sorted(glob.glob(os.path.join(CORPUS_DIR, pattern))):
+                if os.path.isfile(cand) and rx.search(os.path.basename(cand)):
+                    return cand
+        return None
 
-        resolved_path = None
-        if os.path.isfile(stripped):
-            resolved_path = os.path.abspath(stripped)
-        elif os.path.isfile(os.path.join(CORPUS_DIR, stripped)):
-            resolved_path = os.path.join(CORPUS_DIR, stripped)
-        else:
-            m = re.match(r"^(?:page[:_ ]?)?(\d+)$", stripped, flags=re.IGNORECASE)
-            if m:
-                p_num = int(m.group(1))
-                norm = f"{p_num:02d}"
-                matches = (
-                    glob.glob(os.path.join(CORPUS_DIR, f"page_{norm}_runes.*"))
-                    or glob.glob(os.path.join(CORPUS_DIR, f"page_{norm}_*.*"))
-                    or glob.glob(os.path.join(CORPUS_DIR, f"*{norm}*.*"))
-                )
-                if matches and os.path.isfile(matches[0]):
-                    resolved_path = matches[0]
-
-        if not resolved_path:
-            return stripped, None
-
+    def _extract_file_runes(self, resolved_path: str) -> Optional[Tuple[str, dict]]:
+        """Extract rune transcription and metadata from a corpus or target file."""
         try:
             with open(resolved_path, "r", encoding="utf-8", errors="ignore") as f:
                 lines = f.readlines()
         except Exception:
-            return stripped, None
+            return None
 
         rune_lines = []
         in_rune_section = False
@@ -169,6 +159,81 @@ class CipherService:
             "rune_count": sum(1 for c in extracted if c in INDEX_BY_RUNE),
         }
         return extracted, meta
+
+    def _resolve_multi_page_input(
+        self,
+        page_nums: List[int],
+        page_id: str,
+        stripped: str,
+    ) -> Tuple[str, Optional[dict]]:
+        """Concatenate extracted transcriptions for multiple page numbers separated by '•'."""
+        parts: List[str] = []
+        paths: List[str] = []
+        resolved_nums: List[int] = []
+        for p_num in page_nums:
+            fpath = self._resolve_page_path(p_num)
+            if not fpath:
+                continue
+            extracted = self._extract_file_runes(fpath)
+            if extracted and extracted[0]:
+                parts.append(extracted[0].strip())
+                paths.append(fpath)
+                resolved_nums.append(p_num)
+
+        if not parts:
+            return stripped, None
+
+        combined = "•".join(parts)
+        meta = {
+            "source_file": page_id,
+            "page_id": page_id,
+            "source_path": ", ".join(paths),
+            "extraction_mode": f"Multi-page concatenation ({len(parts)} pages)",
+            "rune_count": sum(1 for c in combined if c in INDEX_BY_RUNE),
+            "pages": resolved_nums,
+        }
+        return combined, meta
+
+    def _resolve_cipher_input(self, target: str) -> Tuple[str, Optional[dict]]:
+        """Resolves input string, file path, single page, page range (A-B), or comma list (A,B,...)."""
+        if not target or not isinstance(target, str):
+            return target, None
+
+        stripped = target.strip()
+        if "\n" in stripped or len(stripped) > 260:
+            return stripped, None
+
+        resolved_path = None
+        if os.path.isfile(stripped):
+            resolved_path = os.path.abspath(stripped)
+        elif os.path.isfile(os.path.join(CORPUS_DIR, stripped)):
+            resolved_path = os.path.join(CORPUS_DIR, stripped)
+        else:
+            m_range = re.match(r"^(?:pages?[:_ ]?)?(\d+)\s*-\s*(\d+)$", stripped, flags=re.IGNORECASE)
+            if m_range:
+                a, b = int(m_range.group(1)), int(m_range.group(2))
+                if 0 <= a <= b <= 58:
+                    return self._resolve_multi_page_input(
+                        list(range(a, b + 1)),
+                        f"pages_{a:02d}_{b:02d}",
+                        stripped,
+                    )
+
+            m_list = re.match(r"^(?:pages?[:_ ]?)?(\d+(?:\s*,\s*\d+)+)$", stripped, flags=re.IGNORECASE)
+            if m_list:
+                nums = [int(tok.strip()) for tok in m_list.group(1).split(",")]
+                tag = "_".join(f"{n:02d}" for n in nums)
+                return self._resolve_multi_page_input(nums, f"pages_{tag}", stripped)
+
+            m = re.match(r"^(?:page[:_ ]?)?(\d+)$", stripped, flags=re.IGNORECASE)
+            if m:
+                resolved_path = self._resolve_page_path(int(m.group(1)))
+
+        if not resolved_path:
+            return stripped, None
+
+        extracted = self._extract_file_runes(resolved_path)
+        return extracted if extracted is not None else (stripped, None)
 
     def run_gematria(self, text: str) -> GematriaResult:
         """Run Gematria Primus prime sum, totient, prime check, word sums, and Atbash."""
@@ -383,6 +448,10 @@ class CipherService:
         crib_limit: Optional[int] = None,
         seed: Optional[int] = None,
         compound: bool = False,
+        f_skip: bool = False,
+        extended_dict: bool = False,
+        force_retest_cribs: bool = False,
+        aligned_cribs: bool = True,
         use_metal: bool = True,
         use_ane: bool = True,
         progress_callback: Optional[Callable[[Any], None]] = None,
@@ -391,7 +460,11 @@ class CipherService:
         """Run full cryptanalytic taxonomy cascade solver on target."""
         tax = _get_taxonomy()
         payload, file_meta = self._resolve_cipher_input(target)
-        page_id = file_meta.get("source_file", target) if file_meta else target
+        if file_meta:
+            page_id = file_meta.get("page_id") or file_meta.get("source_file", target)
+        else:
+            clean_runes = "".join(c for c in payload if c in INDEX_BY_RUNE) or payload.strip()
+            page_id = f"raw_{hashlib.sha256(clean_runes.encode('utf-8')).hexdigest()[:12]}"
         res = tax.crack_liber_primus(
             payload,
             page_id=page_id,
@@ -402,6 +475,10 @@ class CipherService:
             crib_limit=crib_limit,
             seed=seed,
             compound=compound,
+            f_skip=f_skip,
+            extended_dict=extended_dict,
+            force_retest_cribs=force_retest_cribs,
+            aligned_cribs=aligned_cribs,
             use_metal=use_metal,
             use_ane=use_ane,
             progress_callback=progress_callback,
@@ -539,6 +616,9 @@ class CipherService:
         ref_dir: Optional[str] = None,
         step: int = 1,
         top_k: int = 5,
+        force: bool = False,
+        f_skip: bool = False,
+        dedup_db_path: Optional[str] = None,
         progress_callback: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
     ) -> RunningKeyScanResult:
@@ -552,16 +632,26 @@ class CipherService:
         if not os.path.exists(target_dir):
             return RunningKeyScanResult(error=f"Reference directory not found: {target_dir}")
 
+        page_label = file_meta.get("source_file", page_target) if file_meta else page_target
+        if dedup_db_path is None:
+            from agents.ledger import DB_PATH as LEDGER_DB_PATH
+            effective_db = LEDGER_DB_PATH
+        else:
+            effective_db = dedup_db_path
+
         candidates = scan_reference_directory(
             cipher_indices=cipher_indices,
             ref_dir=target_dir,
+            f_skips=[False, True] if f_skip else [False],
             step=step,
             top_k=top_k,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
+            dedup_db_path=effective_db or None,
+            force_rerun=force,
+            page_id=page_label,
         )
 
-        page_label = file_meta.get("source_file", page_target) if file_meta else page_target
         for c in candidates:
             log_running_key_attempt_to_ledger(
                 page=page_label,
@@ -586,6 +676,212 @@ class CipherService:
             res.update(file_meta)
         return res
 
+    def run_key_sweep(
+        self,
+        page_target: str,
+        wordlist_path: Optional[str] = None,
+        mode: str = "sub",
+        period: Optional[int] = None,
+        f_skip: bool = False,
+        include_rotations: bool = False,
+        include_variants: bool = False,
+        top_k: int = 10,
+        force: bool = False,
+        use_metal: bool = True,
+        dedup_db_path: Optional[str] = None,
+    ) -> KeySweepResult:
+        """Batch-test many keys at once with Metal/T-table scoring and TestedKeySet dedup."""
+        import heapq
+        import time
+        from agents.ledger import DB_PATH as LEDGER_DB_PATH, TestedKeySet, _fp64
+        from ciphers.metal_accel import is_metal_available, metal_score_keys_batch
+
+        t0 = time.perf_counter()
+        payload, file_meta = self._resolve_cipher_input(page_target)
+        tax = _get_taxonomy()
+        cipher_indices = tax.clean_runes_to_indices(payload)
+        if not cipher_indices:
+            return KeySweepResult(error=f"No valid runes found in target: {page_target}")
+
+        mode_norm = (mode or "sub").strip().lower()
+        if mode_norm not in ("sub", "add", "beaufort"):
+            return KeySweepResult(error=f"Unsupported mode '{mode}'. Use sub, add, or beaufort.")
+
+        raw_keys: List[str] = []
+        if wordlist_path:
+            if not os.path.isfile(wordlist_path):
+                return KeySweepResult(error=f"Wordlist file not found: {wordlist_path}")
+            with open(wordlist_path, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    w = line.strip()
+                    if w and not w.startswith("#"):
+                        raw_keys.append(w)
+        else:
+            raw_keys = list(get_extended_dictionary())
+
+        if include_rotations:
+            expanded: List[str] = []
+            for w in raw_keys:
+                if len(w) > 1:
+                    for r in range(len(w)):
+                        expanded.append(w[r:] + w[:r])
+                else:
+                    expanded.append(w)
+            raw_keys = expanded
+
+        # Convert keys to Z_29 shift vectors once (optionally expanding deduplicated variants)
+        parsed_keys: List[Tuple[str, List[int]]] = []
+        if include_variants:
+            from ciphers.lexicon import generate_all_key_variants
+            for w in raw_keys:
+                for v in generate_all_key_variants(
+                    w,
+                    include_rotations=include_rotations,
+                    exclude_variant_beaufort=True,
+                ):
+                    v_label = f"{w}_{v['label']}" if v["label"] != "FORWARD" else w
+                    parsed_keys.append((v_label, list(v["shifts"])))
+        else:
+            for w in raw_keys:
+                has_r = any(c in INDEX_BY_RUNE for c in w)
+                runes = w if has_r else latin_to_rune(w)
+                shifts = [INDEX_BY_RUNE[c] for c in runes if c in INDEX_BY_RUNE]
+                if shifts:
+                    parsed_keys.append((w, shifts))
+
+        if not parsed_keys:
+            return KeySweepResult(error="No valid keys could be parsed into GF(29) rune shifts.")
+
+        if period is not None and period > 0:
+            periods = [int(period)]
+        else:
+            consensus = tax.consensus_key_length_estimation(payload, max_period=30)
+            periods = [int(p) for p, _, _ in consensus[:3]] or [len(parsed_keys[0][1])]
+
+        page_label = file_meta.get("source_file", page_target) if file_meta else page_target
+        effective_db = LEDGER_DB_PATH if dedup_db_path is None else dedup_db_path
+        cipher_family = f"vigenere_{mode_norm}{'_fskip' if f_skip else ''}"
+        key_set = (
+            TestedKeySet.load(page_label, cipher_family, db_path=effective_db)
+            if effective_db
+            else None
+        )
+
+        total_keys = len(parsed_keys) * len(periods)
+        skipped_dedup = 0
+        tested_count = 0
+        new_hashes: List[int] = []
+        seen_hashes: Set[int] = set()
+        top_heap: List[Tuple[float, int, str, List[int]]] = []
+        metal_ok = use_metal and is_metal_available()
+
+        for p in periods:
+            # Reuse compute_t_table for all 3 modes:
+            # sub: (c - k) % 29; add: (c - (-k)) % 29; beaufort: ((-c) - (-k)) % 29
+            base_cipher = [(-c) % 29 for c in cipher_indices] if mode_norm == "beaufort" else cipher_indices
+            t_table = tax.compute_t_table(base_cipher, p)
+            negate_key = mode_norm in ("add", "beaufort")
+
+            batch_keys: List[Tuple[str, List[int]]] = []
+            batch_shifts: List[List[int]] = []
+
+            def _flush_batch() -> None:
+                nonlocal tested_count
+                if not batch_keys:
+                    return
+                if metal_ok:
+                    scores = metal_score_keys_batch(t_table, batch_shifts, p)
+                else:
+                    scores = [
+                        round(sum(t_table[i][s[i % len(s)]] for i in range(p)) / p, 4)
+                        for s in batch_shifts
+                    ]
+                for (k_str, orig_shifts), sc in zip(batch_keys, scores):
+                    tested_count += 1
+                    item = (float(sc), p, k_str, orig_shifts)
+                    if len(top_heap) < top_k:
+                        heapq.heappush(top_heap, item)
+                    elif item[0] > top_heap[0][0]:
+                        heapq.heapreplace(top_heap, item)
+                batch_keys.clear()
+                batch_shifts.clear()
+
+            for k_str, orig_shifts in parsed_keys:
+                shift_sig = ",".join(str(x) for x in orig_shifts)
+                h = _fp64(
+                    page=key_set.page if key_set else str(page_label),
+                    cipher_family=cipher_family,
+                    mode=mode_norm,
+                    key_or_offset=f"{shift_sig}@p{p}",
+                    f_skip=f_skip,
+                )
+                if h in seen_hashes:
+                    skipped_dedup += 1
+                    continue
+                if key_set is not None and not force and key_set.contains(h):
+                    skipped_dedup += 1
+                    continue
+                seen_hashes.add(h)
+                new_hashes.append(h)
+
+                eval_shifts = [(-s) % 29 for s in orig_shifts] if negate_key else orig_shifts
+                batch_keys.append((k_str, orig_shifts))
+                batch_shifts.append(eval_shifts)
+                if len(batch_keys) >= 50000:
+                    _flush_batch()
+            _flush_batch()
+
+        if key_set is not None and new_hashes:
+            key_set.add_and_save(new_hashes, db_path=effective_db)
+
+        top_heap.sort(key=lambda x: -x[0])
+        candidates: List[Dict[str, Any]] = []
+        n_ciph = len(cipher_indices)
+        for t_score, p, k_str, orig_shifts in top_heap:
+            k_len = len(orig_shifts)
+            if f_skip and mode_norm == "sub":
+                dec_runes = rune_vigenere_decode_f_skip(payload, k_str, preserve_separators=False)
+                dec_indices = [INDEX_BY_RUNE[c] for c in dec_runes if c in INDEX_BY_RUNE]
+            elif mode_norm == "add":
+                dec_indices = [(cipher_indices[i] + orig_shifts[i % k_len]) % 29 for i in range(n_ciph)]
+            elif mode_norm == "beaufort":
+                dec_indices = [(orig_shifts[i % k_len] - cipher_indices[i]) % 29 for i in range(n_ciph)]
+            else:
+                dec_indices = [(cipher_indices[i] - orig_shifts[i % k_len]) % 29 for i in range(n_ciph)]
+
+            comp_score = round(float(tax.score_composite_runes(dec_indices)), 4)
+            plain_latin = decode_runes("".join(index_to_rune(idx) for idx in dec_indices))
+            passed = bool(comp_score >= GATEKEEPER_THRESHOLD)
+            candidates.append({
+                "key": k_str,
+                "period": p,
+                "mode": mode_norm,
+                "f_skip": f_skip,
+                "t_score": round(t_score, 4),
+                "score": comp_score,
+                "passed": passed,
+                "plaintext": plain_latin,
+            })
+
+        candidates.sort(key=lambda x: (-x["score"], -x["t_score"]))
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        res = KeySweepResult(
+            page=page_target,
+            rune_count=n_ciph,
+            mode=mode_norm,
+            f_skip=f_skip,
+            periods=periods,
+            total_keys=total_keys,
+            skipped_dedup=skipped_dedup,
+            tested_count=tested_count,
+            elapsed_ms=elapsed_ms,
+            top_k=top_k,
+            candidates=candidates[:top_k],
+        )
+        if file_meta:
+            res.update(file_meta)
+        return res
+
     def run_lexicon(self, action: str = "phrases", limit: int = 50) -> LexiconResult:
         """Inspect master vocabulary and philosophical phrases."""
         action_norm = action.lower().strip() if action else "phrases"
@@ -595,6 +891,9 @@ class CipherService:
         elif action_norm in ("word", "words"):
             items = get_master_dictionary()
             return LexiconResult(action="words", items=items[:limit], total=len(items), limit=limit)
+        elif action_norm in ("extended", "full"):
+            items = get_extended_dictionary()
+            return LexiconResult(action="extended", items=items[:limit], total=len(items), limit=limit)
         else:
             phrases = generate_philosophical_phrases()
             words = get_master_dictionary()

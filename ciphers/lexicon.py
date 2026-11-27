@@ -16,12 +16,16 @@ import re
 import sys
 import hashlib
 import random
-from typing import Dict, List, Optional, Set, Tuple, Any
+import unicodedata
+from functools import lru_cache
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Set, Tuple, Any
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(CURRENT_DIR)
 CORPUS_DIR = os.path.join(BASE_DIR, "corpus")
 REFERENCE_DIR = os.path.join(CORPUS_DIR, "reference_texts")
+WORDLISTS_DIR = os.path.join(BASE_DIR, "wordlists")
 
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
@@ -48,11 +52,12 @@ except ImportError:
 M = 29  # Field size GF(29)
 
 try:
-    from agents.ledger import get_tested_words
+    from agents.ledger import get_tested_cribs_by_mode, get_tested_words
 except ImportError:
     try:
-        from ledger import get_tested_words
+        from ledger import get_tested_cribs_by_mode, get_tested_words
     except ImportError:
+        get_tested_cribs_by_mode = None
         get_tested_words = None
 
 # =============================================================================
@@ -75,7 +80,7 @@ SACRED_CANONICAL_WORDS: List[str] = [
     "KASISKI", "ALKINDI", "VIGENERE", "BEAUFORT", "CAESAR", "ATBASH", "SCYTALE",
     "ENIGMA", "VERNAM", "SHANNON", "LIBER", "PRIMUS", "LIBERPRIMUS", "BOOK",
     "RUNES", "FUTHORC", "FUTHARK", "GEMATRIA", "INTERRUPTER", "INTERPUNCT",
-    "HASH", "DIGEST", "ONION", "PGP", "SIGNATURE", "AUTHENTIC", "OUTAGUES",
+    "HASH", "DIGEST", "ONION", "PGP", "SIGNATURE", "AUTHENTIC", "OUTGUESS",
     "PRESERVATION", "INNOCENCE", "DESTINY", "CIRCUMSTANCE", "ARCHITECTURE",
     "BUILDING", "BLOCKS", "COMPOSITE", "COMPOSITES", "FACTOR", "FACTORS",
     "FACTORIZATION", "DIVISOR", "DIVISORS", "FACTORIAL", "MULTIPLE",
@@ -141,6 +146,47 @@ SACRED_CANONICAL_WORDS: List[str] = [
     "IS", "GER", "EOH", "PEORD", "EOLH", "SIGEL", "TIR", "BEORC", "EH", "MANN",
     "LAGU", "ING", "DAEG", "ETHEL"
 ]
+
+_SACRED_LEXICON_PATH = Path(__file__).resolve().parent.parent / "wordlists" / "00_sacred_lexicon.txt"
+
+
+def _load_sacred_wordlist(path: Path = _SACRED_LEXICON_PATH) -> List[str]:
+    """Load curated sacred tokens from wordlists/00_sacred_lexicon.txt with ASCII folding."""
+    if not path.is_file():
+        return []
+    tokens: List[str] = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            for raw in f:
+                line = raw.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                folded = (
+                    unicodedata.normalize("NFKD", line)
+                    .encode("ascii", "ignore")
+                    .decode("ascii")
+                    .upper()
+                )
+                if folded.isalpha() and len(folded) >= 2:
+                    tokens.append(folded)
+    except OSError:
+        return []
+    return tokens
+
+
+def _merge_sacred_words() -> List[str]:
+    """Merge built-in sacred words with wordlists/00_sacred_lexicon.txt, preserving WELCOME first."""
+    seen: Set[str] = set()
+    merged: List[str] = []
+    for w in SACRED_CANONICAL_WORDS + _load_sacred_wordlist():
+        up = w.upper()
+        if up and up not in seen:
+            seen.add(up)
+            merged.append(up)
+    return merged
+
+
+SACRED_CANONICAL_WORDS = _merge_sacred_words()
 
 
 # =============================================================================
@@ -320,11 +366,24 @@ PHILOSOPHICAL_CANONICAL_PHRASES: List[str] = [
 
     # Sacred & Cicada Lore
     "THEPRIMESARESACRED",
+    "PRIMESARESACRED",
+    "TOTIENTFUNCTION",
     "SOVEREIGNSOURCE",
     "ANAMNESIS",
     "WELCOMEPILGRIM",
     "BELIEVETRUTH",
     "LOSSANDINNOCENCE",
+    "LOSSOFINNOCENCE",
+    "LOSSOFDIVINITY",
+    "DIVINITYWITHIN",
+    "FINDTHEDIVINITYWITHIN",
+    "GREATJOURNEY",
+    "THEGREATJOURNEY",
+    "SIMPLESTSTATE",
+    "SHEDOURCIRCUMFERENCES",
+    "PROGRAMYOURMIND",
+    "PROGRAMREALITY",
+    "ENDOFALLTHINGS",
     "ENDOFJOURNEY",
 ]
 
@@ -373,23 +432,108 @@ def load_reference_text_vocabulary(reference_dir: str = REFERENCE_DIR, min_len: 
     return sorted(words)
 
 
+def load_wordlist_vocabulary(
+    wordlists_dir: str = WORDLISTS_DIR,
+    min_len: int = 3,
+    max_len: int = 24,
+) -> List[str]:
+    """Scan and extract clean, distinct uppercase words from installed wordlist files."""
+    if not os.path.exists(wordlists_dir):
+        return []
+
+    words: Set[str] = set()
+    for fname in sorted(os.listdir(wordlists_dir)):
+        if fname.startswith(".") or fname == "00_sacred_lexicon.txt" or not fname.endswith(".txt"):
+            continue
+        fpath = os.path.join(wordlists_dir, fname)
+        if not os.path.isfile(fpath):
+            continue
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    w = line.strip()
+                    if not w or w.startswith("#"):
+                        continue
+                    up = w.replace("-", "").upper()
+                    if _is_valid_corpus_word(up, min_len=min_len, max_len=max_len):
+                        words.add(up)
+        except OSError:
+            continue
+
+    return sorted(words)
+
+
+@lru_cache(maxsize=1)
+def _get_english_dictionary_set() -> frozenset[str]:
+    """Lazily load 01_english_dictionary.txt as a cached frozenset for O(1) validation."""
+    return frozenset(_load_wordlist_tier("01_english_dictionary.txt"))
+
+
+_MORPH_SUFFIXES = (
+    "S", "ES", "ED", "D", "ING", "ER", "EST", "LY",
+    "NESS", "ITY", "TION", "AL", "IC", "ISM", "IST",
+)
+_MORPH_Y_SUFFIXES = ("ES", "ED", "ER", "EST", "LY", "NESS")
+_MORPH_E_DROP_SUFFIXES = ("ING", "ED", "ER", "EST", "ITY", "AL", "IC", "ISM", "IST")
+_MORPH_PREFIXES = ("UN", "EN", "DE", "RE", "IN", "IM", "DIS", "NON")
+
+
+def _expand_sacred_morphology(roots: Sequence[str], english_set: frozenset[str]) -> List[str]:
+    """Deterministically generate English-attested inflections and derivations from sacred roots."""
+    if not english_set:
+        return []
+    seen: Set[str] = set()
+    expanded: List[str] = []
+
+    def _keep(cand: str) -> None:
+        if cand in english_set and cand not in seen:
+            seen.add(cand)
+            expanded.append(cand)
+
+    for raw in roots:
+        root = raw.upper()
+        if len(root) < 4 or not root.isalpha():
+            continue
+        for suf in _MORPH_SUFFIXES:
+            _keep(root + suf)
+        if root[-1] == "Y" and root[-2] not in "AEIOU":
+            stem = root[:-1] + "I"
+            for suf in _MORPH_Y_SUFFIXES:
+                _keep(stem + suf)
+        if root.endswith("E"):
+            stem = root[:-1]
+            for suf in _MORPH_E_DROP_SUFFIXES:
+                _keep(stem + suf)
+        if root.endswith("TE"):
+            _keep(root[:-1] + "ION")
+        for pre in _MORPH_PREFIXES:
+            _keep(pre + root)
+
+    return expanded
+
+
 # Master combined and deduplicated dictionary
 _CACHED_MASTER_DICT: Optional[List[str]] = None
-_CACHED_MASTER_DICTS: Dict[Tuple[bool, bool, int, int], List[str]] = {}
+_CACHED_MASTER_DICTS: Dict[Tuple[bool, bool, bool, bool, bool, int, int], List[str]] = {}
 _CACHED_MASTER_FROZENSET: Optional[frozenset[str]] = None
-_CACHED_MASTER_FROZENSETS: Dict[Tuple[bool, bool, int, int], frozenset[str]] = {}
+_CACHED_MASTER_FROZENSETS: Dict[Tuple[bool, bool, bool, bool, bool, int, int], frozenset[str]] = {}
 
 
 def get_master_dictionary(
     include_corpus: bool = True,
     include_references: Any = True,
     min_len: int = 3,
-    max_len: int = 24
+    max_len: int = 24,
+    include_wordlists: bool = False,
+    *,
+    include_phrases: bool = True,
+    include_morphology: bool = True,
 ) -> List[str]:
     """
     Returns the comprehensive, deduplicated master keyword dictionary.
-    Prioritizes curated sacred terms and philosophical phrases, followed by
-    reference text vocabulary and corpus vocabulary.
+    Prioritizes curated sacred terms, philosophical phrases, and dictionary-validated
+    sacred morphology, followed by reference text vocabulary, corpus vocabulary,
+    and optionally installed wordlists.
     """
     global _CACHED_MASTER_DICT
 
@@ -401,9 +545,17 @@ def get_master_dictionary(
     else:
         include_references = bool(include_references)
 
-    cache_key = (bool(include_corpus), bool(include_references), int(min_len), int(max_len))
+    cache_key = (
+        bool(include_corpus),
+        bool(include_references),
+        bool(include_wordlists),
+        bool(include_phrases),
+        bool(include_morphology),
+        int(min_len),
+        int(max_len),
+    )
     if cache_key in _CACHED_MASTER_DICTS:
-        return _CACHED_MASTER_DICTS[cache_key]
+        return list(_CACHED_MASTER_DICTS[cache_key])
 
     seen = set()
     result = []
@@ -420,8 +572,14 @@ def get_master_dictionary(
         _add_word(w)
 
     # 2. Add philosophical phrases
-    for p in generate_philosophical_phrases():
-        _add_word(p, max_l=max(max_len, len(p)))
+    if include_phrases:
+        for p in generate_philosophical_phrases():
+            _add_word(p, max_l=max(max_len, len(p)))
+
+    # 2b. Add dictionary-validated morphological inflections of sacred roots
+    if include_morphology:
+        for mw in _expand_sacred_morphology(SACRED_CANONICAL_WORDS, _get_english_dictionary_set()):
+            _add_word(mw)
 
     # 3. Add dynamically harvested reference text vocabulary
     if include_references:
@@ -435,18 +593,36 @@ def get_master_dictionary(
         for w in corpus_words:
             _add_word(w)
 
+    # 5. Optionally append installed external wordlists (kept separate by default for fast startup/crack)
+    if include_wordlists:
+        wl_words = load_wordlist_vocabulary(min_len=min_len, max_len=max_len)
+        for w in wl_words:
+            _add_word(w)
+
     _CACHED_MASTER_DICTS[cache_key] = result
-    if include_corpus and include_references and min_len == 3 and max_len == 24:
+    if (
+        include_corpus
+        and include_references
+        and not include_wordlists
+        and include_phrases
+        and include_morphology
+        and min_len == 3
+        and max_len == 24
+    ):
         _CACHED_MASTER_DICT = result
 
-    return result
+    return list(result)
 
 
 def get_master_dictionary_set(
     include_corpus: bool = True,
     include_references: Any = True,
     min_len: int = 3,
-    max_len: int = 24
+    max_len: int = 24,
+    include_wordlists: bool = False,
+    *,
+    include_phrases: bool = True,
+    include_morphology: bool = True,
 ) -> frozenset[str]:
     """
     Returns an immutable frozenset of the deduplicated master keyword dictionary
@@ -461,7 +637,15 @@ def get_master_dictionary_set(
     else:
         include_references = bool(include_references)
 
-    cache_key = (bool(include_corpus), bool(include_references), int(min_len), int(max_len))
+    cache_key = (
+        bool(include_corpus),
+        bool(include_references),
+        bool(include_wordlists),
+        bool(include_phrases),
+        bool(include_morphology),
+        int(min_len),
+        int(max_len),
+    )
     if cache_key in _CACHED_MASTER_FROZENSETS:
         return _CACHED_MASTER_FROZENSETS[cache_key]
 
@@ -470,13 +654,46 @@ def get_master_dictionary_set(
         include_references=include_references,
         min_len=min_len,
         max_len=max_len,
+        include_wordlists=include_wordlists,
+        include_phrases=include_phrases,
+        include_morphology=include_morphology,
     )
     fset = frozenset(word_list)
     _CACHED_MASTER_FROZENSETS[cache_key] = fset
-    if include_corpus and include_references and min_len == 3 and max_len == 24:
+    if (
+        include_corpus
+        and include_references
+        and not include_wordlists
+        and include_phrases
+        and include_morphology
+        and min_len == 3
+        and max_len == 24
+    ):
         _CACHED_MASTER_FROZENSET = fset
 
     return fset
+
+
+def get_extended_dictionary(min_len: int = 3, max_len: int = 24) -> List[str]:
+    """Return the full deduplicated dictionary combining master vocabulary and installed wordlists."""
+    return get_master_dictionary(
+        include_corpus=True,
+        include_references=True,
+        min_len=min_len,
+        max_len=max_len,
+        include_wordlists=True,
+    )
+
+
+def get_extended_dictionary_set(min_len: int = 3, max_len: int = 24) -> frozenset[str]:
+    """Return an immutable frozenset of the full extended dictionary."""
+    return get_master_dictionary_set(
+        include_corpus=True,
+        include_references=True,
+        min_len=min_len,
+        max_len=max_len,
+        include_wordlists=True,
+    )
 
 
 # =============================================================================
@@ -497,6 +714,23 @@ def word_to_prime_mod29(word: str) -> List[int]:
         if c in PRIME_BY_RUNE:
             primes.append(PRIME_BY_RUNE[c] % M)
     return primes
+
+
+def word_rune_length(word: str) -> int:
+    """Return the encoded GF(29) Futhorc rune length of a Latin word."""
+    return sum(1 for c in latin_to_rune(word) if c in INDEX_BY_RUNE)
+
+
+def dedupe_words_by_runes(words: Sequence[str]) -> List[str]:
+    """Collapse words sharing identical GF(29) rune index tuples, preserving first-seen order."""
+    seen: Set[Tuple[int, ...]] = set()
+    out: List[str] = []
+    for w in words:
+        key = tuple(word_to_rune_indices(w))
+        if key and key not in seen:
+            seen.add(key)
+            out.append(w)
+    return out
 
 
 def generate_cyclic_rotations(shifts: List[int], word: str, base_label: str = "FORWARD") -> List[Dict[str, Any]]:
@@ -520,88 +754,295 @@ def generate_cyclic_rotations(shifts: List[int], word: str, base_label: str = "F
     return rotations
 
 
-def generate_all_key_variants(word: str, include_rotations: bool = False) -> List[Dict[str, Any]]:
+def generate_all_key_variants(
+    word: str,
+    include_rotations: bool = False,
+    exclude_variant_beaufort: bool = False,
+) -> List[Dict[str, Any]]:
     """
-    Generates all cryptanalytic key shift variants for a given word:
-    1. FORWARD: standard Futhorc rune indices
-    2. REVERSED: mirror/reverse key
-    3. ATBASH: Gematria Primus inverse (28 - x) % 29
-    4. REVERSED_ATBASH: mirror of Atbash key
-    5. PRIME_MOD29: Gematria Primus prime values mod 29
-    6. VARIANT_BEAUFORT: additive inverse (-x) % 29 (for additive / variant Beaufort)
-    7. CYCLIC_ROTATIONS: all cyclic phase shifts k_{(i+r) mod L} (if include_rotations=True)
+    Generate deduplicated cryptanalytic key shift variants for a word:
+    FORWARD, REVERSED, ATBASH, REVERSED_ATBASH, PRIME_MOD29, REVERSED_PRIME_MOD29,
+    optional VARIANT_BEAUFORT, and optional cyclic phase rotations across all base variants.
     """
     indices = word_to_rune_indices(word)
     if not indices:
         return []
 
-    variants = []
+    variants: List[Dict[str, Any]] = []
+    seen_shifts: Set[Tuple[int, ...]] = set()
 
-    # 1. Forward
-    variants.append({
-        "label": "FORWARD",
-        "shifts": indices,
-        "word": word,
-        "length": len(indices),
-    })
+    def _add_variant(label: str, shifts_list: List[int], w_label: str, rot_off: Optional[int] = None) -> None:
+        key_t = tuple(shifts_list)
+        if key_t in seen_shifts:
+            return
+        seen_shifts.add(key_t)
+        entry: Dict[str, Any] = {
+            "label": label,
+            "shifts": shifts_list,
+            "word": w_label,
+            "length": len(shifts_list),
+        }
+        if rot_off is not None:
+            entry["rotation_offset"] = rot_off
+        variants.append(entry)
 
-    # 2. Reversed
     rev = indices[::-1]
-    if rev != indices:
-        variants.append({
-            "label": "REVERSED",
-            "shifts": rev,
-            "word": word,
-            "length": len(rev),
-        })
-
-    # 3. Atbash
     atbash = [(28 - x) % M for x in indices]
-    variants.append({
-        "label": "ATBASH",
-        "shifts": atbash,
-        "word": word,
-        "length": len(atbash),
-    })
-
-    # 4. Reversed Atbash
     rev_atbash = atbash[::-1]
-    if rev_atbash != atbash:
-        variants.append({
-            "label": "REVERSED_ATBASH",
-            "shifts": rev_atbash,
-            "word": word,
-            "length": len(rev_atbash),
-        })
-
-    # 5. Gematria Primes Mod 29
     primes_mod = word_to_prime_mod29(word)
-    if primes_mod and primes_mod != indices:
-        variants.append({
-            "label": "PRIME_MOD29",
-            "shifts": primes_mod,
-            "word": word,
-            "length": len(primes_mod),
-        })
-
-    # 6. Variant Beaufort (Additive Inverse)
+    rev_primes_mod = primes_mod[::-1] if primes_mod else []
     additive = [(-x) % M for x in indices]
-    if additive != indices and additive != atbash:
-        variants.append({
-            "label": "VARIANT_BEAUFORT",
-            "shifts": additive,
-            "word": word,
-            "length": len(additive),
-        })
 
-    # 7. Cyclic phase rotations
+    _add_variant("FORWARD", indices, word)
+    _add_variant("REVERSED", rev, word)
+    _add_variant("ATBASH", atbash, word)
+    _add_variant("REVERSED_ATBASH", rev_atbash, word)
+    if primes_mod:
+        _add_variant("PRIME_MOD29", primes_mod, word)
+        _add_variant("REVERSED_PRIME_MOD29", rev_primes_mod, word)
+    if not exclude_variant_beaufort:
+        _add_variant("VARIANT_BEAUFORT", additive, word)
+
     if include_rotations:
-        variants.extend(generate_cyclic_rotations(indices, word, base_label="FORWARD"))
-        if rev != indices:
-            variants.extend(generate_cyclic_rotations(rev, word, base_label="REVERSED"))
-        variants.extend(generate_cyclic_rotations(atbash, word, base_label="ATBASH"))
+        for base_v in list(variants):
+            for rot in generate_cyclic_rotations(base_v["shifts"], word, base_label=base_v["label"]):
+                _add_variant(rot["label"], rot["shifts"], rot["word"], rot_off=rot["rotation_offset"])
 
     return variants
+
+
+_CACHED_WORDLIST_TIERS: Dict[str, Tuple[str, ...]] = {}
+
+
+def _load_wordlist_tier(filename: str) -> Tuple[str, ...]:
+    """Lazily load and cache a single wordlist file as an uppercase tuple."""
+    if filename in _CACHED_WORDLIST_TIERS:
+        return _CACHED_WORDLIST_TIERS[filename]
+    fpath = os.path.join(WORDLISTS_DIR, filename)
+    if not os.path.isfile(fpath):
+        _CACHED_WORDLIST_TIERS[filename] = ()
+        return ()
+    words: List[str] = []
+    try:
+        with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                w = line.strip().upper()
+                if w and not w.startswith("#") and w.isalpha():
+                    words.append(w)
+    except OSError:
+        words = []
+    tup = tuple(words)
+    _CACHED_WORDLIST_TIERS[filename] = tup
+    return tup
+
+
+def _select_from_tier(
+    pool: Any,
+    tested_by_mode: Dict[str, Set[str]],
+    modes: Tuple[str, ...],
+    limit: int,
+    page_id: Optional[str],
+    randomize: bool,
+    rng: Optional[random.Random],
+    min_rune_len: Optional[int],
+    max_rune_len: Optional[int],
+    target_rune_lengths: Optional[Set[int]],
+) -> Tuple[List[Tuple[str, Tuple[str, ...]]], int]:
+    """
+    Select up to `limit` eligible (word, missing_modes) pairs from a tier without
+    materializing large filtered copies when pool size is large.
+    Returns (selected_items, estimated_remaining).
+    """
+    total = len(pool)
+    if total == 0 or limit <= 0:
+        return [], 0
+
+    def _check_word(w: str) -> Optional[Tuple[str, Tuple[str, ...]]]:
+        up = w.upper()
+        missing = tuple(m for m in modes if up not in tested_by_mode.get(m, set()))
+        if not missing:
+            return None
+        if min_rune_len is not None or max_rune_len is not None:
+            r_len = word_rune_length(up)
+            if min_rune_len is not None and r_len < min_rune_len:
+                return None
+            if max_rune_len is not None and r_len > max_rune_len:
+                return None
+        return (up, missing)
+
+    selected: List[Tuple[str, Tuple[str, ...]]] = []
+    seen_pick: Set[str] = set()
+
+    # Fast O(limit) rejection sampling for large pools when <= 50% exhausted
+    tested_union_est = min(
+        (len(tested_by_mode.get(m, set())) for m in modes),
+        default=0,
+    )
+    if randomize and rng is not None and total > 10000 and tested_union_est < total * 0.5:
+        max_probes = min(total, limit * 40)
+        fallback_items: List[Tuple[str, Tuple[str, ...]]] = []
+        for _ in range(max_probes):
+            w = pool[rng.randrange(total)]
+            if w in seen_pick:
+                continue
+            item = _check_word(w)
+            if item is None:
+                continue
+            seen_pick.add(w)
+            if target_rune_lengths is not None and word_rune_length(item[0]) not in target_rune_lengths:
+                if len(fallback_items) < limit:
+                    fallback_items.append(item)
+                continue
+            selected.append(item)
+            if len(selected) >= limit:
+                return selected, max(0, total - tested_union_est - len(selected))
+        for item in fallback_items:
+            if len(selected) >= limit:
+                break
+            selected.append(item)
+        if selected:
+            return selected, max(0, total - tested_union_est - len(selected))
+
+    # Sequential or small-pool scan with early break
+    start_idx = 0
+    if page_id:
+        h = int(hashlib.sha256(str(page_id).encode("utf-8")).hexdigest(), 16)
+        start_idx = h % total
+
+    if randomize and rng is not None and total <= 20000:
+        indices_order = list(range(total))
+        rng.shuffle(indices_order)
+    else:
+        indices_order = None
+
+    fallback_seq: List[Tuple[str, Tuple[str, ...]]] = []
+    if indices_order is not None:
+        iter_indices = indices_order
+    else:
+        iter_indices = ((start_idx + offset) % total for offset in range(total))
+
+    for idx in iter_indices:
+        w = pool[idx]
+        if w in seen_pick:
+            continue
+        item = _check_word(w)
+        if item is None:
+            continue
+        seen_pick.add(w)
+        if target_rune_lengths is not None and word_rune_length(item[0]) not in target_rune_lengths:
+            if len(fallback_seq) < limit:
+                fallback_seq.append(item)
+            continue
+        selected.append(item)
+        if len(selected) >= limit:
+            break
+
+    for item in fallback_seq:
+        if len(selected) >= limit:
+            break
+        selected.append(item)
+
+    rem_est = max(0, total - tested_union_est - len(selected))
+    return selected, rem_est
+
+
+def get_rotated_crib_plan(
+    page_id: Optional[str] = None,
+    limit: int = 60,
+    randomize: bool = False,
+    seed: Optional[int] = None,
+    min_len: int = 3,
+    max_len: int = 24,
+    filter_tested: bool = True,
+    *,
+    modes: Tuple[str, ...] = ("sub", "beaufort", "add"),
+    min_rune_len: Optional[int] = None,
+    max_rune_len: Optional[int] = None,
+    target_rune_lengths: Optional[Set[int]] = None,
+    include_tier2b: bool = False,
+    allow_exhausted_fallback: bool = False,
+) -> Dict[str, Any]:
+    """
+    Build a phase-isolated, mode-aware crib batch across priority tiers:
+    Tier 1 (master dictionary) -> Tier 2A (01_english_dictionary.txt) ->
+    optional Tier 2B (02_english_ngrams_extra.txt).
+    """
+    master_words = get_master_dictionary(min_len=min_len, max_len=max_len)
+    if not master_words:
+        master_words = list(SACRED_CANONICAL_WORDS) if SACRED_CANONICAL_WORDS else []
+
+    tested_by_mode: Dict[str, Set[str]] = {m: set() for m in modes}
+    if filter_tested and page_id:
+        if get_tested_cribs_by_mode is not None:
+            raw_by_mode = get_tested_cribs_by_mode(page_id)
+            for m in modes:
+                tested_by_mode[m] = raw_by_mode.get(m, set())
+        elif get_tested_words is not None:
+            try:
+                t_set = get_tested_words(page=page_id, method_prefix="CRIB_DRAG")
+                for m in modes:
+                    tested_by_mode[m] = t_set
+            except Exception:
+                pass
+
+    rng = random.Random(seed) if randomize else None
+
+    tiers: List[Tuple[str, Any, Optional[int]]] = [
+        ("TIER_1_MASTER", master_words, min_rune_len),
+        ("TIER_2A_ENGLISH", _load_wordlist_tier("01_english_dictionary.txt"), max(min_rune_len or 0, 4)),
+    ]
+    if include_tier2b:
+        tiers.append(("TIER_2B_NGRAMS", _load_wordlist_tier("02_english_ngrams_extra.txt"), max(min_rune_len or 0, 5)))
+
+    for tier_name, pool, tier_min_rune in tiers:
+        if not pool:
+            continue
+        items, rem_est = _select_from_tier(
+            pool=pool,
+            tested_by_mode=tested_by_mode,
+            modes=modes,
+            limit=limit,
+            page_id=page_id,
+            randomize=randomize,
+            rng=rng,
+            min_rune_len=tier_min_rune,
+            max_rune_len=max_rune_len,
+            target_rune_lengths=target_rune_lengths,
+        )
+        if items:
+            return {
+                "items": items,
+                "active_tier": tier_name,
+                "remaining_in_tier": rem_est,
+                "exhausted": False,
+            }
+
+    if allow_exhausted_fallback and master_words:
+        fallback_items, _ = _select_from_tier(
+            pool=master_words,
+            tested_by_mode={m: set() for m in modes},
+            modes=modes,
+            limit=limit,
+            page_id=page_id,
+            randomize=randomize,
+            rng=rng,
+            min_rune_len=min_rune_len,
+            max_rune_len=max_rune_len,
+            target_rune_lengths=target_rune_lengths,
+        )
+        return {
+            "items": fallback_items,
+            "active_tier": "TIER_1_FALLBACK",
+            "remaining_in_tier": 0,
+            "exhausted": True,
+        }
+
+    return {
+        "items": [],
+        "active_tier": "EXHAUSTED",
+        "remaining_in_tier": 0,
+        "exhausted": True,
+    }
 
 
 def get_rotated_vocabulary(
@@ -612,49 +1053,34 @@ def get_rotated_vocabulary(
     min_len: int = 3,
     max_len: int = 24,
     filter_tested: bool = True,
+    *,
+    modes: Tuple[str, ...] = ("sub",),
+    min_rune_len: Optional[int] = None,
+    max_rune_len: Optional[int] = None,
+    target_rune_lengths: Optional[Set[int]] = None,
+    include_tier2b: bool = False,
+    allow_exhausted_fallback: bool = False,
 ) -> List[str]:
     """
-    Select candidate words for crib dragging and dictionary sweeps.
-    Avoids static repetitive wordlists and redundant compute by:
-    1. Vector Database Filtering: Queries the ChromaDB vector database (and SQLite ledger)
-       for words already tested on this page, excluding them so no word is tested twice.
-    2. Page-Deterministic Rotation: Hashes page_id to an offset in the untested vocabulary pool,
-       ensuring different pages explore different segments of the lexicon.
-    3. Randomization: Randomly samples from the untested pool when requested.
-    4. Fallback: Returns top available untried words when neither is specified.
+    Select candidate words for crib dragging with phase-isolated deduplication
+    and automatic overflow into installed wordlists once the master pool is exhausted.
     """
-    all_words = get_master_dictionary(min_len=min_len, max_len=max_len)
-    if not all_words:
-        all_words = list(SACRED_CANONICAL_WORDS) if SACRED_CANONICAL_WORDS else []
-
-    # Filter out already tested words for this page using the vector database
-    available_words = all_words
-    if filter_tested and get_tested_words is not None:
-        try:
-            tested_set = get_tested_words(page=page_id)
-            if tested_set:
-                available_words = [w for w in all_words if w.upper() not in tested_set]
-                if not available_words:
-                    available_words = all_words
-        except Exception:
-            available_words = all_words
-
-    total = len(available_words)
-    if randomize:
-        rng = random.Random(seed)
-        if total <= limit:
-            sample = list(available_words)
-            rng.shuffle(sample)
-            return sample
-        return rng.sample(available_words, limit)
-
-    if page_id:
-        h = int(hashlib.sha256(str(page_id).encode("utf-8")).hexdigest(), 16)
-        start_idx = h % max(1, total)
-        rotated = available_words[start_idx:] + available_words[:start_idx]
-        return rotated[:limit]
-
-    return available_words[:limit]
+    plan = get_rotated_crib_plan(
+        page_id=page_id,
+        limit=limit,
+        randomize=randomize,
+        seed=seed,
+        min_len=min_len,
+        max_len=max_len,
+        filter_tested=filter_tested,
+        modes=modes,
+        min_rune_len=min_rune_len,
+        max_rune_len=max_rune_len,
+        target_rune_lengths=target_rune_lengths,
+        include_tier2b=include_tier2b,
+        allow_exhausted_fallback=allow_exhausted_fallback,
+    )
+    return [w for w, _ in plan["items"]]
 
 
 # =============================================================================

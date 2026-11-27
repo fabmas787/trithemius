@@ -7,9 +7,10 @@ import sys
 import argparse
 from typing import Optional, List
 
-from config import SUPPORTED_PROVIDERS
-from workstation.core.workstation import TerminalWorkstation, CORPUS_DIR, DB_DIR
 from workstation.ui.json_renderer import JsonRenderer
+
+CORPUS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "corpus")
+DB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "vectordb")
 
 
 def _positive_int(value: str) -> int:
@@ -20,6 +21,17 @@ def _positive_int(value: str) -> int:
         raise argparse.ArgumentTypeError(f"invalid positive integer value: {value!r}")
     if ivalue <= 0:
         raise argparse.ArgumentTypeError(f"expected positive integer (> 0), got {value!r}")
+    return ivalue
+
+
+def _non_negative_int(value: str) -> int:
+    """Parse a non-negative integer (>= 0) for CLI flags."""
+    try:
+        ivalue = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid non-negative integer value: {value!r}")
+    if ivalue < 0:
+        raise argparse.ArgumentTypeError(f"expected non-negative integer (>= 0), got {value!r}")
     return ivalue
 
 
@@ -67,14 +79,7 @@ def _parse_skip_indices(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Trithemius Liber Primus Cryptanalytic Workstation")
-    parser.add_argument("--model", type=str, default="", help="Model key or custom model name")
-    parser.add_argument("--moe", action="store_true", help="Shortcut for --model moe")
-    parser.add_argument("--provider", type=str, default=None, help=f"Inference provider ({', '.join(SUPPORTED_PROVIDERS)})")
-    parser.add_argument("--api-key", type=str, default=None, help="Personal API key for selected cloud provider")
-    parser.add_argument("--ollama-host", type=str, default=None, help="Remote Ollama host URL (e.g. http://remote:11434)")
-    parser.add_argument("--low-spec", action="store_true", default=None, help="Enable low-RAM/CPU profile (num_ctx: 2048)")
-    parser.add_argument("--think", action="store_true", default=None, help="Enable Chain-of-Thought reasoning")
-    parser.add_argument("--boost", action="store_true", default=None, help="Enable Deep Cryptanalytic Retrieval and Reranking Boost mode")
+    parser.add_argument("--low-spec", action="store_true", default=None, help="Enable low-RAM/CPU profile")
     parser.add_argument("--json", action="store_true", help="Format CLI output as machine-readable JSON")
     parser.add_argument(
         "--tui",
@@ -85,23 +90,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     subparsers = parser.add_subparsers(dest="subcommand", help="Direct CLI subcommand")
 
-    # boost subcommand
-    p_bst = subparsers.add_parser("boost", help="Toggle, set, or inspect Cryptanalytic Boost mode")
-    p_bst.add_argument("state", nargs="?", choices=["on", "off", "status", "toggle"], default="status", help="Boost mode (default: status)")
-
     # help subcommand
     p_hlp = subparsers.add_parser("help", help="Display command reference manual or command details")
-    p_hlp.add_argument("command", nargs="?", default=None, help="Command to look up (e.g. gematria, boost, vigenere)")
-
-    # web subcommand
-    p_web = subparsers.add_parser("web", help="Query RAG knowledge engine with live web reconnaissance")
-    p_web.add_argument("query", type=str, help="Research question")
-
-    # ask subcommand
-    p_ask = subparsers.add_parser("ask", help="Query RAG knowledge engine")
-    p_ask.add_argument("query", type=str, help="Research question")
-    p_ask.add_argument("--web", action="store_true", help="Inject live web search context")
-    p_ask.add_argument("--fresh", action="store_true", help="Bypass cache and force fresh inference")
+    p_hlp.add_argument("command", nargs="?", default=None, help="Command to look up (e.g. gematria, vigenere)")
 
     # gematria subcommand
     p_gem = subparsers.add_parser("gematria", help="Gematria Primus prime sum, totient, and Atbash")
@@ -142,15 +133,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     # crack subcommand
     p_crk = subparsers.add_parser("crack", help="Liber Primus GF(29) Cryptanalytic Cascade Solver")
-    p_crk.add_argument("text", type=str, help="Ciphertext, filepath, or corpus page number")
-    p_crk.add_argument("--deep", action="store_true", help="Enable deep search (affine mod 29, autokey, cross-page)")
-    p_crk.add_argument("--compound", action="store_true", help="Sweep exhaustive compound multi-word phrases on Metal GPU")
-    p_crk.add_argument("--randomize", "--random", dest="randomize", action="store_true", help="Randomize candidate vocabulary selection from corpus lexicon")
-    p_crk.add_argument("--rotations", action="store_true", help="Evaluate all cyclic phase rotations for dictionary keywords")
-    p_crk.add_argument("--crib-limit", type=_positive_int, default=None, help="Maximum number of crib candidates to evaluate")
-    p_crk.add_argument("--top-k", type=_positive_int, default=5, help="Number of top candidate decryptions to display (default: 5)")
-    p_crk.add_argument("--no-metal", action="store_true", help="Disable Apple Silicon Metal GPU acceleration")
-    p_crk.add_argument("--no-ane", action="store_true", help="Disable Apple Neural Engine semantic reranking")
+    p_crk.add_argument("text", type=str, help="Ciphertext runes, filepath, or corpus page number")
+    p_crk.add_argument("--deep", action="store_true", help="Enable slow exhaustive stages: 812 affine transforms, autokey, cross-page running keys, and Metal compound sweeps")
+    p_crk.add_argument("--compound", action="store_true", help="Sweep all W^2 two-word compound keys (w1+w2) on Metal GPU without enabling the full --deep suite")
+    p_crk.add_argument("--randomize", "--random", dest="randomize", action="store_true", help="Shuffle and sample from the full corpus lexicon instead of only top-ranked curated words")
+    p_crk.add_argument("--rotations", action="store_true", help="Test every cyclic phase rotation of each dictionary keyword (for mid-key / shifted alignments)")
+    p_crk.add_argument("--f-skip", action="store_true", help="Enable cleartext Fehu (F) keystream pause sweeps in Vigenère and stream stages")
+    p_crk.add_argument("--extended-dict", action="store_true", help="Score the 1.25M-word extended dictionary in Phases 5-6 T-table sweeps")
+    p_crk.add_argument("--force-retest-cribs", action="store_true", help="Ignore prior ledger exclusions and re-test Phase 9 cribs")
+    p_crk.add_argument("--unaligned-cribs", action="store_true", help="Disable word-boundary alignment in Phase 9 crib dragging")
+    p_crk.add_argument("--crib-limit", type=_non_negative_int, default=None, help="Cap the number of crib words dragged across the ciphertext in Stage 7 (0 skips Stage 7; lower = faster triage)")
+    p_crk.add_argument("--top-k", type=_positive_int, default=5, help="Number of highest-scoring candidate decryptions to validate and display (default: 5)")
+    p_crk.add_argument("--seed", type=int, default=None, help="Deterministic PRNG seed for randomized lexicon sampling and Monte Carlo surrogate tests")
+    p_crk.add_argument("--no-metal", action="store_true", help="Force CPU execution instead of Apple Silicon Metal GPU shaders")
+    p_crk.add_argument("--no-ane", action="store_true", help="Skip Apple Neural Engine (CoreML) semantic reranking; use pure statistical rune scoring")
     p_crk.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Format CLI output as machine-readable JSON")
 
     # triage subcommand
@@ -178,9 +174,6 @@ def build_parser() -> argparse.ArgumentParser:
     # organize subcommand
     subparsers.add_parser("organize", help="Deduplicate and classify corpus via Porta")
 
-    # ingest subcommand
-    subparsers.add_parser("ingest", help="Chunk and embed corpus into ChromaDB via Bodleian")
-
     # page subcommand
     p_pg = subparsers.add_parser("page", help="Inspect specific Liber Primus page from corpus")
     p_pg.add_argument("page_num", type=str, help="Page number (e.g. 56, 00, 73)")
@@ -190,12 +183,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--profile", action="store_true", help="Run cProfile hotspot profiling")
     p_bench.add_argument("--save-baseline", type=str, default=None, help="Save run as tagged baseline")
     p_bench.add_argument("--compare", type=str, default=None, help="Compare results against a saved baseline")
-    p_bench.add_argument("--skip-vector", action="store_true", help="Skip ChromaDB vector query benchmark")
-    p_bench.add_argument("--llm", action="store_true", help="Include LLM time-to-first-token benchmark")
 
     # status subcommand
     p_status = subparsers.add_parser("status", help="Display system telemetry and corpus health")
-    p_status.add_argument("--probe", "-p", action="store_true", help="Probe configured providers and models")
     p_status.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Format CLI output as machine-readable JSON")
 
     # running-key subcommand
@@ -216,19 +206,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_rks.add_argument("--step", type=int, default=1, help="Sliding window step size (default: 1)")
     p_rks.add_argument("--top-k", type=int, default=5, help="Number of top candidates to display (default: 5)")
     p_rks.add_argument("--limit", "-l", type=int, default=None, help="Alias for --top-k")
+    p_rks.add_argument("--force", action="store_true", help="Bypass O(1) batch_digest dedup cache and re-scan")
+    p_rks.add_argument("--f-skip", action="store_true", help="Also test cleartext Fehu (F) keystream pause mode during scan")
+
+    # key-sweep subcommand
+    p_ks = subparsers.add_parser("key-sweep", aliases=["keysweep"], help="Batch-test large key lists with Metal GPU and compressed TestedKeySet dedup")
+    p_ks.add_argument("text", type=str, help="Ciphertext runes, filepath, or corpus page number")
+    p_ks.add_argument("--wordlist", "--keys-file", dest="wordlist", type=str, default=None, help="Path to newline-delimited key/wordlist file (default: master dictionary)")
+    p_ks.add_argument("--mode", "-m", choices=["sub", "add", "beaufort"], default="sub", help="Decryption mode (default: sub)")
+    p_ks.add_argument("--period", "-p", type=_positive_int, default=None, help="Fixed key period (default: top-3 consensus periods)")
+    p_ks.add_argument("--f-skip", action="store_true", help="Decode top survivors with cleartext Fehu (F) keystream pause")
+    p_ks.add_argument("--rotations", action="store_true", help="Expand each key with all cyclic phase rotations")
+    p_ks.add_argument("--variants", action="store_true", help="Expand each key with Reversed, Atbash, and Prime-mod-29 variants")
+    p_ks.add_argument("--top-k", "-k", type=_positive_int, default=10, help="Number of top candidates to display (default: 10)")
+    p_ks.add_argument("--force", action="store_true", help="Bypass TestedKeySet deduplication and re-test all keys")
+    p_ks.add_argument("--no-metal", action="store_true", help="Disable Apple Silicon Metal GPU batch scoring")
 
     # lexicon subcommand
     p_lex = subparsers.add_parser("lexicon", help="Master vocabulary and philosophical phrase inspector")
-    p_lex.add_argument("action", nargs="?", choices=["phrases", "words", "all"], default="phrases", help="Action (default: phrases)")
+    p_lex.add_argument("action", nargs="?", choices=["phrases", "words", "extended", "all"], default="phrases", help="Action (default: phrases)")
     p_lex.add_argument("--limit", type=int, default=50, help="Maximum items to display (default: 50)")
-
-    # key subcommand (AI API key & cloud provider configuration section)
-    p_key = subparsers.add_parser("key", help="AI API key and cloud provider configuration section")
-    p_key.add_argument("key_args", nargs="*", help="Arguments: 'show', 'clear <provider>', or '<provider> <key>'")
-
-    # keys subcommand (alias)
-    p_keys = subparsers.add_parser("keys", help="Alias for 'key'")
-    p_keys.add_argument("key_args", nargs="*", help="Arguments")
 
     # hardware subcommand
     subparsers.add_parser("hardware", help="Query and benchmark Apple Silicon hardware")
@@ -240,29 +237,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_led = subparsers.add_parser("ledger", help="Display cryptanalytic ledger")
     p_led.add_argument("target", nargs="?", default=None, help="Target page")
 
-    # think subcommand
-    p_thk = subparsers.add_parser("think", help="Toggle Chain-of-Thought")
-    p_thk.add_argument("state", nargs="?", default=None, type=lambda s: s.strip().lower(), choices=["on", "off", "toggle"])
-
-    # provider subcommand
-    p_prov = subparsers.add_parser("provider", help="Switch active provider")
-    p_prov.add_argument("name", nargs="?", default=None)
-
-    # model subcommand
-    p_mdl = subparsers.add_parser("model", help="Switch active model")
-    p_mdl.add_argument("model_key", nargs="?", default=None)
-
-    # host subcommand
-    p_hst = subparsers.add_parser("host", help="Set Ollama host")
-    p_hst.add_argument("url", nargs="?", default=None)
-
     # profile subcommand
     p_prf = subparsers.add_parser("profile", help="Toggle hardware profile")
     p_prf.add_argument("mode", nargs="?", default=None, choices=["standard", "low-spec"])
-
-    # cache subcommand
-    p_cch = subparsers.add_parser("cache", help="Manage RAG cache")
-    p_cch.add_argument("action", nargs="?", default="clear")
 
     # explain subcommand
     subparsers.add_parser("explain", help="Inspect mathematical calculation trace from last operation")
@@ -271,7 +248,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def cli_dispatch(parsed_args: argparse.Namespace, ws: TerminalWorkstation, parser: Optional[argparse.ArgumentParser] = None):
+def cli_dispatch(parsed_args: argparse.Namespace, ws: "TerminalWorkstation", parser: Optional[argparse.ArgumentParser] = None):
     tui_mode = getattr(parsed_args, "tui", None)
     if parsed_args.subcommand is not None and tui_mode is True:
         sys.stderr.write("[!] Warning: --tui ignored for direct CLI subcommand. Executing headless.\n")
@@ -280,26 +257,18 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: TerminalWorkstation, parse
 
     if parsed_args.subcommand is None:
         if getattr(parsed_args, "json", False):
-            ws.ui.print_json({"status": "ready", "model": ws.active_model})
+            ws.ui.print_json({"status": "ready"})
             return 0
         # Launch interactive REPL / TUI
         ws.repl(ui_mode=tui_mode)
-    elif parsed_args.subcommand == "boost":
-        ws.run_boost(parsed_args.state)
     elif parsed_args.subcommand == "help":
         ws.print_help(parsed_args.command)
-    elif parsed_args.subcommand == "web":
-        ws.run_ask(parsed_args.query, use_web=True)
     elif parsed_args.subcommand == "bench":
         ws.run_bench(
             profile=parsed_args.profile,
-            skip_vector=parsed_args.skip_vector,
-            include_llm=parsed_args.llm,
             compare=parsed_args.compare,
             save_baseline=parsed_args.save_baseline,
         )
-    elif parsed_args.subcommand == "ask":
-        ws.run_ask(parsed_args.query, use_web=parsed_args.web, fresh=parsed_args.fresh)
     elif parsed_args.subcommand == "gematria":
         res = ws.run_gematria(parsed_args.text)
         ws.print_gematria(res)
@@ -332,8 +301,13 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: TerminalWorkstation, parse
             compound=parsed_args.compound,
             randomize=parsed_args.randomize,
             include_rotations=parsed_args.rotations,
+            f_skip=parsed_args.f_skip,
+            extended_dict=parsed_args.extended_dict,
+            force_retest_cribs=parsed_args.force_retest_cribs,
+            aligned_cribs=not parsed_args.unaligned_cribs,
             crib_limit=parsed_args.crib_limit,
             top_k=parsed_args.top_k,
+            seed=parsed_args.seed,
             use_metal=not parsed_args.no_metal,
             use_ane=not parsed_args.no_ane,
         )
@@ -354,12 +328,10 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: TerminalWorkstation, parse
         ws.run_layout(parsed_args.target)
     elif parsed_args.subcommand == "organize":
         ws.run_organize()
-    elif parsed_args.subcommand == "ingest":
-        ws.run_ingest()
     elif parsed_args.subcommand == "page":
         ws.run_page(parsed_args.page_num)
     elif parsed_args.subcommand == "status":
-        ws.run_status(probe=parsed_args.probe)
+        ws.run_status()
     elif parsed_args.subcommand == "running-key":
         page_val = parsed_args.page or parsed_args.pos_page
         text_val = parsed_args.text or parsed_args.pos_text
@@ -383,47 +355,40 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: TerminalWorkstation, parse
             ref_dir=parsed_args.ref_dir,
             step=parsed_args.step,
             top_k=effective_top_k,
+            force=parsed_args.force,
+            f_skip=parsed_args.f_skip,
         )
         ws.print_running_key_scan(res)
+    elif parsed_args.subcommand in ("key-sweep", "keysweep"):
+        res = ws.run_key_sweep(
+            page_target=parsed_args.text,
+            wordlist_path=parsed_args.wordlist,
+            mode=parsed_args.mode,
+            period=parsed_args.period,
+            f_skip=parsed_args.f_skip,
+            include_rotations=parsed_args.rotations,
+            include_variants=parsed_args.variants,
+            top_k=parsed_args.top_k,
+            force=parsed_args.force,
+            use_metal=not parsed_args.no_metal,
+        )
+        ws.print_key_sweep(res)
     elif parsed_args.subcommand == "lexicon":
         res = ws.run_lexicon(
             action=parsed_args.action,
             limit=parsed_args.limit,
         )
         ws.print_lexicon(res)
-    elif parsed_args.subcommand in ("key", "keys"):
-        ws.run_key_section(parsed_args.key_args)
     elif parsed_args.subcommand in ("hardware", "gpu", "metal", "ane"):
         res = ws.run_hardware()
         ws.print_hardware(res)
     elif parsed_args.subcommand == "ledger":
         res = ws.run_ledger(parsed_args.target)
         ws.print_ledger(res)
-    elif parsed_args.subcommand == "think":
-        t = ws.run_think(parsed_args.state)
-        if getattr(parsed_args, "json", False):
-            ws.ui.print_json({"think": t, "state": "on" if t else "off"})
-    elif parsed_args.subcommand == "provider":
-        p = ws.run_provider(parsed_args.name)
-        if getattr(parsed_args, "json", False):
-            ws.ui.print_json({"provider": ws.provider})
-    elif parsed_args.subcommand == "model":
-        m = ws.run_model(parsed_args.model_key)
-        if getattr(parsed_args, "json", False):
-            ws.ui.print_json({"model": ws.active_model, "model_key": ws.model_key})
-    elif parsed_args.subcommand == "host":
-        h = ws.run_host(parsed_args.url)
-        if getattr(parsed_args, "json", False):
-            import config
-            ws.ui.print_json({"host": config.OLLAMA_HOST})
     elif parsed_args.subcommand == "profile":
         low = ws.run_profile(parsed_args.mode)
         if getattr(parsed_args, "json", False):
             ws.ui.print_json({"low_spec": ws.low_spec})
-    elif parsed_args.subcommand == "cache":
-        c = ws.run_cache(parsed_args.action)
-        if getattr(parsed_args, "json", False):
-            ws.ui.print_json({"cache_action": parsed_args.action, "success": c})
     elif parsed_args.subcommand in ("explain", "trace"):
         steps = ws.run_explain()
         if getattr(parsed_args, "json", False):
@@ -436,16 +401,10 @@ def main(args=None):
     parser = build_parser()
     parsed_args = parser.parse_args(args)
 
-    chosen_model = "moe" if parsed_args.moe else (parsed_args.model or None)
+    from workstation.core.workstation import TerminalWorkstation
     renderer = JsonRenderer() if getattr(parsed_args, "json", False) else None
     ws = TerminalWorkstation(
-        model_key=chosen_model,
-        provider=parsed_args.provider,
-        think=parsed_args.think,
-        boost=parsed_args.boost,
         low_spec=parsed_args.low_spec,
-        ollama_host=parsed_args.ollama_host,
-        api_key=parsed_args.api_key,
         renderer=renderer,
     )
     return cli_dispatch(parsed_args, ws, parser=parser)

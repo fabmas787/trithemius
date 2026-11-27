@@ -62,18 +62,8 @@ class CommandSuggester(Suggester):
         "/lexicon",
         "/ledger",
         "/organize",
-        "/ingest",
-        "/ask",
-        "/web",
         "/page",
-        "/boost",
-        "/think",
-        "/provider",
-        "/model",
-        "/host",
         "/profile",
-        "/key",
-        "/cache",
         "/status",
         "/bench",
         "/hardware",
@@ -103,18 +93,10 @@ class HeaderBar(Static):
 
     def update_status(
         self,
-        model: str,
-        provider: str,
-        boost: bool,
         files: int,
-        chunks: int,
         hardware: str,
     ) -> None:
-        boost_tag = "[bold green]ON[/]" if boost else "[dim]OFF[/]"
-        text = (
-            f"[bold cyan]TRITHEMIUS[/] | Model: [bold white]{model}[/] ({provider}) | "
-            f"Boost: {boost_tag} | Corpus: {files} files | Chunks: {chunks} | Accel: {hardware}"
-        )
+        text = f"[bold cyan]TRITHEMIUS[/] | Corpus: {files} files | Accel: {hardware}"
         self.query_one("#header_text", Label).update(text)
 
 
@@ -183,7 +165,7 @@ class TrithemiusApp(App):
 
         console = self.query_one("#console_log", RichLog)
         console.write("[bold cyan]Trithemius Terminal Workstation [Rich TUI][/]")
-        console.write("[dim]Type '/help' for command reference or enter any query to ask the RAG assistant.[/]\n")
+        console.write("[dim]Type '/help' for command reference.[/]\n")
 
         # Asynchronously hydrate hardware & database metrics without blocking startup
         self.hydrate_header_telemetry()
@@ -208,14 +190,6 @@ class TrithemiusApp(App):
         c_dir = os.path.join(base_dir, "corpus")
         files_count = len(os.listdir(c_dir)) if os.path.exists(c_dir) else 0
 
-        chunks_count = 0
-        try:
-            coll = self.ws._ensure_collection()
-            if coll:
-                chunks_count = coll.count()
-        except Exception:
-            pass
-
         hardware_tags = []
         try:
             from ciphers.metal_accel import is_metal_available
@@ -230,11 +204,7 @@ class TrithemiusApp(App):
 
         self.call_from_thread(
             self.query_one("#header_bar", HeaderBar).update_status,
-            model=str(self.ws.active_model),
-            provider=str(self.ws.provider),
-            boost=bool(self.ws.boost),
             files=files_count,
-            chunks=chunks_count,
             hardware=hw_str,
         )
 
@@ -503,8 +473,10 @@ class TrithemiusApp(App):
             trace.write("\n[bold green]═══ TOP CRYPTANALYTIC CANDIDATE ═══[/]")
             trace.write(f"Method: [bold cyan]{winner.get('method')}[/] | Key: '{winner.get('key_latin')}'")
             trace.write(f"Score:  [bold white]{winner.get('score'):+.4f}[/]")
-            latin_prev = winner.get("plaintext_latin", "").strip()[:140]
-            trace.write(f"Latin:  [italic]{latin_prev}...[/]")
+            latin_full = (winner.get("plaintext_latin") or "").strip()
+            latin_prev = latin_full[:400]
+            ellipsis = "..." if len(latin_full) > 400 else ""
+            trace.write(f"Latin:  [italic]{latin_prev}{ellipsis}[/]")
         else:
             trace.write("\n[yellow]Cascade solver completed with no dominant candidates.[/]")
 
