@@ -769,6 +769,7 @@ def log_running_key_attempt_to_ledger(
     score: float,
     plaintext: str,
     passed: bool,
+    db_path: Optional[str] = None,
 ) -> bool:
     """
     Records a running-key cryptanalytic evaluation in the persistent SQLite ledger.
@@ -793,6 +794,7 @@ def log_running_key_attempt_to_ledger(
             score=score,
             passed=passed,
             result_preview=plaintext[:200],
+            db_path=db_path,
         )
         return logged
     except Exception:

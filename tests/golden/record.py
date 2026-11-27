@@ -2,6 +2,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import pathlib
 
 BASE_DIR = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -64,27 +65,39 @@ def normalize(text: str) -> str:
 
 
 def run_cli(argv):
-    env = {**os.environ, **ENV_OVERRIDES}
-    p = subprocess.run(
-        [sys.executable, str(BASE_DIR / "trithemius.py"), *argv],
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=str(BASE_DIR),
-    )
+    with tempfile.TemporaryDirectory(prefix="trithemius_golden_") as tmpdir:
+        env = {
+            **os.environ,
+            **ENV_OVERRIDES,
+            "TRITHEMIUS_LEDGER_DB": os.path.join(tmpdir, "ledger.sqlite3"),
+            "TRITHEMIUS_BENCH_DIR": os.path.join(tmpdir, "bench"),
+        }
+        p = subprocess.run(
+            [sys.executable, str(BASE_DIR / "trithemius.py"), *argv],
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(BASE_DIR),
+        )
     return f"rc={p.returncode}\n--stdout--\n{normalize(p.stdout)}\n--stderr--\n{normalize(p.stderr)}"
 
 
 def run_repl(script_input: str):
-    env = {**os.environ, **ENV_OVERRIDES}
-    p = subprocess.run(
-        [sys.executable, str(BASE_DIR / "trithemius.py")],
-        input=script_input,
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=str(BASE_DIR),
-    )
+    with tempfile.TemporaryDirectory(prefix="trithemius_golden_") as tmpdir:
+        env = {
+            **os.environ,
+            **ENV_OVERRIDES,
+            "TRITHEMIUS_LEDGER_DB": os.path.join(tmpdir, "ledger.sqlite3"),
+            "TRITHEMIUS_BENCH_DIR": os.path.join(tmpdir, "bench"),
+        }
+        p = subprocess.run(
+            [sys.executable, str(BASE_DIR / "trithemius.py")],
+            input=script_input,
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=str(BASE_DIR),
+        )
     return f"rc={p.returncode}\n--stdout--\n{normalize(p.stdout)}\n--stderr--\n{normalize(p.stderr)}"
 
 

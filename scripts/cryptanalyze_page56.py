@@ -816,9 +816,9 @@ def log_top_candidates_to_ledger(
         else:
             # Synchronize existing record to ensure passed_gatekeeper reflects true gatekeeper status
             try:
-                from agents.ledger import canonical_key as get_ckey, _connect, DB_PATH
+                from agents.ledger import canonical_key as get_ckey, _connect, get_db_path
                 ckey = get_ckey(page, cand["method"], params, input_digest, method_version=1)
-                conn = _connect(DB_PATH)
+                conn = _connect(get_db_path())
                 conn.execute(
                     "UPDATE canonical_attempts SET passed_gatekeeper = ?, score = ? WHERE canonical_key = ?",
                     (1 if passed_flag else 0, float(cand["score"]), ckey)

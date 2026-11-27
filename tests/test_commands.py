@@ -253,6 +253,76 @@ class TestCommandSpecParity(unittest.TestCase):
         self.assertIn("/key-sweep", out)
         self.assertIn("/running-key-scan", out)
 
+    def test_suggester_and_docs_match_command_specs(self):
+        from workstation.ui.tui_dashboard import CommandSuggester
+        from workstation.ui.formatters import ConsoleRenderer
+
+        expected_sug = {"/cancel"} | {f"/{s.name}" for s in COMMAND_SPECS}
+        for s in COMMAND_SPECS:
+            for alias in s.aliases:
+                expected_sug.add(f"/{alias}")
+        self.assertEqual(set(CommandSuggester.COMMANDS), expected_sug)
+
+        spec_docs = {f"/{s.name}" for s in COMMAND_SPECS}
+        self.assertEqual(set(ConsoleRenderer.COMMAND_DOCS.keys()), spec_docs)
+
+        removed = {
+            "/ask", "/web", "/ingest", "/key", "/keys",
+            "/think", "/boost", "/provider", "/model", "/host", "/cache",
+        }
+        self.assertTrue(removed.isdisjoint(set(CommandSuggester.COMMANDS)))
+        self.assertTrue(removed.isdisjoint(set(ConsoleRenderer.COMMAND_DOCS.keys())))
+
+    def test_cli_and_repl_invalid_args_and_fresh_ledger_dir(self):
+        import io
+        import tempfile
+        from contextlib import redirect_stderr, redirect_stdout
+        import trithemius
+        from workstation.ui.repl import dispatch_repl_command, validate_solver_command
+        from agents.ledger import record_attempt
+
+        invalid_cli_cases = [
+            ["totient-stream", "dec", "71", "--offset", "-1"],
+            ["period", "56", "0"],
+            ["lexicon", "words", "--limit", "0"],
+            ["running-key-scan", "56", "--step", "0"],
+            ["crack", "56", "--bogus-flag"],
+            ["key-sweep", "56", "--bogus-flag"],
+        ]
+        for argv in invalid_cli_cases:
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as ctx:
+                trithemius.main(argv)
+            self.assertEqual(ctx.exception.code, 2, f"Expected argparse error for {argv}")
+
+        invalid_repl_cmds = [
+            "/totient-stream dec 71 --offset -1",
+            "/period 56 0",
+            "/lexicon words --limit 0",
+            "/running-key-scan 56 --step 0",
+            "/crack 56 --bogus-flag",
+            "/key-sweep 56 --bogus-flag",
+        ]
+        for cmd in invalid_repl_cmds:
+            with redirect_stdout(io.StringIO()):
+                self.assertIsNone(dispatch_repl_command(self.ws, cmd), f"Expected rejection for {cmd}")
+
+        self.assertIsNotNone(validate_solver_command("/key-sweep 56 --bogus-flag"))
+        self.assertIsNotNone(validate_solver_command("/crack 56 --bogus-flag"))
+        self.assertIsNone(validate_solver_command("/key-sweep 56 --period 14"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            nested_db = os.path.join(tmp, "fresh_nested", "sub", "ledger.sqlite3")
+            with patch.dict(os.environ, {"TRITHEMIUS_LEDGER_DB": nested_db}):
+                ok = record_attempt(
+                    page="56",
+                    word="WISDOM",
+                    method="UNIT_TEST",
+                    score=-2.5,
+                    passed=True,
+                )
+            self.assertTrue(ok)
+            self.assertTrue(os.path.exists(nested_db))
+
 
 if __name__ == "__main__":
     unittest.main()

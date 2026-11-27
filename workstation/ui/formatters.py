@@ -32,38 +32,6 @@ class ConsoleRenderer:
                     setattr(self, attr, _make_wrapped(orig_method))
 
     COMMAND_DOCS = {
-        "/ask": {
-            "syntax": "/ask [--fresh] <query>",
-            "summary": "Query RAG cryptanalytic engine with hybrid retrieval & deterministic routing",
-            "description": (
-                "Queries the workstation knowledge base. Evaluates deterministic routing\n"
-                "rules (router.py) for exact Liber Primus page queries, rune transliterations,\n"
-                "and Gematria lookups to provide instant, verified ground truth. For general\n"
-                "questions, runs hybrid dense vector (ChromaDB) or zero-VRAM BM25 lexical\n"
-                "retrieval with cryptographic relevance boosting, then streams LLM inference."
-            ),
-            "options": [
-                "--fresh: Bypass RAG response cache and force fresh inference",
-            ],
-            "examples": [
-                "/ask What is the sacred prime value of WELCOME?",
-                "/ask --fresh What do the warning runes on page 57 signify?",
-                "What is the significance of 3301? (Type query directly without /ask)",
-            ],
-        },
-        "/web": {
-            "syntax": "/web <query>",
-            "summary": "Query Liber Primus RAG knowledge engine (offline corpus fallback)",
-            "description": (
-                "Queries the Liber Primus research corpus. Note: Live web reconnaissance has been\n"
-                "retired in favor of the complete, authentic transcripts preserved offline in corpus/."
-            ),
-            "options": [],
-            "examples": [
-                "/web Liber Primus uncracked pages analysis",
-                "/web Cicada 3301 sacred primes",
-            ],
-        },
         "/page": {
             "syntax": "/page <page_num>",
             "summary": "Inspect and transcribe specific Liber Primus page from corpus",
@@ -217,7 +185,7 @@ class ConsoleRenderer:
             ],
         },
         "/crack": {
-            "syntax": "/crack <text_filepath_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--crib-limit N] [--top-k N] [--no-metal] [--no-ane]",
+            "syntax": "/crack <text_filepath_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane]",
             "summary": "Automated Liber Primus GF(29) Cryptanalytic Cascade Solver with Apple Silicon Acceleration",
             "description": (
                 "Executes the full 10-stage end-to-end cryptanalytic taxonomy pipeline:\n"
@@ -240,8 +208,12 @@ class ConsoleRenderer:
                 "--randomize/--random: Shuffle and sample from the full corpus lexicon instead of only top-ranked curated words. Use across runs for wider vocabulary coverage.",
                 "--rotations:         Test every cyclic phase rotation of each dictionary keyword (e.g. DIVINITY, IVINITYD...). Use when ciphertext starts mid-key.",
                 "--f-skip:            Enable cleartext Fehu (F) keystream pause sweeps in Vigenere and stream stages (opt-in).",
-                "--crib-limit N:      Cap the number of crib words dragged across ciphertext in Stage 7 (positive int). Lower N speeds up triage; omit for full crib set.",
+                "--extended-dict:     Score the 1.25M-word extended dictionary in T-table sweeps.",
+                "--force-retest-cribs: Ignore prior ledger exclusions and re-test cribs.",
+                "--unaligned-cribs:   Disable word-boundary alignment in crib dragging.",
+                "--crib-limit N:      Cap the number of crib words dragged across ciphertext in Stage 7 (non-negative int). 0 skips Stage 7; omit for full crib set.",
                 "--top-k N:           Number of highest-scoring candidate decryptions to validate with Monte Carlo surrogates and display (default: 5).",
+                "--seed N:            Deterministic PRNG seed for randomized sampling and Monte Carlo tests.",
                 "--no-metal:          Force CPU execution instead of Apple Silicon Metal GPU shaders (useful for debugging or hardware comparison).",
                 "--no-ane:            Skip Apple Neural Engine (CoreML) semantic reranking; rely purely on statistical rune n-gram and IoC scoring.",
             ],
@@ -274,17 +246,17 @@ class ConsoleRenderer:
         },
         "/ledger": {
             "syntax": "/ledger [page_id_or_word]",
-            "summary": "Inspect recorded cryptanalytic attempts in the ChromaDB vector database",
+            "summary": "Inspect recorded cryptanalytic attempts in the SQLite hypothesis ledger",
             "description": (
-                "Displays telemetry from the persistent ChromaDB vector store and SQLite ledger:\n"
+                "Displays telemetry from the persistent SQLite hypothesis ledger:\n"
                 "- Number of unique candidate words tested for a page or globally\n"
-                "- Total attempt records and embeddings indexed in ChromaDB\n"
+                "- Total attempt records stored in SQLite\n"
                 "- Sample recently tested words to confirm deduplication\n"
-                "- Cosine nearest-neighbor similarity search against previous hypotheses"
+                "- Case-insensitive substring lookup against previous hypotheses"
             ),
             "options": [
                 "page_id: Target page to filter attempts (default: all pages)",
-                "word: Hypothesis keyword to search for similar attempts in vector space",
+                "word: Hypothesis keyword to search in ledger history",
             ],
             "examples": [
                 "/ledger",
@@ -385,203 +357,51 @@ class ConsoleRenderer:
                 "/organize",
             ],
         },
-        "/ingest": {
-            "syntax": "/ingest",
-            "summary": "Chunk and index corpus documents into ChromaDB vector database",
+        "/status": {
+            "syntax": "/status",
+            "summary": "Display offline system telemetry, corpus count & PGP identity",
             "description": (
-                "Semantic ingestion pipeline (Bodleian). Chunks documents with cryptographic\n"
-                "metadata (page numbers, rune flags, PGP status) and computes vector embeddings\n"
-                "into vectordb/ for dense similarity retrieval."
+                "Prints real-time workstation telemetry, including hardware profile,\n"
+                "indexed corpus document count, and authentic Cicada 3301 PGP identity."
             ),
             "options": [],
-            "examples": [
-                "/ingest",
-            ],
-        },
-        "/status": {
-            "syntax": "/status [--probe]",
-            "summary": "Display system telemetry, provider health, model & corpus metrics",
-            "description": (
-                "Prints real-time workstation status, including active inference provider,\n"
-                "active model name, hardware context profile, Chain-of-Thought status,\n"
-                "Cryptanalytic Boost mode, configured API keys, corpus document count,\n"
-                "indexed vector chunk count, and authentic Cicada PGP identity."
-            ),
-            "options": [
-                "--probe: Validate connectivity and authentication for configured providers and model IDs",
-            ],
             "examples": [
                 "/status",
-                "/status --probe",
-            ],
-        },
-        "/think": {
-            "syntax": "/think [on|off|toggle]",
-            "summary": "Toggle Chain-of-Thought (CoT) reasoning for reasoning models",
-            "description": (
-                "Enables or disables Chain-of-Thought reasoning for models that support it\n"
-                "(such as DeepSeek-R1, Qwen 2.5, Spark-X2.5). When enabled, displays internal\n"
-                "reasoning trace before providing the final answer."
-            ),
-            "options": [
-                "on / true / 1: Force enable reasoning",
-                "off / false / 0: Force disable reasoning",
-                "toggle / no argument: Toggle current state",
-            ],
-            "examples": [
-                "/think on",
-                "/think off",
-                "/think toggle",
-                "/think",
-            ],
-        },
-        "/boost": {
-            "syntax": "/boost [on|off|status|toggle]",
-            "summary": "Toggle Deep Cryptanalytic Retrieval & Reranking Boost mode",
-            "description": (
-                "Amplifies cryptographic search relevance and candidate retrieval depth.\n"
-                "When enabled: expands candidate retrieval budget to 10 chunks, multiplies\n"
-                "Futhorc rune and Gematria keyword lexical match scores by 2.0x, and widens\n"
-                "prompt context to 4,000 characters for deep multi-page cryptanalysis."
-            ),
-            "options": [
-                "on / true / 1: Enable boost mode",
-                "off / false / 0: Disable boost mode",
-                "status / check: Display current boost status without modifying",
-                "toggle (or no argument): Toggle current state",
-            ],
-            "examples": [
-                "/boost on",
-                "/boost off",
-                "/boost status",
-                "/boost",
-            ],
-        },
-        "/provider": {
-            "syntax": "/provider [name]",
-            "summary": "Switch active LLM provider (ollama, groq, openai, gemini, anthropic, openrouter)",
-            "description": (
-                "Inspects or changes the active inference provider. Automatically resets\n"
-                "the active model to the default model configured for that provider."
-            ),
-            "options": [
-                "Supported: ollama, groq, openai, gemini, anthropic, openrouter",
-            ],
-            "examples": [
-                "/provider",
-                "/provider groq",
-                "/provider ollama",
-            ],
-        },
-        "/model": {
-            "syntax": "/model [key_or_name]",
-            "summary": "Switch active language model key or specify custom model",
-            "description": (
-                "Switches the active LLM. Can specify a registered preset model key\n"
-                "(lfm, lfm-fast, spark, moe, moe-fast, tiny, light, fast, groq, openai, gemini, claude)\n"
-                "or provide any custom model name supported by the active provider."
-            ),
-            "options": [],
-            "examples": [
-                "/model lfm",
-                "/model lfm-fast",
-                "/model spark",
-                "/model llama-3.3-70b-versatile",
-            ],
-        },
-        "/key": {
-            "syntax": "/key  OR  /key <provider> <api_key>  OR  /key clear <provider>",
-            "summary": "AI API key & cloud provider configuration section",
-            "description": (
-                "Opens the dedicated AI API key & cloud provider management section.\n"
-                "Displays configured credentials, active provider status, and supported\n"
-                "models. Securely persists keys into .env with restricted file permissions (0600)."
-            ),
-            "options": [
-                "no argument / show: Display AI API key & cloud provider configuration panel",
-                "<provider> <api_key>: Persist and activate personal API key",
-                "clear <provider>: Remove saved API key for provider",
-            ],
-            "examples": [
-                "/key",
-                "/key show",
-                "/key groq gsk_...",
-                "/key openai sk-...",
-                "/key clear groq",
-            ],
-        },
-        "/keys": {
-            "syntax": "/keys",
-            "summary": "Alias for /key (AI API key & cloud provider configuration)",
-            "description": "Opens the dedicated AI API key & cloud provider management section.",
-            "options": [],
-            "examples": [
-                "/keys",
-            ],
-        },
-        "/host": {
-            "syntax": "/host [url]",
-            "summary": "Set remote Ollama streaming endpoint host URL",
-            "description": (
-                "Configures the endpoint URL for Ollama streaming. Allows offloading\n"
-                "inference to a remote GPU server, LAN workstation, or Ollama cloud tunnel."
-            ),
-            "options": [],
-            "examples": [
-                "/host http://192.168.1.50:11434",
-                "/host http://localhost:11434",
             ],
         },
         "/profile": {
             "syntax": "/profile [standard|low-spec]",
             "summary": "Toggle hardware profile between standard and low-spec memory footprint",
             "description": (
-                "Adjusts context window parameters for hardware optimization.\n"
-                "'standard' enables 8,192 token context; 'low-spec' restricts context to\n"
-                "2,048 tokens to minimize RAM and VRAM usage on resource-constrained devices."
+                "Adjusts workstation execution profile for hardware optimization.\n"
+                "'standard' uses full batch sizing; 'low-spec' restricts heavy allocations\n"
+                "and worker caches on resource-constrained machines."
             ),
             "options": [
-                "standard / std / high: 8192 token context",
-                "low / low-spec / lowspec: 2048 token context",
+                "standard / std / high: Full hardware throughput profile",
+                "low / low-spec / lowspec: Low-memory workstation profile",
             ],
             "examples": [
                 "/profile standard",
                 "/profile low-spec",
             ],
         },
-        "/cache": {
-            "syntax": "/cache clear",
-            "summary": "Clear exact RAG response cache in vectordb/cache.sqlite3",
-            "description": (
-                "Flushes all cached deterministic and RAG inference responses,\n"
-                "forcing subsequent queries to perform fresh retrieval and generation."
-            ),
-            "options": [
-                "clear: Purge cache database",
-            ],
-            "examples": [
-                "/cache clear",
-            ],
-        },
         "/bench": {
-            "syntax": "/bench [--profile] [--skip-vector] [--llm] [--compare BASELINE] [--save-baseline NAME]",
+            "syntax": "/bench [--profile] [--compare BASELINE] [--save-baseline NAME]",
             "summary": "Run microsecond latency benchmark suite & hotspot profiling",
             "description": (
                 "Executes the Trithemius performance benchmark suite. Measures cryptographic\n"
-                "primitive latencies (Agrippa, Kasiski, Al-Kindi, Shannon entropy), BM25 zero-VRAM\n"
-                "retrieval speed, and vector search. Can run Python cProfile hotspot profiling."
+                "primitive latencies (Agrippa, Kasiski, Al-Kindi, Shannon entropy) and\n"
+                "running-key/taxonomy speed. Supports Python cProfile hotspot profiling."
             ),
             "options": [
                 "--profile: Run cProfile and print top 20 hotspot functions",
-                "--skip-vector: Skip ChromaDB vector benchmarks",
-                "--llm: Include local LLM time-to-first-token benchmark",
                 "--compare NAME: Compare latencies against a saved baseline",
                 "--save-baseline NAME: Save results as a tagged baseline",
             ],
             "examples": [
                 "/bench",
                 "/bench --profile",
-                "/bench --skip-vector",
             ],
         },
         "/help": {
@@ -596,7 +416,7 @@ class ConsoleRenderer:
                 "/help",
                 "/help gematria",
                 "/help vigenere",
-                "/help boost",
+                "/help crack",
             ],
         },
         "/running-key": {
@@ -638,12 +458,12 @@ class ConsoleRenderer:
             ],
         },
         "/key-sweep": {
-            "syntax": "/key-sweep <page_or_file> [--wordlist FILE] [--mode sub|add|beaufort] [--period N] [--f-skip] [--rotations] [--top-k N] [--force] [--no-metal]",
+            "syntax": "/key-sweep <page_or_file> [--wordlist FILE] [--mode sub|add|beaufort] [--period N] [--f-skip] [--rotations] [--variants] [--top-k N] [--force] [--no-metal]",
             "summary": "Batch-test large key lists at once with Metal GPU & compressed TestedKeySet dedup",
             "description": (
-                "Evaluates large wordlists or the full master dictionary against a target page in batches.\n"
+                "Evaluates large wordlists or the extended dictionary against a target page in batches.\n"
                 "Previously tested keys are skipped automatically using compressed TestedKeySet\n"
-                "fingerprints stored in vectordb/ledger.sqlite3."
+                "fingerprints stored in the SQLite ledger."
             ),
             "options": [
                 "--wordlist / --keys-file FILE: Newline-delimited key/wordlist file (default: master dictionary)",
@@ -651,6 +471,7 @@ class ConsoleRenderer:
                 "--period / -p N: Fixed key period (default: top-3 consensus periods)",
                 "--f-skip: Decode top survivors with cleartext Fehu (F) keystream pause",
                 "--rotations: Expand each key with all cyclic phase rotations",
+                "--variants: Expand each key with reversal and runic/suffix variants",
                 "--top-k / -k N: Number of top candidates to retain (default: 10)",
                 "--force: Bypass TestedKeySet deduplication and re-test all keys",
                 "--no-metal: Disable Apple Silicon Metal GPU batch scoring",
@@ -658,24 +479,26 @@ class ConsoleRenderer:
             "examples": [
                 "/key-sweep 56",
                 "/key-sweep 56 --wordlist keys.txt --period 14",
-                "/key-sweep 56 --rotations --top-k 20 --force",
+                "/key-sweep 56 --rotations --variants --top-k 20 --force",
             ],
         },
         "/lexicon": {
-            "syntax": "/lexicon [phrases|words|all] [--limit N]",
+            "syntax": "/lexicon [phrases|words|extended|all] [--limit N]",
             "summary": "Inspect master vocabulary, philosophical phrases, and reference words",
             "description": (
-                "Displays curated multi-word philosophical aphorisms, reference text vocabulary,\n"
+                "Displays curated multi-word philosophical aphorisms, extended English wordlists,\n"
                 "and master cryptanalytic keywords used for crib dragging and key generation."
             ),
             "options": [
                 "phrases: Curated multi-word philosophical aphorisms (default)",
                 "words: Master keyword dictionary",
+                "extended: Extended multi-source dictionary sample",
                 "all: Complete vocabulary overview",
             ],
             "examples": [
                 "/lexicon phrases",
                 "/lexicon words",
+                "/lexicon extended --limit 30",
             ],
         },
         "/clear": {
@@ -685,6 +508,19 @@ class ConsoleRenderer:
             "options": [],
             "examples": [
                 "/clear",
+            ],
+        },
+        "/explain": {
+            "syntax": "/explain",
+            "summary": "Inspect mathematical calculation steps and formulas from last operation",
+            "description": (
+                "Displays step-by-step mathematical calculation events from the most recent\n"
+                "solver run (e.g. /crack), showing modules, formulas, substitutions, and verdicts."
+            ),
+            "options": [],
+            "examples": [
+                "/explain",
+                "/trace",
             ],
         },
         "/exit": {
@@ -914,7 +750,7 @@ class ConsoleRenderer:
         tot_cnt = data.get("total_page_tested_words", 0)
         if rec_cnt or tot_cnt:
             page_id = data.get("page_id", "current target")
-            print("|\n| VECTOR DATABASE TELEMETRY:")
+            print("|\n| SQLITE LEDGER TELEMETRY:")
             print(f"|    Attempts Recorded This Run: {rec_cnt}")
             print(f"|    Total Unique Words Tested on Page '{page_id}': {tot_cnt} (Deduplicated)")
 
@@ -971,22 +807,22 @@ class ConsoleRenderer:
 
     def print_ledger(self, data: dict):
         if "error" in data:
-            print(f"[!] Error reading vector ledger: {data['error']}\n")
+            print(f"[!] Error reading SQLite ledger: {data['error']}\n")
             return
         stats = data.get("stats", {})
         p = data.get("page") or "All Pages"
-        print("\n+--- [CRYPTANALYTIC VECTOR DATABASE & LEDGER] -----------------------------")
+        print("\n+--- [CRYPTANALYTIC SQLITE LEDGER] ----------------------------------------")
         print(f"| Scope:               Page '{p}'")
         print(f"| Tested Words Count:  {stats.get('tested_words_count', 0)} unique words recorded")
-        print(f"| Total Vector Store:  {stats.get('total_vector_records', 0)} embedding vectors stored")
+        print(f"| Total Attempts:      {stats.get('total_attempts', 0)} cryptanalytic attempts stored")
         samples = stats.get("sample_words", [])
         if samples:
             print(f"| Sample Tested Words: {', '.join(samples[:8])}...")
         sim = data.get("similar_hypotheses", [])
         if sim:
-            print("|\n| Similar Tested Hypotheses in Vector Space:")
+            print("|\n| Matching Hypotheses in Ledger:")
             for h in sim:
-                print(f"|    Word: '{h.get('word')}' | Method: {h.get('method')} | Cosine Sim: {h.get('similarity'):.3f} | Score: {h.get('score'):+.4f}")
+                print(f"|    Word: '{h.get('word')}' | Method: {h.get('method')} | Match: {h.get('match_type', 'substring')} | Score: {h.get('score'):+.4f}")
         print("+--------------------------------------------------------------------------\n")
 
 
@@ -1233,15 +1069,14 @@ class ConsoleRenderer:
         print("-" * 78)
         print("COMMANDS REFERENCE: (Categorized by Type)")
         print("  [CRYPTANALYSIS]  /crack       /solve       /gematria      /atbash")
-        print("                   /vigenere    /totient-stream             /triage")
+        print("                   /vigenere    /totient     /totient-stream /triage")
         print("                   /period      /crib        /opsec         /layout")
-        print("                   /lexicon     /running-key /running-key-scan")
-        print("  [KNOWLEDGE]      /ask         /web         /page          /organize  /ingest")
-        print("  [AI ENGINE]      /key (AI keys & config)   /provider      /model")
-        print("                   /think       /boost       /host          /profile   /cache")
-        print("  [SYSTEM]         /status      /bench       /hardware    /clear     /help")
-        print("                   /exit        (Hardware aliases: /gpu, /metal, /ane)")
-        print("  (Type any natural language query to ask the RAG assistant directly)")
+        print("                   /key-sweep   /lexicon     /running-key")
+        print("                   /running-key-scan        /explain       /ledger")
+        print("  [CORPUS]         /page        /organize")
+        print("  [SYSTEM]         /status      /profile     /bench         /hardware")
+        print("                   /clear       /help        /exit (/quit)")
+        print("                   (Hardware aliases: /gpu, /metal, /ane)")
         print("-" * 78)
 
 
@@ -1283,15 +1118,15 @@ class ConsoleRenderer:
         print("=" * 78)
 
         categories = [
-            ("1. RAG & KNOWLEDGE RETRIEVAL", [
-                ("/ask [--fresh] <query>", "Query RAG cryptanalytic engine with hybrid retrieval & routing"),
-                ("/web <query>", "Query RAG engine (offline Liber Primus corpus fallback)"),
+            ("1. CORPUS & KNOWLEDGE", [
                 ("/page <page_num>", "Inspect and transcribe specific Liber Primus page from corpus"),
+                ("/organize", "Deduplicate and classify corpus documents cleanly"),
             ]),
             ("2. CRYPTANALYSIS & SACRED NUMEROLOGY", [
                 ("/gematria <runes|latin>", "Gematria Primus prime sum, totient, prime check & Atbash"),
                 ("/atbash <t> [--shift N]", "Modulo-29 Atbash and Caesar-shifted Atbash reflection cipher"),
                 ("/vigenere <enc|dec> <t> <k>", "Modulo-29 (Futhorc) or Modulo-26 (Latin) Vigenère cipher solver"),
+                ("/totient <m> <t>", "Prime Totient Stream Cipher or single-value totient"),
                 ("/totient-stream <m> <t>", "Liber Primus Prime Totient Stream Cipher (phi(p) = p - 1)"),
                 ("/solve [target|all]", "Solve and verify canonical Liber Primus solved pages from wiki"),
                 ("/crack <target> [options]", "Automated Liber Primus GF(29) Cryptanalytic Cascade Solver"),
@@ -1303,15 +1138,14 @@ class ConsoleRenderer:
                 ("/running-key <p> <t>", "GF(29) running-key decryption against reference text"),
                 ("/running-key-scan <p>", "Sliding window running-key scan across reference texts"),
                 ("/key-sweep <target>", "Batch-test large key lists with Metal GPU & TestedKeySet dedup"),
-                ("/lexicon [phrases|words]", "Inspect master vocabulary and philosophical phrases"),
+                ("/lexicon [mode]", "Inspect master vocabulary and philosophical phrases"),
                 ("/ledger [page]", "Inspect tested words and attempts in SQLite ledger"),
+                ("/explain (alias: /trace)", "Show mathematical trace from the last solver run"),
             ]),
-            ("3. CORPUS MANAGEMENT", [
-                ("/organize", "Deduplicate and classify corpus documents via Porta"),
-            ]),
-            ("4. HARDWARE & SYSTEM", [
+            ("3. HARDWARE & SYSTEM", [
+                ("/hardware (/gpu, /metal, /ane)", "Inspect Apple Silicon Metal GPU and ANE acceleration"),
                 ("/profile [mode]", "Toggle hardware profile between standard and low-spec footprint"),
-                ("/status", "Display system telemetry and corpus metrics"),
+                ("/status", "Display offline system telemetry and corpus metrics"),
                 ("/bench [options]", "Run microsecond latency benchmark suite & hotspot profiling"),
                 ("/clear", "Clear terminal screen buffer"),
                 ("/help [command]", "Display command manual or detailed help for a specific command"),
@@ -1335,11 +1169,11 @@ class ConsoleRenderer:
                 for extra in wrapped[1:]:
                     print(f"{indent}{extra}")
 
-        print("\nTip: Type '/help <cmd>' (e.g. '/help gematria' or '/help boost') for details.")
+        print("\nTip: Type '/help <cmd>' (e.g. '/help gematria' or '/help crack') for details.")
         print("=" * 78 + "\n")
 
 
-    def print_status(self, telemetry: dict, probe_results: Optional[list] = None):
+    def print_status(self, telemetry: dict):
         print("\n+--- [TRITHEMIUS SYSTEM TELEMETRY] ---------------------------------------")
         print(f"| Hardware Profile:{telemetry['profile_desc']}")
         print(f"| Corpus Files:    {telemetry['corpus_files']} files in corpus/")

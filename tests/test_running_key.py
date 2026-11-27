@@ -246,6 +246,19 @@ class TestRunningKeyEngine(unittest.TestCase):
 class TestPhilosophicalCorpusAndLexicon(unittest.TestCase):
     """Test suite for canonical reference texts, vocabulary harvesting, and philosophical phrases."""
 
+    def setUp(self):
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        db_path = os.path.join(tmp_dir.name, "ledger.sqlite3")
+        vector_dir = os.path.join(tmp_dir.name, "vectordb")
+        os.makedirs(vector_dir, exist_ok=True)
+        p_db = patch.object(ledger, "DB_PATH", db_path)
+        p_vec = patch.object(ledger, "VECTOR_DIR", vector_dir)
+        p_db.start()
+        p_vec.start()
+        self.addCleanup(p_db.stop)
+        self.addCleanup(p_vec.stop)
+
     REQUIRED_CANONICAL_TEXTS = [
         "blake_marriage_heaven_hell.txt",
         "blake_auguries_of_innocence.txt",

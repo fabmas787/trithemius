@@ -28,7 +28,7 @@ rc=0
 |    Latin:   R INGRAMW...
 |    Surrogate: <SURROGATE_STATS>
 |
-| VECTOR DATABASE TELEMETRY:
+| SQLITE LEDGER TELEMETRY:
 |    Attempts Recorded This Run: <COUNT>
 |    Total Unique Words Tested on Page '<PAGE>': <WORD_COUNT> (Deduplicated)
 |

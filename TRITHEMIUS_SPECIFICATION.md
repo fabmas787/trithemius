@@ -1,16 +1,14 @@
 # Trithemius Cryptanalytic Workstation: Technical Specification & Feature Synthesis
 
-This document provides a comprehensive technical overview of the Trithemius cryptanalytic workstation, detailing its architecture, cryptographic subsystems, multi-provider inference engine, retrieval pipelines, intelligence gathering framework, and multi-agent coordination system. It is designed to provide complete context for engineers, cryptanalysts, or AI systems reviewing, auditing, or contributing to the project.
+This document provides a comprehensive technical overview of the Trithemius cryptanalytic workstation, detailing its architecture, cryptographic subsystems, corpus utilities, hardware acceleration, and persistence layers. It is designed to provide complete context for engineers and cryptanalysts reviewing, auditing, or contributing to the project.
 
 ---
 
 ## 1. System Overview & Core Philosophy
 
-Trithemius is an offline-first, terminal-centric cryptanalytic research workstation purpose-built for investigating the Cicada 3301 mystery and deciphering the unsolved pages of the *Liber Primus* manuscript. Named after Johannes Trithemius (1462–1516), the Benedictine abbot who authored *Steganographia* and *Polygraphia*, the software combines classical Renaissance polyalphabetic cryptanalysis, sacred number theory, and modern natural language processing.
+Trithemius is a 100% offline, terminal-centric cryptanalytic research workstation purpose-built for investigating the Cicada 3301 mystery and deciphering the unsolved pages of the *Liber Primus* manuscript. Named after Johannes Trithemius (1462–1516), the Benedictine abbot who authored *Steganographia* and *Polygraphia*, the software combines classical Renaissance polyalphabetic cryptanalysis, sacred number theory, statistical hypothesis testing, and native hardware acceleration.
 
-The workstation operates across two primary paradigms:
-1. **Deterministic Cryptographic & Statistical Analysis**: Zero-overhead, pure-Python modules executing number-theoretic algorithms, Gematria Primus arithmetic, Modulo-29/26 Vigenère solvers, Shannon entropy profiling, and PGP key verification.
-2. **Augmented Intelligence & RAG**: A dual-track retrieval-augmented generation engine that can operate entirely offline using local Ollama models or remote cloud endpoints (Groq, OpenAI, Google Gemini, Anthropic Claude, OpenRouter), supported by hybrid vector search and zero-VRAM BM25 lexical ranking.
+All corpus processing, cryptanalysis, hardware-accelerated sweeps, and SQLite attempt tracking operate deterministically with zero external network calls or LLM runtime dependencies.
 
 ---
 
@@ -18,93 +16,61 @@ The workstation operates across two primary paradigms:
 
 The codebase is organized into modular libraries, each named after a historical scholar or cryptographer whose historical contributions match the component's domain.
 
-Data ingestion, corpus normalization, and cryptanalytic execution operate **100% offline** via Bodleian, Porta, and verified curated transcripts in `corpus/`. External network intelligence harvesters (Walsingham and Bacon) are archived roadmap components; the workstation requires zero external network connectivity for corpus processing, vector embedding, or cryptanalysis.
-
 ```mermaid
 flowchart TD
     subgraph UI ["Interface Layer"]
         CLI["CLI Subcommands (trithemius.py)"]
-        REPL["Interactive Terminal REPL (trithemius.py)"]
-        MultiAgent["Multi-Agent Orchestrator (agents/crew.py)"]
+        REPL["Interactive Terminal REPL (workstation/ui/repl.py)"]
+        TUI["Textual TUI Dashboard (workstation/ui/tui_dashboard.py)"]
     end
 
-    subgraph CoreEngine ["Cryptanalytic & Math Engines (CPU / Metal GPU / ANE)"]
+    subgraph CoreEngine ["Cryptanalytic & Math Engines (CPU / Metal GPU / ANE / C99)"]
         Agrippa["Agrippa (ciphers/agrippa.py)\nGematria Primus & Sacred Math"]
         Kasiski["Kasiski (ciphers/kasiski.py)\nMod-29/26 Vigenère & Keystreams"]
-        AlKindi["Al-Kindi (ciphers/al_kindi.py)\nChi-Squared & N-Gram Gatekeeper"]
-        Taxonomy["Taxonomy & Ciphers (ciphers/taxonomy.py + 14 modules)\nGF(29) Solver Suite & Hardware Accel"]
+        AlKindi["Al-Kindi (ciphers/al_kindi.py)\nKL Divergence, Chi-Squared & N-Gram Gatekeeper"]
+        Taxonomy["Taxonomy & Ciphers (ciphers/taxonomy.py + 26 modules)\nGF(29) Solver Suite & Hardware Accel"]
         OpSec["OpSec & Entropy (ciphers/opsec.py, entropy.py)\nPGP 7A35090F & Signal Analysis"]
     end
 
-    subgraph RAGPipeline ["Dual-Track Knowledge Engine (100% Offline by Default)"]
-        Ask["Query Coordinator (scripts/ask.py)"]
-        ChromaStore["Vector Store (ChromaDB + nomic-embed-text)"]
-        BM25Store["Zero-VRAM BM25 Lexical Fallback"]
+    subgraph CorpusLayer ["Offline Corpus & Persistence"]
         Corpus["Corpus Files (corpus/*.md, *.txt)"]
-        Bacon["Bacon (scripts/bacon.py)\n[ARCHIVED / ROADMAP]"]
-    end
-
-    subgraph Ingestion ["Offline Ingestion & Normalization"]
-        Porta["Porta (scripts/porta.py)\nLibrarian, Classifier & Dedup"]
-        Bodleian["Bodleian (scripts/bodleian.py)\nPage-Aware Semantic Chunking"]
+        Porta["Porta (scripts/porta.py)\nLibrarian, Classifier & SHA-256 Dedup"]
         SplitMaster["SplitMaster (scripts/split_master_transcript.py)\nRunic Master Partitioning"]
         Normalize["Normalize (scripts/normalize_runes.py)\nFuthorc Standardization"]
-        Walsingham["Walsingham (scripts/walsingham.py)\n[ARCHIVED / ROADMAP]"]
+        Ledger["SQLite Ledger (agents/ledger.py, evidence.py)\nTestedKeySet & Detector Power"]
     end
 
-    subgraph Solvers ["Standalone Solvers & Pipelines"]
+    subgraph Solvers ["Standalone Solvers & Benchmarks"]
         SolveCanonical["Solve Canonical (scripts/solve_canonical.py)\n9 Solved Pages Suite"]
         TotientStream["Totient Stream (scripts/totient_stream.py)\nPrime Totient F-Skip Engine"]
         Page56["Page 56 (scripts/cryptanalyze_page56.py)\nCascade Solver Pipeline"]
         Bench["Benchmark (scripts/benchmark.py)\ncProfile & Latency Suite"]
     end
 
-    subgraph Inference ["Multi-Provider Inference Engine (scripts/providers.py)"]
-        LocalOllama["Local Ollama Daemon\n(Spark 4B / MoE / 1B Ultra-light)"]
-        RemoteOllama["Remote Ollama Cloud Host\n(Streamed via HTTP/SSE)"]
-        CloudAPIs["Cloud Providers (0 VRAM)\nGroq / Gemini / OpenAI / Claude"]
-    end
-
-    REPL --> CoreEngine
     CLI --> CoreEngine
-    REPL --> Ask
-    CLI --> Ask
-    MultiAgent --> CoreEngine
-    MultiAgent --> Inference
-
-    Ask --> ChromaStore
-    Ask --> BM25Store
-    Ask -.->|Archived| Bacon
-    Corpus --> BM25Store
-    Corpus --> Bodleian --> ChromaStore
-    Corpus --> SplitMaster
-    Corpus --> Normalize
-    Walsingham -.->|Archived| Corpus
+    REPL --> CoreEngine
+    TUI --> CoreEngine
     Porta --> Corpus
-
+    SplitMaster --> Corpus
+    Normalize --> Corpus
+    CoreEngine --> Corpus
+    CoreEngine --> Ledger
     CoreEngine --> Solvers
-    Ask --> Inference
 ```
 
 ### 2.1 Complete Script & Utility Inventory
 
-The `scripts/` directory houses specialized data transformation utilities, standalone cryptanalytic solvers, inference coordinators, and benchmarking harnesses:
+The `scripts/` directory houses corpus transformation utilities, standalone cryptanalytic solvers, and benchmarking harnesses:
 
-- **Ingestion, Normalization & Corpus Management**:
-  - `scripts/bodleian.py`: Page-aware semantic chunker that splits text along paragraph boundaries with cryptographic metadata enrichment and embeds chunks into ChromaDB via `nomic-embed-text`.
+- **Corpus Normalization & Management**:
   - `scripts/porta.py`: Corpus librarian and normalizer executing SHA-256 deduplication, automatic document classification, standardized naming, and cryptographic metadata injection.
   - `scripts/split_master_transcript.py`: Liber Primus runic master partitioning utility parsing master transcription (`corpus/liber-primus__transcription--master.txt`) into standardized individual page files (`corpus/page_{XX}_runes.md`) with delimiter preservation (interpuncts `᛫`, triple dots `᛭`, clause colons `᛬`, paragraph breaks `&`, section separators `$`, and line breaks `/`).
   - `scripts/normalize_runes.py`: Futhorc rune standardization and OCR cleaning utility that resolves inconsistent Unicode transliterations and validates characters against the official 29 Gematria Primus runes.
-  - `scripts/walsingham.py` `[ARCHIVED / ROADMAP]`: Autonomous anti-bot web reconnaissance scout. Archived in favor of the 100% offline, reproducible Bodleian + Porta corpus pipeline.
-- **Standalone Cryptanalytic Solvers & Pipelines**:
+- **Standalone Cryptanalytic Solvers & Benchmarks**:
   - `scripts/solve_canonical.py`: Verification and automated solving suite faithfully reproducing the exact mathematical decryptions for all 9 historically solved Liber Primus pages against official Uncovering Cicada wiki reference plaintexts.
   - `scripts/totient_stream.py`: Standalone CLI decoder/encoder for the Liber Primus Prime Totient Stream cipher ($\phi(p_i) = p_i - 1 \bmod 29$) with cleartext Fehu pause (F-skip) handling.
   - `scripts/cryptanalyze_page56.py`: Automated cascade cryptanalysis pipeline targeting the authentic 273-rune transcript of Page 56 / 73, evaluating offset Euler totient streams, Pisano recurrence orbits in $\mathbb{F}_{29}$, and syntactic interrupters.
-- **RAG, Inference & Benchmarking**:
-  - `scripts/ask.py`: Dual-track retrieval-augmented generation coordinator with deterministic rule routing and hybrid vector/BM25 retrieval.
-  - `scripts/providers.py`: Multi-provider LLM inference engine supporting local Ollama, remote Ollama instances, Groq, Google Gemini, OpenAI, Anthropic Claude, and OpenRouter streaming.
   - `scripts/benchmark.py`: Performance benchmark suite and profiling harness measuring cryptographic primitive latencies with microsecond precision, GC-safe execution, baseline persistence, and Python `cProfile` hotspot analysis.
-  - `scripts/bacon.py` `[ARCHIVED / ROADMAP]`: Live web search reconnaissance bridge via DuckDuckGo. Archived in favor of deterministic offline local RAG; `/web` aliases to offline corpus search.
 
 ---
 
@@ -303,79 +269,25 @@ Calculates information density to distinguish plaintext from encrypted or compre
 
 ---
 
-## 5. Intelligence Gathering & Corpus Management
+## 5. Corpus Management & Execution Profiles
 
-### 5.1 Walsingham: Anti-Bot Web Intelligence Scout (`scripts/walsingham.py`) [ARCHIVED / ROADMAP COMPONENT]
-
-> **Component Status**: `[ARCHIVED / ROADMAP COMPONENT]`. Web harvesting functionality is currently archived and superseded by the offline, reproducible **Bodleian + Porta + RAG** pipeline. All corpus analysis operates strictly on curated, local, verified transcripts without external network dependencies.
-
-Named after Queen Elizabeth I's spymaster, Walsingham was designed to gather research and page transcripts autonomously from the web:
-- **Multi-Engine Reconnaissance**: Queries DuckDuckGo Lite, DuckDuckGo API, Wikipedia Knowledge API, GitHub Solver Repositories, and the Internet Archive Wayback Machine.
-- **Anti-Bot Resilience**: Automatically rotates realistic browser user-agents, applies exponential backoff with random jitter, and employs a circuit-breaker pattern to avoid IP bans.
-- **Direct Verified Mirrors**: Contains fallback URLs and pre-seeded archival mirrors for crucial Liber Primus pages.
-- **Content Authenticity Gate**: Evaluates fetched pages for Futhorc runes and research keywords before writing to `corpus/`.
-
-### 5.2 Porta: Corpus Librarian & Normalizer (`scripts/porta.py`)
+### 5.1 Porta: Corpus Librarian & Normalizer (`scripts/porta.py`)
 Named after Giambattista della Porta, author of *De Furtivis Literarum Notis* (1563).
 - **Deduplication**: Generates SHA-256 digests to identify and clean redundant or duplicate files.
 - **Automatic Classification & Renaming**: Inspects document contents, detects Liber Primus page numbers, and standardizes file names (`page_00_welcome.md`, `page_56_loss_of_innocence.md`).
 - **Header Enrichment**: Injects standardized metadata (page number, rune counts, Gematria prime sum, PGP verification status).
 
-### 5.3 Bodleian: Page-Aware Semantic Chunking (`scripts/bodleian.py`)
-Named after Sir Thomas Bodley, founder of the Bodleian Library.
-- **Smart Chunking**: Chunks text along paragraph boundaries with a target of 250 words, 40-word overlap, and an 1800-character ceiling.
-- **Rune Annotation**: Identifies runes, calculates chunk Gematria sums, and appends Latin transliteration notes.
-- **ChromaDB Ingestion**: Embeds chunks into persistent ChromaDB storage using `nomic-embed-text` with cosine similarity (`hnsw:space: cosine`).
-- **Incremental Cache**: Uses file content hashing (`ingest_cache.json`) to skip re-indexing unchanged documents.
+### 5.2 Low-Spec Hardware Profile
+For resource-constrained machines:
+- Activating `--low-spec` or `/profile low-spec` configures `workstation/settings.py` to cap batch sizes and worker caches for reduced peak memory footprint.
+- Lazy UI loading defers importing heavy optional packages (`textual`) so headless CLI commands start cleanly with low baseline RAM.
 
 ---
 
-## 6. Multi-Provider Inference & Cloud Streaming Engine
+## 6. Epistemic Accounting & Persistent Ledger (`agents/`)
 
-Trithemius incorporates an inference architecture that allows it to operate across hardware environments without forcing local model downloads or GPU acceleration.
+Trithemius records explored hypotheses, statistical power, and negative-trial exclusions in a persistent SQLite ledger (`vectordb/ledger.sqlite3` by default, or `$TRITHEMIUS_LEDGER_DB` when overridden) with canonical deduplication:
 
-### 6.1 Provider Flexibility (`scripts/providers.py` & `config.py`)
-The workstation supports six distinct backend providers:
-- **Local Ollama**: Runs local models via the Ollama daemon (`http://localhost:11434`).
-  - Standard models: `SparkLLM/Spark-X2.5-4B` and `deepseek-coder-v2:16b`.
-  - Ultra-compact offline models: `qwen2.5:0.5b` (~400 MB RAM), `llama3.2:1b` (~1.2 GB RAM), `qwen2.5:1.5b` (~1.5 GB RAM).
-- **Remote Ollama Cloud Streaming**: Connects to remote Ollama servers via `OLLAMA_HOST` (e.g. cloud VMs, RunPod, or tunnels) with optional bearer authorization (`OLLAMA_API_KEY`).
-- **Groq Cloud (0 VRAM)**: Ultra-fast streaming of `llama-3.1-8b-instant` and `llama-3.3-70b-versatile` over SSE.
-- **Google Gemini (0 VRAM)**: Native streaming via Gemini REST API (`gemini-1.5-flash`, `gemini-1.5-pro`).
-- **OpenAI (0 VRAM)**: Streams `gpt-4o-mini` and `gpt-4o`.
-- **Anthropic Claude (0 VRAM)**: Streams `claude-3-5-haiku-20241022` and `claude-3-5-sonnet-20241022`.
-- **OpenRouter / OpenAI-Compatible (0 VRAM)**: Supports OpenRouter presets and generic self-hosted vLLM or LocalAI endpoints.
-
-### 6.2 Credential Security & Persistence
-API keys can be supplied via standard environment variables (`GROQ_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`) or configured directly inside the workstation via `/key <provider> <key>`. Keys are persisted locally in `.env` with restricted user-only file permissions (`chmod 600`) and are never checked into version control.
-
-### 6.3 Low-Spec Hardware Profile
-For resource-constrained computers (e.g. 4–8 GB RAM or older CPUs):
-- Activating `--low-spec` or `/profile low-spec` lowers the default context window from 8192 to 2048 tokens, cutting 2–4 GB of KV cache memory.
-- Lazy module loading defers imports of heavy libraries (`chromadb`, `ollama`, `sqlite3`), enabling non-AI commands to start in 50ms and consume only ~25 MB of RAM.
-
----
-
-## 7. Dual-Track RAG Pipeline & Zero-VRAM BM25 Fallback
-
-The retrieval engine in `scripts/ask.py` employs a resilient fallback hierarchy:
-
-1. **Vector Search (When Available)**: If ChromaDB and embedding models are active, queries are mapped to high-dimensional embeddings (`nomic-embed-text`) with page-level metadata filtering and hybrid rune reranking.
-2. **Zero-VRAM BM25 Lexical Fallback**: If Ollama or embedding services are offline or if the user is running in cloud-only mode, the system falls back to a pure-Python BM25 ranking algorithm against `corpus/`.
-   - Computes term frequency and inverse document frequency with document length normalization ($k_1 = 1.5, b = 0.75$).
-   - Applies relevance boosts for Futhorc runes, Gematria terms, PGP signatures, and targeted Liber Primus page numbers.
-   - Executes in $<10\text{ms}$ with zero memory or model overhead.
-3. **Offline Corpus RAG Query (`/web` & Bacon)** `[ARCHIVED / ROADMAP COMPONENT]`: Live DuckDuckGo web search reconnaissance via Bacon (`scripts/bacon.py`) is archived in favor of complete, authentic transcripts preserved offline in `corpus/`. The `/web <query>` command operates as a direct alias for offline corpus RAG retrieval, ensuring 100% offline reproducibility without external network queries.
-4. **Context Budgeting**: Strictly budgets retrieved context to 2500 characters, guaranteeing prompt evaluation times under 3 seconds while preserving source document provenance.
-
----
-
-## 8. Multi-Agent Orchestration (`agents/`)
-
-For complex cryptanalysis that exceeds single-prompt capabilities, Trithemius includes an autonomous multi-agent coordination layer with Bayesian hypothesis tracking and regression verification. The complete multi-agent suite comprises five specialized modules:
-
-- **`agents/crew.py` (Specialist Cryptanalytic Crew)**: Deploys a specialized team of autonomous agents equipped with custom cryptanalytic tools (Agrippa rune decoding, Gematria prime calculations, Modulo-29 Vigenère decoding, Atbash transformation, sacred math factorization, and Porta/Bodleian corpus inspection).
-- **`agents/duel.py` (Adversarial Hypothesis Duels)**: Orchestrates adversarial cryptanalytic duels where competing models propose, challenge, stress-test, and verify alternative decryption hypotheses against mathematical and corpus constraints.
 - **`agents/evidence.py` (Epistemic Evidence Register & Bayesian Accounting)**: Enforces formal statistical rigor in cryptanalytic accounting. A negative trial is informative only in proportion to the empirical statistical power of the detector:
   - **Three-Tier Outcome Classification**:
     - Detections with positive signal $\to$ `'candidate'`.
@@ -384,59 +296,48 @@ For complex cryptanalysis that exceeds single-prompt capabilities, Trithemius in
   - **Bayesian Posterior Probability Updates**: Computes Bayesian posterior odds and probabilities following negative trials with prior $P(H)$ and detector power $1 - \beta$:
     $$\text{Posterior Odds} = \text{Prior Odds} \times (1 - \text{detector\_power})$$
     $$P(H \mid \text{negative}) = \frac{\frac{P(H)}{1 - P(H)} \times (1 - \text{detector\_power})}{1 + \frac{P(H)}{1 - P(H)} \times (1 - \text{detector\_power})}$$
-  - **Persistent Evidence Schema**: Manages the `detector_power` table in `vectordb/ledger.sqlite3` (`detector_id`, `family`, `n_symbols`, `power`, `trials`, `measured_at`), tracking detector sensitivity across cipher families and text lengths.
-- **`agents/ledger.py` (Persistent Cryptanalytic Ledger)**: Maintains a persistent SQLite ledger and ChromaDB vector database of all historical decryption attempts, test keys, and statistical metrics, with canonical SHA-256 deduplication to prevent redundant computation across sessions.
-- **`agents/regress.py` (Automated Regression Verification)**: Runs deterministic regression test suites against verified Liber Primus solutions, confirming that solver and pipeline modifications preserve canonical ground truth.
+  - **Persistent Evidence Schema**: Manages the `detector_power` table (`detector_id`, `family`, `n_symbols`, `power`, `trials`, `measured_at`), tracking detector sensitivity across cipher families and text lengths.
+- **`agents/ledger.py` (Persistent SQLite Cryptanalytic Ledger)**: Stores historical decryption attempts (`attempts` and `canonical_attempts` tables), sweep summaries (`sweep_summaries` with `batch_digest`), and zlib-compressed `TestedKeySet` SHA-256 prefix chunks (`tested_key_chunks`) to prevent redundant sweeps across sessions.
 
 ---
 
-## 9. User Interfaces & Command Reference
+## 7. User Interfaces & Command Reference
 
-### 9.1 Interactive REPL Commands
-Launching `python3 trithemius.py` or `./start.sh` opens the interactive workstation REPL:
+### 7.1 Interactive TUI & REPL Commands (27 Registered Commands)
+Launching `python3 trithemius.py` or `./start.sh` opens the Textual TUI (on interactive TTYs) or classic REPL (`--no-tui`):
 
 | Command | Syntax | Description |
 |---|---|---|
-| `/ask` | `/ask [--fresh] <query>` | Query RAG cryptanalytic engine with hybrid retrieval & deterministic routing |
-| `/web` | `/web <query>` | Query Liber Primus RAG knowledge engine (offline corpus fallback; live web search via Bacon is archived) |
 | `/page` | `/page <page_num>` | Inspect transcript and previews of a specific Liber Primus page from corpus |
 | `/organize` | `/organize` | Deduplicate and classify corpus documents via Porta |
-| `/ingest` | `/ingest` | Chunk and index corpus documents into ChromaDB vector database via Bodleian |
 | `/gematria` | `/gematria <runes_or_latin>` | Gematria Primus prime sum, totient, prime check & Atbash reflection |
 | `/atbash` | `/atbash <text_filepath_or_page> [--shift N]` | Modulo-29 Atbash and Caesar-shifted Atbash reflection cipher |
 | `/vigenere` | `/vigenere <enc\|dec> <text_filepath_or_page> <key> [--f-skip] [--skip-indices ...]` | Modulo-29 (Futhorc) or Modulo-26 (Latin) Vigenère cipher solver with cleartext Fehu pause |
 | `/totient-stream` | `/totient-stream <enc\|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]` | Liber Primus Prime Totient Stream Cipher ($\phi(p_i) = p_i - 1 \bmod 29$) with Fehu skip |
-| `/totient` | `/totient <enc\|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]` | Liber Primus Prime Totient Stream Cipher alias and single-value totient evaluation |
+| `/totient` | `/totient <enc\|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]` | Prime Totient Stream Cipher alias and single-value totient evaluation |
 | `/solve` | `/solve [page_id\|all]` | Solve and verify canonical Liber Primus solved pages from official wiki |
-| `/crack` | `/crack <target> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane]` | Automated Liber Primus $\text{GF}(29)$ Cryptanalytic Cascade Solver with Apple Silicon acceleration |
+| `/crack` | `/crack <target> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane]` | Automated Liber Primus $\text{GF}(29)$ Cryptanalytic Cascade Solver |
 | `/key-sweep` | `/key-sweep <page_or_file> [--wordlist FILE] [--mode sub\|add\|beaufort] [--period N] [--f-skip] [--rotations] [--variants] [--top-k N] [--force] [--no-metal]` | Batch-test large wordlists or the 1.25M-word extended dictionary with Metal GPU & compressed `TestedKeySet` dedup |
 | `/hardware` | `/hardware (aliases: /gpu, /metal, /ane)` | Query and benchmark Apple Silicon Metal GPU and Apple Neural Engine acceleration |
-| `/ledger` | `/ledger [page_id_or_word]` | Inspect recorded cryptanalytic attempts in the ChromaDB vector database & SQLite ledger |
+| `/ledger` | `/ledger [page_id_or_word]` | Inspect recorded cryptanalytic attempts in the SQLite ledger |
 | `/triage` | `/triage <text_filepath_or_page>` | Statistical triage & cipher family classification (IC, kappa, entropy) |
 | `/period` | `/period <text_filepath_or_page> [max_period]` | Key length consensus & difference periodogram comb filter estimation |
 | `/crib` | `/crib <text_filepath_or_page> <crib_word>` | Slide crib word to extract & analyze implied key fragments (Berlekamp-Massey, stream hash bank) |
 | `/layout` | `/layout [target\|calibrate]` | Layout side-channel mutual information analysis & calibration |
 | `/opsec` | `/opsec <text_or_filepath>` | Verify Cicada 3301 PGP 7A35090F signature & Shannon entropy |
 | `/running-key` | `/running-key <page> <text_file> [--mode sub\|add\|beaufort] [--f-skip] [--offset N]` | $\text{GF}(29)$ running-key decryption against reference text |
-| `/running-key-scan` | `/running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N]` | Sliding window running-key scan across canonical reference texts |
-| `/lexicon` | `/lexicon [phrases\|words\|all] [--limit N]` | Inspect master vocabulary, philosophical phrases, and reference words |
-| `/key` | `/key [show]  OR  /key <provider> <api_key>  OR  /key clear <provider>` | AI API key & cloud provider configuration management |
-| `/think` | `/think [on\|off]` | Toggle Chain-of-Thought (CoT) reasoning for reasoning models |
-| `/boost` | `/boost [on\|off\|status\|toggle]` | Toggle Deep Cryptanalytic Retrieval & Reranking Boost mode |
-| `/provider` | `/provider [name]` | Switch active LLM provider (`ollama`, `groq`, `openai`, `gemini`, `anthropic`, `openrouter`) |
-| `/model` | `/model [key_or_name]` | Switch active language model key or specify custom model |
-| `/host` | `/host [url]` | Set remote Ollama streaming endpoint host URL |
+| `/running-key-scan` | `/running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N] [--force] [--f-skip]` | Sliding window running-key scan across canonical reference texts |
+| `/lexicon` | `/lexicon [phrases\|words\|extended\|all] [--limit N]` | Inspect master vocabulary, philosophical phrases, and extended wordlists |
 | `/profile` | `/profile [standard\|low-spec]` | Toggle hardware profile between standard and low-spec memory footprint |
-| `/cache` | `/cache clear` | Clear exact RAG response cache in `vectordb/.rag_cache.json` |
-| `/status` | `/status [--probe]` | Display system telemetry, provider health, model & corpus metrics |
-| `/bench` | `/bench [--profile] [--skip-vector] [--llm] [--compare BASELINE] [--save-baseline NAME]` | Run microsecond latency benchmark suite & hotspot profiling |
+| `/status` | `/status` | Display offline system telemetry, corpus count & PGP identity |
+| `/bench` | `/bench [--profile] [--compare BASELINE] [--save-baseline NAME]` | Run microsecond latency benchmark suite & hotspot profiling |
 | `/clear` | `/clear` | Clear terminal screen buffer |
 | `/help` | `/help [command]` | Display command manual or detailed help for a specific command |
 | `/explain` | `/explain (alias: /trace)` | Inspect mathematical calculation steps and formulas from the last solver operation |
 | `/exit` | `/exit  OR  /quit` | Safely exit and disconnect from Trithemius Workstation |
 
-### 9.2 Direct CLI Subcommands
-Individual commands can be executed directly from shell scripts without entering the REPL:
+### 7.2 Direct CLI Subcommands
+Individual commands can be executed directly from shell scripts without entering the REPL or TUI:
 ```bash
 # Automated Cryptanalytic Taxonomy Solvers
 python3 trithemius.py crack 56 --deep
@@ -449,18 +350,15 @@ python3 trithemius.py gematria "ᚹᛖᛚᚳᚩᛗᛖ"
 python3 trithemius.py vigenere dec "ᚹᛖᛚᚳᚩᛗᛖ" "DIVINITY"
 python3 trithemius.py opsec corpus/page_73_an_end.md
 
-# Cloud RAG query with 0 VRAM
-python3 trithemius.py --provider groq --api-key <KEY> ask "Explain the loss of innocence in page 56"
-
-# Low-spec execution with remote Ollama
-python3 trithemius.py --low-spec --ollama-host http://remote-gpu:11434 ask "What is the totient of page 56?"
+# Low-spec headless status in JSON
+python3 trithemius.py --low-spec --json status
 ```
 
 ---
 
-## 10. Automated Test & Regression Baseline
+## 8. Automated Test & Regression Baseline
 
-The test suite contains 454 automated unit and integration tests executing across 44 test modules (including `test_crack_optimizations_and_rigor.py`, `test_differential_accel.py`, and `test_lexicon_wordlists.py` in addition to the core suites below):
+The test suite runs across 40 test modules in `tests/` (see section list below):
 - **Canonical Solvers & Solved Pages**:
   - `tests/test_canonical_solved_pages.py` (35 tests): Validates exact solutions for all 9 historically solved Liber Primus pages against wiki reference plaintext.
   - `tests/test_solved_pages.py` (33 tests): Validates deterministic end-to-end execution of canonical Liber Primus solvers.
@@ -491,18 +389,14 @@ The test suite contains 454 automated unit and integration tests executing acros
   - `tests/test_container_and_metadata.py` (10 tests): Validates JPEG/PNG/GIF/ZIP/PDF container grammar and overlay extraction.
   - `tests/test_layout.py` (11 tests): Validates layout side-channel mutual information and permutation testing.
   - `tests/test_provenance.py` (4 tests) & `tests/test_evidence.py` (3 tests): Validates forensic metadata provenance.
-  - `tests/test_corpus_enumeration.py` (5 tests) & `tests/test_vector_attempts.py` (7 tests): Validates corpus integrity and vector storage.
-- **Workstation UI, Routing & Inference**:
-  - `tests/test_terminal_workstation.py` (34 tests): Validates Gematria arithmetic roundtrips, Mod-29/26 Vigenère solvers, OpSec PGP identification, Shannon entropy, and CLI telemetry.
-  - `tests/test_router.py` (29 tests): Validates deterministic routing, exact Liber Primus transcript caching, and hybrid query dispatch.
-  - `tests/test_providers.py` (12 tests): Validates Ollama streaming, Groq/OpenAI SSE parsing, Gemini SSE parsing, Anthropic message parsing, missing key validation, and bearer authorization headers.
-  - `tests/test_rag_chat.py` (15 tests): Validates prompt character budgeting, reasoning token streams, BM25 retrieval ranking, and zero-VRAM fallback.
-  - `tests/test_commands.py` (3 tests), `tests/test_settings.py` (3 tests), `tests/test_results_and_renderers.py` (9 tests): Validates CLI command parsing and formatting.
+  - `tests/test_corpus_enumeration.py` & `tests/test_vector_attempts.py`: Validates corpus integrity, SQLite ledger deduplication, and benchmark CLI execution.
+- **Workstation UI, Telemetry & Commands**:
+  - `tests/test_terminal_workstation.py`, `tests/test_telemetry_and_tui.py`, `tests/test_commands.py`, `tests/test_settings.py`, `tests/test_results_and_renderers.py`: Validates Gematria arithmetic roundtrips, Mod-29/26 Vigenère solvers, CLI/REPL/TUI command parity, Textual headless widgets, and ANSI/JSON formatting.
 - **Architecture, Determinism & Golden Masters**:
-  - `tests/test_golden_master.py` (2 tests): Validates byte-level output consistency across CLI and REPL sessions against golden master references.
-  - `tests/test_architecture.py` (4 tests), `tests/test_domain_services.py` (3 tests), `tests/test_import_determinism.py` (3 tests): Validates clean architectural boundaries, zero circular dependencies, and deterministic imports.
+  - `tests/test_golden_master.py`: Validates byte-level output consistency across CLI and REPL sessions against golden master references.
+  - `tests/test_architecture.py`, `tests/test_domain_services.py`, `tests/test_import_determinism.py`: Validates clean architectural boundaries, zero circular dependencies, and deterministic imports.
 
-Running the full suite across all 39 modules:
+Running the full suite across all 40 test modules:
 ```bash
 ./venv/bin/python -m unittest discover -s tests
 # Alternatively, via system Python:

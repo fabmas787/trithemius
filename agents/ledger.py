@@ -30,19 +30,54 @@ import zlib
 from datetime import datetime, timezone
 from typing import Union, Optional, List, Dict, Any, Sequence, Set, Tuple
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "..", "vectordb", "ledger.sqlite3")
-VECTOR_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "vectordb"))
+_DEFAULT_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "vectordb", "ledger.sqlite3"))
+_DEFAULT_VECTOR_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "vectordb"))
+_INIT_DB_PATH = os.environ.get("TRITHEMIUS_LEDGER_DB") or _DEFAULT_DB_PATH
+_INIT_VECTOR_DIR = os.path.dirname(os.path.abspath(_INIT_DB_PATH)) if os.environ.get("TRITHEMIUS_LEDGER_DB") else _DEFAULT_VECTOR_DIR
+
+DB_PATH = _INIT_DB_PATH
+VECTOR_DIR = _INIT_VECTOR_DIR
 
 
-def backup_ledger(db_path: str = DB_PATH) -> Optional[str]:
+def get_db_path() -> str:
+    """Resolve active SQLite ledger path, honoring TRITHEMIUS_LEDGER_DB and DB_PATH patches."""
+    if DB_PATH != _INIT_DB_PATH:
+        return DB_PATH
+    return os.environ.get("TRITHEMIUS_LEDGER_DB") or _DEFAULT_DB_PATH
+
+
+def get_vector_dir() -> str:
+    """Resolve active ledger directory, honoring VECTOR_DIR patches and env overrides."""
+    if VECTOR_DIR != _INIT_VECTOR_DIR:
+        return VECTOR_DIR
+    env_db = os.environ.get("TRITHEMIUS_LEDGER_DB")
+    if env_db:
+        return os.path.dirname(os.path.abspath(env_db))
+    return _DEFAULT_VECTOR_DIR
+
+
+def _resolve_db_path(db_path: Optional[str]) -> str:
+    return db_path if db_path is not None else get_db_path()
+
+
+def _resolve_db_from_dir(db_dir: Optional[str]) -> str:
+    if db_dir is None or db_dir == VECTOR_DIR or db_dir == _DEFAULT_VECTOR_DIR:
+        return get_db_path()
+    return os.path.join(db_dir, "ledger.sqlite3")
+
+
+def backup_ledger(db_path: Optional[str] = None) -> Optional[str]:
     """Create a timestamped backup of ledger.sqlite3 using SQLite backup API."""
-    if not os.path.exists(db_path):
+    resolved = _resolve_db_path(db_path)
+    if not os.path.exists(resolved):
         return None
     try:
-        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        parent = os.path.dirname(os.path.abspath(resolved))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
         ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        backup_path = f"{db_path}.{ts}.bak"
-        src_conn = sqlite3.connect(db_path)
+        backup_path = f"{resolved}.{ts}.bak"
+        src_conn = sqlite3.connect(resolved)
         dst_conn = sqlite3.connect(backup_path)
         with dst_conn:
             src_conn.backup(dst_conn)
@@ -53,23 +88,26 @@ def backup_ledger(db_path: str = DB_PATH) -> Optional[str]:
         return None
 
 
-def _connect(db_path: str = DB_PATH) -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    db_exists = os.path.exists(db_path)
+def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
+    resolved = _resolve_db_path(db_path)
+    parent = os.path.dirname(os.path.abspath(resolved))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    db_exists = os.path.exists(resolved)
 
     # Check if migration is needed before schema changes
     if db_exists:
         try:
-            chk = sqlite3.connect(db_path)
+            chk = sqlite3.connect(resolved)
             cur = chk.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='canonical_attempts'")
             has_canonical = cur.fetchone() is not None
             chk.close()
             if not has_canonical:
-                backup_ledger(db_path)
+                backup_ledger(resolved)
         except Exception:
             pass
 
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(resolved)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
     except Exception:
@@ -269,7 +307,7 @@ def canonical_key(page: Union[int, str], method: str, *args, **kwargs) -> str:
 
 def has_attempt_been_tried(page: Union[int, str], method: str, parameters: dict,
                            input_digest: str, method_version: int = 1,
-                           db_path: str = DB_PATH) -> Optional[dict]:
+                           db_path: Optional[str] = None) -> Optional[dict]:
     """O(1) lookup against canonical_key index. Returns previous attempt details or None."""
     ckey = canonical_key(page, method, parameters, input_digest, method_version=method_version)
     conn = _connect(db_path)
@@ -296,7 +334,7 @@ def log_canonical_attempt(page: Union[int, str], method: str, parameters: dict,
                           input_digest: str, score: float, passed: bool,
                           result_preview: str = "", method_version: int = 1,
                           scorer_version: int = 1, word: Optional[str] = None,
-                          db_path: str = DB_PATH) -> bool:
+                          db_path: Optional[str] = None) -> bool:
     """Insert or ignore canonical attempt. Returns True if newly logged, False if duplicate."""
     ckey = canonical_key(page, method, parameters, input_digest, method_version=method_version)
     c_page = canonical_page(page)
@@ -329,15 +367,16 @@ def log_canonical_attempt(page: Union[int, str], method: str, parameters: dict,
         return False
 
 
-def count_attempts(family: Optional[str] = None, page: Optional[Union[str, int]] = None, db_path: str = DB_PATH) -> int:
+def count_attempts(family: Optional[str] = None, page: Optional[Union[str, int]] = None, db_path: Optional[str] = None) -> int:
     """
     Count total attempts recorded in the ledger, optionally filtered by method family and/or page.
     Used for look-elsewhere multiple-testing corrections across hypothesis families.
     """
-    if not os.path.exists(db_path):
+    resolved = _resolve_db_path(db_path)
+    if not os.path.exists(resolved):
         return 0
     try:
-        conn = _connect(db_path)
+        conn = _connect(resolved)
         where_clauses = []
         params = []
         if page is not None:
@@ -366,7 +405,7 @@ def count_attempts(family: Optional[str] = None, page: Optional[Union[str, int]]
 # -----------------------------------------------------------------------------
 
 def log_attempt(page: str, method: str, key: str = None, result: str = None,
-                success: bool = False, notes: str = None, db_path: str = DB_PATH):
+                success: bool = False, notes: str = None, db_path: Optional[str] = None):
     conn = _connect(db_path)
     conn.execute(
         "INSERT INTO attempts (page, method, key, result, success, notes, timestamp) "
@@ -381,7 +420,7 @@ def has_been_tried(
     page: str,
     method: str,
     key: str = None,
-    db_path: str = DB_PATH,
+    db_path: Optional[str] = None,
     parameters: Optional[Dict[str, Any]] = None,
 ) -> bool:
     conn = _connect(db_path)
@@ -445,7 +484,7 @@ def record_sweep_summary_and_candidates(
     page: Union[str, int],
     sweep_meta: Dict[str, Any],
     candidates: List[Dict[str, Any]],
-    db_path: str = DB_PATH,
+    db_path: Optional[str] = None,
     batch_digest: Optional[str] = None,
     status: str = "completed",
     completed_offsets: int = 0,
@@ -556,9 +595,12 @@ def compute_batch_digest(
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
-def has_sweep_run(batch_digest: str, db_path: str = DB_PATH) -> bool:
+def has_sweep_run(batch_digest: str, db_path: Optional[str] = None) -> bool:
     """Return True only if an identical sweep has completed."""
-    conn = _connect(db_path)
+    resolved = _resolve_db_path(db_path)
+    if not os.path.exists(resolved):
+        return False
+    conn = _connect(resolved)
     try:
         cur = conn.execute(
             "SELECT 1 FROM sweep_summaries WHERE batch_digest=? AND status='completed' LIMIT 1",
@@ -666,7 +708,7 @@ class TestedKeySet:
         return arr
 
     @classmethod
-    def load(cls, page: Union[str, int], cipher_family: str, db_path: str = DB_PATH) -> "TestedKeySet":
+    def load(cls, page: Union[str, int], cipher_family: str, db_path: Optional[str] = None) -> "TestedKeySet":
         c_page = canonical_page(page)
         c_fam = str(cipher_family).strip().lower()
         conn = _connect(db_path)
@@ -689,7 +731,7 @@ class TestedKeySet:
         page: Union[str, int],
         cipher_family: str,
         param_dicts: Sequence[Dict[str, Any]],
-        db_path: str = DB_PATH,
+        db_path: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], List[int]]:
         key_set = cls.load(page, cipher_family, db_path=db_path)
         c_page = key_set.page
@@ -717,7 +759,7 @@ class TestedKeySet:
             untested_hashes.append(h)
         return untested_dicts, untested_hashes
 
-    def add_and_save(self, new_hashes: Sequence[int], db_path: str = DB_PATH) -> int:
+    def add_and_save(self, new_hashes: Sequence[int], db_path: Optional[str] = None) -> int:
         if not new_hashes:
             return 0
         delta_sorted = sorted(set(int(h) for h in new_hashes))
@@ -768,7 +810,7 @@ class TestedKeySet:
         return len(delta_arr)
 
 
-def get_history(page: str = None, method: str = None, successful_only: bool = False, db_path: str = DB_PATH) -> list:
+def get_history(page: str = None, method: str = None, successful_only: bool = False, db_path: Optional[str] = None) -> list:
     conn = _connect(db_path)
     query = "SELECT page, method, key, result, success, notes, timestamp FROM attempts WHERE 1=1"
     params = []
@@ -790,7 +832,7 @@ def get_history(page: str = None, method: str = None, successful_only: bool = Fa
     return [dict(zip(cols, row)) for row in rows]
 
 
-def summary(db_path: str = DB_PATH) -> str:
+def summary(db_path: Optional[str] = None) -> str:
     """Quick human-readable summary of everything tried so far."""
     conn = _connect(db_path)
     cur = conn.execute(
@@ -813,7 +855,7 @@ def record_attempt(
     notes: str = "",
     parameters: Optional[dict] = None,
     result_preview: str = "",
-    db_dir: str = VECTOR_DIR,
+    db_dir: Optional[str] = None,
     sync_vector: bool = False,
 ) -> bool:
     """
@@ -828,7 +870,7 @@ def record_attempt(
     params = dict(parameters or {})
     params["word"] = word_clean
 
-    db_sqlite = os.path.join(db_dir, "ledger.sqlite3") if db_dir != VECTOR_DIR else DB_PATH
+    db_sqlite = _resolve_db_from_dir(db_dir)
     try:
         log_canonical_attempt(
             page=c_page,
@@ -849,7 +891,7 @@ def record_attempt(
 
 def record_attempts_batch(
     attempts: List[Dict[str, Any]],
-    db_dir: str = VECTOR_DIR,
+    db_dir: Optional[str] = None,
     sync_vector: bool = False,
 ) -> int:
     """
@@ -881,7 +923,7 @@ def record_attempts_batch(
     if not valid_attempts:
         return 0
 
-    db_sqlite = os.path.join(db_dir, "ledger.sqlite3") if db_dir != VECTOR_DIR else DB_PATH
+    db_sqlite = _resolve_db_from_dir(db_dir)
     try:
         for a in valid_attempts:
             log_canonical_attempt(
@@ -904,12 +946,12 @@ def record_attempts_batch(
 def get_tested_words(
     page: Optional[Union[str, int]] = None,
     method: Optional[str] = None,
-    db_dir: str = VECTOR_DIR,
+    db_dir: Optional[str] = None,
     method_prefix: Optional[str] = None,
 ) -> Set[str]:
     """
-    Retrieves all words that have already been tested from the ChromaDB vector database
-    and SQLite ledger. If page is specified, returns words tested on that page.
+    Retrieves all words that have already been tested from the SQLite ledger.
+    If page is specified, returns words tested on that page.
     If method is specified, returns words tested with that exact method.
     If method_prefix is specified, restricts SQLite rows to methods starting with that prefix.
     """
@@ -919,7 +961,7 @@ def get_tested_words(
     c_prefix = method_prefix.strip().upper() if method_prefix is not None else None
 
     # Query SQLite canonical_attempts and legacy attempts for full coverage
-    db_sqlite = os.path.join(db_dir, "ledger.sqlite3") if db_dir != VECTOR_DIR else DB_PATH
+    db_sqlite = _resolve_db_from_dir(db_dir)
     if os.path.exists(db_sqlite):
         try:
             conn = sqlite3.connect(db_sqlite)
@@ -989,7 +1031,7 @@ def get_tested_cribs_by_mode(
     """
     by_mode: Dict[str, Set[str]] = {"sub": set(), "beaufort": set(), "add": set()}
     c_page = canonical_page(page)
-    db_sqlite = db_path if db_path is not None else DB_PATH
+    db_sqlite = _resolve_db_path(db_path)
     if not os.path.exists(db_sqlite):
         return by_mode
 
@@ -1028,25 +1070,25 @@ def get_tested_cribs_by_mode(
     return by_mode
 
 
-def is_word_tested(word: str, page: Optional[Union[str, int]] = None, method: Optional[str] = None, db_dir: str = VECTOR_DIR) -> bool:
+def is_word_tested(word: str, page: Optional[Union[str, int]] = None, method: Optional[str] = None, db_dir: Optional[str] = None) -> bool:
     """Returns True if word has already been tested for page/method."""
     return word.strip().upper() in get_tested_words(page=page, method=method, db_dir=db_dir)
 
 
-def filter_untested_words(words: List[str], page: Optional[Union[str, int]] = None, method: Optional[str] = None, db_dir: str = VECTOR_DIR) -> List[str]:
+def filter_untested_words(words: List[str], page: Optional[Union[str, int]] = None, method: Optional[str] = None, db_dir: Optional[str] = None) -> List[str]:
     """Filters a candidate wordlist, returning strictly words that have NOT been tested."""
     tested = get_tested_words(page=page, method=method, db_dir=db_dir)
     return [w for w in words if w.strip().upper() not in tested]
 
 
-def query_similar_attempts(query_word_or_text: str, n_results: int = 5, page: Optional[str] = None, db_dir: str = VECTOR_DIR) -> List[dict]:
+def query_similar_attempts(query_word_or_text: str, n_results: int = 5, page: Optional[str] = None, db_dir: Optional[str] = None) -> List[dict]:
     """
     Queries the SQLite ledger using case-insensitive substring matching to retrieve matching attempted hypotheses.
     """
     q_clean = (query_word_or_text or "").strip().upper()
     if not q_clean:
         return []
-    db_sqlite = os.path.join(db_dir, "ledger.sqlite3") if db_dir != VECTOR_DIR else DB_PATH
+    db_sqlite = _resolve_db_from_dir(db_dir)
     if not os.path.exists(db_sqlite):
         return []
     c_page = canonical_page(page) if page is not None else None
@@ -1072,8 +1114,7 @@ def query_similar_attempts(query_word_or_text: str, n_results: int = 5, page: Op
                 "page": r_page or "",
                 "method": r_method or "",
                 "score": float(r_score or 0.0),
-                "distance": 0.0,
-                "similarity": 1.0,
+                "match_type": "substring",
                 "document": f"Attempted keyword '{r_word or ''}' on page {r_page} using method {r_method}.",
                 "timestamp": r_ts or "",
             }
@@ -1083,13 +1124,14 @@ def query_similar_attempts(query_word_or_text: str, n_results: int = 5, page: Op
         return []
 
 
-def get_attempts_stats(page: Optional[str] = None, db_dir: str = VECTOR_DIR) -> dict:
+def get_attempts_stats(page: Optional[str] = None, db_dir: Optional[str] = None) -> dict:
     """Returns summary telemetry of recorded attempts from the SQLite ledger."""
     c_page = canonical_page(page) if page is not None else None
     tested = get_tested_words(page=c_page, db_dir=db_dir)
+    total_attempts = count_attempts(page=c_page, db_path=_resolve_db_from_dir(db_dir))
     return {
         "page": c_page,
         "tested_words_count": len(tested),
-        "total_vector_records": 0,
+        "total_attempts": total_attempts,
         "sample_words": sorted(list(tested))[:10],
     }

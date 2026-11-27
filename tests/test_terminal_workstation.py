@@ -352,7 +352,9 @@ class TestTerminalWorkstationUI(unittest.TestCase):
 
     def test_run_bench_method(self):
         stdout_trap = io.StringIO()
-        with patch("sys.stdout", stdout_trap):
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.dict(os.environ, {"TRITHEMIUS_BENCH_DIR": tmpdir}), \
+             patch("sys.stdout", stdout_trap):
             self.ws.run_bench()
         out = stdout_trap.getvalue()
         self.assertIn("TRITHEMIUS PERFORMANCE BENCHMARK", out)

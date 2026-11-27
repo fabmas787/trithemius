@@ -115,7 +115,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tot = subparsers.add_parser("totient-stream", help="Liber Primus Prime Totient Stream Cipher (phi(p) = p - 1)")
     p_tot.add_argument("mode", choices=["enc", "dec", "encode", "decode"], help="Cipher mode")
     p_tot.add_argument("text", type=str, help="Plaintext, ciphertext, filepath, or corpus page number")
-    p_tot.add_argument("--offset", type=int, default=0, help="Prime sequence offset (default: 0)")
+    p_tot.add_argument("--offset", type=_non_negative_int, default=0, help="Prime sequence offset (default: 0)")
     p_tot.add_argument("--f-skip", action="store_true", help="Enable cleartext Fehu keystream pause (skip index 56)")
     p_tot.add_argument("--skip-indices", type=_validate_skip_indices, default=None, help="Comma-separated explicit skip indices")
 
@@ -123,7 +123,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_tot2 = subparsers.add_parser("totient", help="Liber Primus Prime Totient Stream Cipher (phi(p) = p - 1)")
     p_tot2.add_argument("mode", choices=["enc", "dec", "encode", "decode"], help="Cipher mode")
     p_tot2.add_argument("text", type=str, help="Plaintext, ciphertext, filepath, or corpus page number")
-    p_tot2.add_argument("--offset", type=int, default=0, help="Prime sequence offset (default: 0)")
+    p_tot2.add_argument("--offset", type=_non_negative_int, default=0, help="Prime sequence offset (default: 0)")
     p_tot2.add_argument("--f-skip", action="store_true", help="Enable cleartext Fehu keystream pause (skip index 56)")
     p_tot2.add_argument("--skip-indices", type=_validate_skip_indices, default=None, help="Comma-separated explicit skip indices")
 
@@ -156,7 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
     # period subcommand
     p_prd = subparsers.add_parser("period", help="Key length consensus & periodogram comb estimation")
     p_prd.add_argument("text", type=str, help="Ciphertext, filepath, or corpus page number")
-    p_prd.add_argument("max_period", nargs="?", type=int, default=30, help="Maximum period to scan (default: 30)")
+    p_prd.add_argument("max_period", nargs="?", type=_positive_int, default=30, help="Maximum period to scan (default: 30)")
 
     # crib subcommand
     p_crb = subparsers.add_parser("crib", help="Slide crib word for implied key analysis")
@@ -196,16 +196,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_rk.add_argument("--text", "-t", type=str, default=None, help="Path to reference text file")
     p_rk.add_argument("--mode", "-m", choices=["sub", "add", "beaufort"], default="sub", help="Decryption mode (default: sub)")
     p_rk.add_argument("--f-skip", action="store_true", help="Enable cleartext Fehu keystream pause")
-    p_rk.add_argument("--offset", "-o", type=int, default=0, help="Keystream offset (default: 0)")
+    p_rk.add_argument("--offset", "-o", type=_non_negative_int, default=0, help="Keystream offset (default: 0)")
 
     # running-key-scan subcommand
     p_rks = subparsers.add_parser("running-key-scan", help="Scan canonical reference texts against target page")
     p_rks.add_argument("pos_page", nargs="?", default=None, help="Ciphertext page or number (positional)")
     p_rks.add_argument("--page", "-p", type=str, default=None, help="Ciphertext page or number")
     p_rks.add_argument("--ref-dir", type=str, default=None, help="Reference texts directory (default: corpus/reference_texts)")
-    p_rks.add_argument("--step", type=int, default=1, help="Sliding window step size (default: 1)")
-    p_rks.add_argument("--top-k", type=int, default=5, help="Number of top candidates to display (default: 5)")
-    p_rks.add_argument("--limit", "-l", type=int, default=None, help="Alias for --top-k")
+    p_rks.add_argument("--step", type=_positive_int, default=1, help="Sliding window step size (default: 1)")
+    p_rks.add_argument("--top-k", type=_positive_int, default=5, help="Number of top candidates to display (default: 5)")
+    p_rks.add_argument("--limit", "-l", type=_positive_int, default=None, help="Alias for --top-k")
     p_rks.add_argument("--force", action="store_true", help="Bypass O(1) batch_digest dedup cache and re-scan")
     p_rks.add_argument("--f-skip", action="store_true", help="Also test cleartext Fehu (F) keystream pause mode during scan")
 
@@ -225,7 +225,7 @@ def build_parser() -> argparse.ArgumentParser:
     # lexicon subcommand
     p_lex = subparsers.add_parser("lexicon", help="Master vocabulary and philosophical phrase inspector")
     p_lex.add_argument("action", nargs="?", choices=["phrases", "words", "extended", "all"], default="phrases", help="Action (default: phrases)")
-    p_lex.add_argument("--limit", type=int, default=50, help="Maximum items to display (default: 50)")
+    p_lex.add_argument("--limit", type=_positive_int, default=50, help="Maximum items to display (default: 50)")
 
     # hardware subcommand
     subparsers.add_parser("hardware", help="Query and benchmark Apple Silicon hardware")

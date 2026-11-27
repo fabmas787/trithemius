@@ -38,7 +38,7 @@ class SystemService:
             return HardwareResult(error=str(e))
 
     def run_ledger(self, target: Optional[str] = None) -> LedgerResult:
-        """Inspect recorded cryptanalytic attempts in the ChromaDB vector database & SQLite ledger."""
+        """Inspect recorded cryptanalytic attempts in the SQLite hypothesis ledger."""
         try:
             from agents.ledger import get_attempts_stats, query_similar_attempts, canonical_page
             c_page = canonical_page(target) if target else None

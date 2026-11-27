@@ -338,6 +338,31 @@ class TestTextualAppHeadless(unittest.IsolatedAsyncioTestCase):
             self.assertIn(short_plaintext, short_rendered)
             self.assertNotIn("...", short_rendered)
 
+    async def test_invalid_solver_command_stays_on_console_tab(self) -> None:
+        from textual.widgets import RichLog
+        from workstation.core.workstation import TerminalWorkstation
+        from workstation.ui.tui_dashboard import TrithemiusApp
+
+        ws = TerminalWorkstation()
+        app = TrithemiusApp(workstation=ws)
+
+        async with app.run_test(size=(140, 40)) as pilot:
+            tabbed = app.query_one("#tabbed_content")
+            cmd_input = app.query_one("#command_input")
+            console = app.query_one("#console_log", RichLog)
+            cmd_input.focus()
+
+            for bad_cmd in ("/key-sweep 56 --bogus-flag", "/crack 56 --bogus-flag"):
+                self.assertEqual(tabbed.active, "tab_console")
+                cmd_input.value = bad_cmd
+                await pilot.press("enter")
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                self.assertEqual(tabbed.active, "tab_console")
+
+            rendered = "\n".join(line.text for line in console.lines)
+            self.assertIn("[!]", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

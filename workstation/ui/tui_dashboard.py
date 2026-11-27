@@ -42,38 +42,20 @@ from ciphers.telemetry import (
 )
 
 
+def _build_command_suggestions() -> List[str]:
+    from workstation.commands import COMMAND_SPECS
+    cmds = {"/cancel"}
+    for spec in COMMAND_SPECS:
+        cmds.add(f"/{spec.name}")
+        for alias in spec.aliases:
+            cmds.add(f"/{alias}")
+    return sorted(cmds)
+
+
 class CommandSuggester(Suggester):
     """Provides inline auto-completion for Trithemius slash commands."""
 
-    COMMANDS = [
-        "/crack",
-        "/running-key-scan",
-        "/running-key",
-        "/gematria",
-        "/atbash",
-        "/vigenere",
-        "/totient-stream",
-        "/solve",
-        "/triage",
-        "/period",
-        "/crib",
-        "/opsec",
-        "/layout",
-        "/lexicon",
-        "/ledger",
-        "/organize",
-        "/page",
-        "/profile",
-        "/status",
-        "/bench",
-        "/hardware",
-        "/explain",
-        "/trace",
-        "/help",
-        "/clear",
-        "/cancel",
-        "/exit",
-    ]
+    COMMANDS = _build_command_suggestions()
 
     async def get_suggestion(self, value: str) -> Optional[str]:
         val = value.strip().lower()
@@ -202,11 +184,15 @@ class TrithemiusApp(App):
             pass
         hw_str = ", ".join(hardware_tags) if hardware_tags else "[dim]CPU Only[/]"
 
-        self.call_from_thread(
-            self.query_one("#header_bar", HeaderBar).update_status,
-            files=files_count,
-            hardware=hw_str,
-        )
+        try:
+            if self.is_running:
+                self.call_from_thread(
+                    self.query_one("#header_bar", HeaderBar).update_status,
+                    files=files_count,
+                    hardware=hw_str,
+                )
+        except RuntimeError:
+            pass
 
     # -------------------------------------------------------------------------
     # Actions & Keybindings
@@ -364,7 +350,7 @@ class TrithemiusApp(App):
         try:
             from contextlib import redirect_stderr, redirect_stdout
             from rich.text import Text
-            from workstation.ui.repl import dispatch_repl_command
+            from workstation.ui.repl import dispatch_repl_command, validate_solver_command
 
             try:
                 parts = shlex.split(command)
@@ -374,55 +360,78 @@ class TrithemiusApp(App):
             cmd_name = parts[0].lower() if parts else ""
             args = parts[1:]
             console = self.query_one("#console_log", RichLog)
+            worker_tid = threading.get_ident()
 
             class _ConsoleStream:
-                def __init__(self, app: "TrithemiusApp") -> None:
+                def __init__(self, app: "TrithemiusApp", orig: Any) -> None:
                     self._app = app
+                    self._orig = orig
                     self._buf = ""
 
+                def _emit_line(self, line: str) -> None:
+                    try:
+                        if (
+                            self._app.is_running
+                            and threading.get_ident() != getattr(self._app, "_thread_id", None)
+                        ):
+                            self._app.call_from_thread(console.write, Text(line))
+                        else:
+                            self._orig.write(line + "\n")
+                    except RuntimeError:
+                        self._orig.write(line + "\n")
+
                 def write(self, text: str) -> int:
+                    if (
+                        threading.get_ident() != worker_tid
+                        or threading.get_ident() == getattr(self._app, "_thread_id", None)
+                    ):
+                        return self._orig.write(text)
                     self._buf += text
                     while "\n" in self._buf:
                         line, self._buf = self._buf.split("\n", 1)
-                        self._app.call_from_thread(console.write, Text(line))
+                        self._emit_line(line)
                     return len(text)
 
                 def flush(self) -> None:
                     if self._buf:
                         rem = self._buf
                         self._buf = ""
-                        self._app.call_from_thread(console.write, Text(rem))
+                        self._emit_line(rem)
 
-            stream = _ConsoleStream(self)
+            out_stream = _ConsoleStream(self, sys.stdout)
+            err_stream = _ConsoleStream(self, sys.stderr)
+            solver_cmds = ("/crack", "/running-key-scan", "/key-sweep", "/keysweep")
 
-            if cmd_name in ("/crack", "/running-key-scan") and args:
+            if cmd_name in solver_cmds and args and validate_solver_command(command) is None:
                 self.call_from_thread(self.action_show_solver)
                 self.call_from_thread(self.query_one("#calc_trace", RichLog).clear)
                 self.call_from_thread(self.query_one("#leaderboard", DataTable).clear)
                 self.active_candidates_map.clear()
                 self.current_candidate_count = 0
 
-                with redirect_stdout(stream), redirect_stderr(stream):
+                with redirect_stdout(out_stream), redirect_stderr(err_stream):
                     res = dispatch_repl_command(
                         self.ws,
                         command,
                         progress_callback=self._handle_telemetry,
                         cancel_event=self.cancel_event,
                     )
-                stream.flush()
+                out_stream.flush()
+                err_stream.flush()
                 if res is None:
                     self.call_from_thread(self.action_show_console)
                 elif cmd_name == "/crack":
                     self.call_from_thread(self._display_crack_summary, res)
+                elif cmd_name in ("/key-sweep", "/keysweep"):
+                    self.call_from_thread(self._display_key_sweep_summary, res)
                 else:
                     self.call_from_thread(self._display_running_key_summary, res)
             else:
                 self.call_from_thread(self.action_show_console)
-                if not cmd_name.startswith("/"):
-                    self.call_from_thread(self._display_query_start, command)
-                with redirect_stdout(stream), redirect_stderr(stream):
+                with redirect_stdout(out_stream), redirect_stderr(err_stream):
                     dispatch_repl_command(self.ws, command)
-                stream.flush()
+                out_stream.flush()
+                err_stream.flush()
                 self.hydrate_header_telemetry()
 
         except Exception as e:
@@ -504,7 +513,24 @@ class TrithemiusApp(App):
                 self.active_candidates_map[c_id] = i
         trace.write(f"\n[bold green]═══ RUNNING KEY SCAN COMPLETED ({len(cands)} Candidates) ═══[/]")
 
-    def _display_query_start(self, query: str) -> None:
-        console = self.query_one("#console_log", RichLog)
-        console.write(f"[bold cyan]User:[/] {query}")
-        console.write("[dim]Consulting knowledge base and inferring...[/]")
+    def _display_key_sweep_summary(self, res: Any) -> None:
+        trace = self.query_one("#calc_trace", RichLog)
+        cands = getattr(res, "candidates", []) or (res.get("candidates") if isinstance(res, dict) else [])
+        if cands:
+            leaderboard = self.query_one("#leaderboard", DataTable)
+            leaderboard.clear()
+            self.active_candidates_map.clear()
+            self.current_candidate_count = 0
+            for i, cand in enumerate(cands, 1):
+                c_id = f"ks_top_{i}"
+                leaderboard.add_row(
+                    str(i),
+                    f"{cand.get('score', 0.0):+.4f}",
+                    f"KS_{cand.get('mode', 'sub').upper()}(p={cand.get('period', '?')})"[:24],
+                    str(cand.get("key", ""))[:18],
+                    str(cand.get("plaintext", ""))[:35] + "...",
+                    "—",
+                    key=c_id,
+                )
+                self.active_candidates_map[c_id] = i
+        trace.write(f"\n[bold green]═══ KEY SWEEP COMPLETED ({len(cands)} Candidates) ═══[/]")

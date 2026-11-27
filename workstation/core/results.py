@@ -214,16 +214,7 @@ class OpsecResult(TypedResult):
 
 class StatusResult(TypedResult):
     """Result of workstation system telemetry and health probe."""
-    provider_desc: str
-    active_model: str
-    model_key: str
     profile_desc: str
-    think: bool
-    boost: bool
-    context_window: int
-    keys_summary: str
     corpus_files: int
-    chunk_count: int
     pgp_key_id: str
     pgp_fingerprint: str
-    probe_results: Optional[List[Dict[str, Any]]]

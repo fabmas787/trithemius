@@ -16,7 +16,17 @@ import os
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "..", "vectordb", "ledger.sqlite3")
+_DEFAULT_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "vectordb", "ledger.sqlite3"))
+_INIT_DB_PATH = os.environ.get("TRITHEMIUS_LEDGER_DB") or _DEFAULT_DB_PATH
+DB_PATH = _INIT_DB_PATH
+
+
+def _resolve_db_path(db_path: Optional[str]) -> str:
+    if db_path is not None:
+        return db_path
+    if DB_PATH != _INIT_DB_PATH:
+        return DB_PATH
+    return os.environ.get("TRITHEMIUS_LEDGER_DB") or _DEFAULT_DB_PATH
 
 
 def evidence_status(outcome: str, detector_power: float, threshold: float = 0.9) -> str:
@@ -52,10 +62,13 @@ def posterior_after_negative(prior: float, detector_power: float) -> float:
     return post_odds / (1.0 + post_odds)
 
 
-def init_evidence_schema(db_path: str = DB_PATH) -> None:
+def init_evidence_schema(db_path: Optional[str] = None) -> None:
     """Ensure detector_power table exists in SQLite database."""
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    conn = sqlite3.connect(db_path)
+    resolved = _resolve_db_path(db_path)
+    parent = os.path.dirname(os.path.abspath(resolved))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(resolved)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS detector_power (
             detector_id TEXT NOT NULL,
@@ -77,11 +90,12 @@ def record_detector_power(
     n_symbols: int,
     power: float,
     trials: int,
-    db_path: str = DB_PATH
+    db_path: Optional[str] = None,
 ) -> None:
     """Persist empirical detector power measurement to the ledger."""
-    init_evidence_schema(db_path)
-    conn = sqlite3.connect(db_path)
+    resolved = _resolve_db_path(db_path)
+    init_evidence_schema(resolved)
+    conn = sqlite3.connect(resolved)
     ts = datetime.now(timezone.utc).isoformat()
     conn.execute("""
         INSERT OR REPLACE INTO detector_power (
@@ -96,12 +110,13 @@ def get_detector_power(
     detector_id: str,
     family: str,
     n_symbols: int,
-    db_path: str = DB_PATH
+    db_path: Optional[str] = None,
 ) -> Optional[float]:
     """Retrieve recorded empirical power for a given detector, family, and text length."""
-    if not os.path.exists(db_path):
+    resolved = _resolve_db_path(db_path)
+    if not os.path.exists(resolved):
         return None
-    conn = sqlite3.connect(db_path)
+    conn = sqlite3.connect(resolved)
     cur = conn.execute("""
         SELECT power FROM detector_power
         WHERE detector_id = ? AND family = ? AND n_symbols = ?

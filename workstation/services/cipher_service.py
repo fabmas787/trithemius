@@ -679,8 +679,8 @@ class CipherService:
 
         page_label = file_meta.get("source_file", page_target) if file_meta else page_target
         if dedup_db_path is None:
-            from agents.ledger import DB_PATH as LEDGER_DB_PATH
-            effective_db = LEDGER_DB_PATH
+            from agents.ledger import get_db_path
+            effective_db = get_db_path()
         else:
             effective_db = dedup_db_path
 
@@ -707,6 +707,7 @@ class CipherService:
                 score=c.get("score", 0.0),
                 plaintext=c.get("plaintext", ""),
                 passed=c.get("passed", False),
+                db_path=effective_db or None,
             )
 
         res = RunningKeyScanResult(
@@ -738,7 +739,7 @@ class CipherService:
         """Batch-test many keys at once with Metal/T-table scoring and TestedKeySet dedup."""
         import heapq
         import time
-        from agents.ledger import DB_PATH as LEDGER_DB_PATH, TestedKeySet, _fp64
+        from agents.ledger import TestedKeySet, _fp64, get_db_path
         from ciphers.metal_accel import is_metal_available, metal_score_keys_batch
 
         t0 = time.perf_counter()
@@ -832,7 +833,7 @@ class CipherService:
             periods = [int(p) for p, _, _ in consensus[:3]] or [len(parsed_keys[0][1])]
 
         page_label = file_meta.get("source_file", page_target) if file_meta else page_target
-        effective_db = LEDGER_DB_PATH if dedup_db_path is None else dedup_db_path
+        effective_db = get_db_path() if dedup_db_path is None else dedup_db_path
         cipher_family = f"vigenere_{mode_norm}{'_fskip' if f_skip else ''}"
         key_set = (
             TestedKeySet.load(page_label, cipher_family, db_path=effective_db)

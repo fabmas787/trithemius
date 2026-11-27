@@ -92,8 +92,6 @@ class JsonRenderer:
     def print_layout_page(self, data: Any) -> None:
         self.print_json(data)
 
-    def print_status(self, telemetry: Any, probe_results: Optional[Any] = None) -> None:
+    def print_status(self, telemetry: Any) -> None:
         payload = dict(telemetry) if hasattr(telemetry, "items") else {"telemetry": telemetry}
-        if probe_results is not None:
-            payload["probe_results"] = probe_results
         self.print_json(payload)

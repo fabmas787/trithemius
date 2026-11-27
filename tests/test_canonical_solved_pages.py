@@ -35,6 +35,7 @@ from ciphers.interrupter import (
 )
 from ciphers.kasiski import (
     generate_prime_totients,
+    generate_primes,
     prime_totient_stream_decode,
     prime_totient_stream_encode,
     rune_vigenere_decode,
@@ -419,6 +420,18 @@ class TestTerminalWorkstationAndCLIIntegration(unittest.TestCase):
         self.assertTrue(any(c in INDEX_BY_RUNE for c in shift_res))
         shift_back = rune_atbash_shift(shift_res, shift=3)
         self.assertEqual(decode_runes(shift_back), "A COAN")
+
+    def test_legacy_regression_suite_vectors(self):
+        """Ported regression cases covering direct transliteration, standard Vig mod-29, and prime stream."""
+        ct_welcome = "ᚹᛖᛚᚳᚩᛗᛖ᛫ᛈᛁᛚᚷᚱᛁᛗᛋ᛫ᛏᚩ᛫ᚦᛁᛋ᛫ᚷᚱᛠᛏ᛫ᛄᚩᚢᚱᚾᛖᚣ"
+        self.assertEqual(decode_runes(ct_welcome), "WELCOME PILGRIMS TO THIS GREAT JOURNEY")
+
+        ct_vig = "ᚢᛠᛝᛋᛇᚠᚳ᛫ᛁᚱᚢᚹᛉᛗᚠᚦ"
+        self.assertEqual(decode_runes(rune_vigenere_decode(ct_vig, "DIVINITY")), "WELCOME PILGRIMS")
+
+        ct_prime = "ᚾᛝᚫᛇᛉᚩᚷ᛫ᚩᚱᛚᚻᛇᛟᚱᚱ"
+        primes = generate_primes(50)
+        self.assertEqual(decode_runes(rune_vigenere_decode(ct_prime, primes)), "WELCOME PILGRIMS")
 
 
 if __name__ == "__main__":
