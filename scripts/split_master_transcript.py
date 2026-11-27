@@ -19,7 +19,7 @@ overwriting canonical solved pages.
 
 import os
 import sys
-from typing import Dict, List, Tuple
+from typing import Dict, List
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:

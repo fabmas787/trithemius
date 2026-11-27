@@ -3,7 +3,7 @@ Typed result domain objects for Trithemius cryptanalytic operations.
 Provides 100% dictionary backward compatibility alongside typed attribute access.
 """
 
-from typing import Any, Dict, List, Optional, Set, Union
+from typing import Any, Dict, List, Optional
 
 
 class TypedResult(dict):

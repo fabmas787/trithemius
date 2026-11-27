@@ -12,24 +12,11 @@ from workstation.core.results import (
     GematriaResult,
     AtbashResult,
     VigenereResult,
-    TotientStreamResult,
-    SolveResult,
-    CrackResult,
-    HardwareResult,
-    LedgerResult,
-    TriageResult,
-    PeriodResult,
-    CribResult,
-    RunningKeyResult,
-    RunningKeyScanResult,
-    LexiconResult,
-    OpsecResult,
-    StatusResult,
 )
 from workstation.core.workstation import TerminalWorkstation
 from workstation.ui.formatters import ConsoleRenderer
 from workstation.ui.json_renderer import JsonRenderer
-from workstation.cli.parser import main, build_parser
+from workstation.cli.parser import main
 
 
 class TestTypedResults(unittest.TestCase):

@@ -22,7 +22,6 @@ import math
 import os
 import re
 import string
-import sys
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, Union
 
 ALPHABET = string.ascii_uppercase
@@ -134,16 +133,6 @@ def clean(text: str) -> str:
     return "".join(c for c in text.upper() if c in ALPHABET_SET)
 
 
-def letter_frequency(text: str) -> Dict[str, float]:
-    """Calculate percentage frequency of each letter."""
-    cleaned = clean(text)
-    n = len(cleaned)
-    if not n:
-        return {}
-    counts = Counter(cleaned)
-    return {letter: round(counts.get(letter, 0) / n * 100, 2) for letter in ALPHABET}
-
-
 def chi_squared_score(text: str) -> float:
     """
     Compute Chi-Squared statistic against standard English letter frequencies.
@@ -219,15 +208,6 @@ def english_word_ratio(text: str, min_word_len: int = 3) -> float:
             if cleaned[idx:idx + w_len] in CORE_WORDS_FROZEN:
                 covered[idx:idx + w_len] = b"\x01" * w_len
     return max(0.0, min(1.0, round(covered.count(1) / n_clean, 3)))
-
-
-def length_normalized_chi_squared(text: str) -> float:
-    """Compute per-symbol Chi-Squared divergence (chi2 / n) against standard English."""
-    cleaned = clean(text)
-    n = len(cleaned)
-    if not n:
-        return float("inf")
-    return round(chi_squared_score(text) / n, 4)
 
 
 def reduced_chi_squared(text: str, df: int = 25) -> float:
@@ -656,16 +636,6 @@ def doublet_rate_plausibility(
 
     plausible = not (n >= min_length and rate < min_rate)
     return plausible, rate
-
-
-def score_runic_candidate(rune_text: str) -> float:
-    """Evaluate linguistic plausibility directly in GF(29) Futhorc rune space."""
-    try:
-        from ciphers.taxonomy import score_composite_runes, clean_runes_to_indices
-    except ImportError:
-        from taxonomy import score_composite_runes, clean_runes_to_indices
-    indices = clean_runes_to_indices(rune_text)
-    return score_composite_runes(indices)
 
 
 def is_plausible_runic(rune_text: str) -> Tuple[bool, dict]:

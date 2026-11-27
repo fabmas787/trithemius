@@ -15,10 +15,9 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-import config
+from workstation.settings import current as current_settings
 from workstation.ui.formatters import ConsoleRenderer
 from workstation.core.results import (
-    TypedResult,
     GematriaResult,
     AtbashResult,
     VigenereResult,
@@ -54,12 +53,13 @@ class TerminalWorkstation:
 
     def __init__(
         self,
-        low_spec: bool = False,
+        low_spec: Optional[bool] = False,
         renderer: Optional[Any] = None,
     ) -> None:
-        self.low_spec = low_spec or config.LOW_SPEC_MODE
+        settings = current_settings()
+        self.low_spec = bool(low_spec) if low_spec is not None else settings.low_spec
         if self.low_spec:
-            config.LOW_SPEC_MODE = True
+            settings.low_spec = True
 
         self.ui = renderer if renderer is not None else ConsoleRenderer()
         self.last_calc_steps: List[Dict[str, Any]] = []

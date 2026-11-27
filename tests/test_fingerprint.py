@@ -15,7 +15,6 @@ from ciphers.fingerprint import (
     doublet_rate,
     doublet_z,
     ioc_n,
-    diff_hist,
     fingerprint,
     simulate,
     compare_fingerprints,

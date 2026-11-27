@@ -22,7 +22,7 @@ import re
 import struct
 import math
 from collections import Counter
-from typing import Dict, List, Tuple, Optional, Any, Set
+from typing import Dict, List, Tuple, Optional, Any
 
 MAGIC_SIGNATURES = {
     b"\xFF\xD8\xFF": "JPEG",

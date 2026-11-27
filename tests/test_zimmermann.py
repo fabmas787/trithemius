@@ -5,7 +5,6 @@ Unit tests for ciphers/zimmermann.py native OpenPGP RFC 4880 verification module
 import unittest
 import base64
 import hashlib
-import hmac
 import os
 import sys
 
@@ -16,11 +15,7 @@ if BASE_DIR not in sys.path:
 from ciphers.zimmermann import (
     crc24,
     dearmor,
-    parse_keys,
-    parse_signature,
     parse_cleartext,
-    verify_cleartext,
-    verify_detached,
     _rsa_pkcs1_ok,
     _HASHES,
 )

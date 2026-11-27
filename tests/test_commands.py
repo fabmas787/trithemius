@@ -5,7 +5,7 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from workstation.commands import COMMAND_SPECS, COMMAND_REGISTRY, get_command
+from workstation.commands import COMMAND_SPECS, get_command
 from workstation.core.workstation import TerminalWorkstation
 from workstation.cli.parser import build_parser
 

@@ -7,20 +7,18 @@ import glob
 import hashlib
 import os
 import re
-import sys
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-import config
 from ciphers.agrippa import (
-    decode_runes, latin_to_rune, rune_to_prime, gematria_prime_sum,
-    gematria_word_sums, rune_atbash, rune_atbash_shift, direct_translation,
+    decode_runes, latin_to_rune, gematria_prime_sum,
+    gematria_word_sums, rune_atbash, rune_atbash_shift,
     euler_totient, is_prime, prime_factors, index_to_rune,
-    INDEX_BY_RUNE, PRIME_BY_RUNE,
+    INDEX_BY_RUNE,
 )
 from ciphers.kasiski import (
     rune_vigenere_decode, rune_vigenere_encode, vigenere_decode, vigenere_encode,
     rune_index_of_coincidence, index_of_coincidence,
-    prime_totient_stream_decode, prime_totient_stream_encode, generate_prime_totients,
+    prime_totient_stream_decode, prime_totient_stream_encode,
 )
 from ciphers.interrupter import (
     rune_vigenere_decode_f_skip, rune_vigenere_encode_f_skip,

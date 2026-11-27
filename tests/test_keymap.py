@@ -16,7 +16,6 @@ from ciphers.keymap import (
     map_mod,
     map_reject,
     map_base29,
-    screen,
     screen_byte_source,
 )
 

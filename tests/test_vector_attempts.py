@@ -1,5 +1,4 @@
 import unittest
-import math
 import shutil
 import tempfile
 import os
@@ -12,10 +11,8 @@ from agents.ledger import (
     is_word_tested,
     filter_untested_words,
     query_similar_attempts,
-    get_attempts_stats,
-    canonical_page,
 )
-from ciphers.lexicon import get_rotated_vocabulary, get_master_dictionary
+from ciphers.lexicon import get_rotated_vocabulary
 from ciphers.taxonomy import crack_liber_primus
 from trithemius import TerminalWorkstation
 

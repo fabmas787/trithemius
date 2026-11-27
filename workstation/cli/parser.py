@@ -5,7 +5,7 @@ Command-Line Interface argument parser and dispatcher for Trithemius.
 import os
 import sys
 import argparse
-from typing import Optional, List
+from typing import Optional
 
 from workstation.ui.json_renderer import JsonRenderer
 

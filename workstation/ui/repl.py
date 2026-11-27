@@ -2,12 +2,12 @@
 Interactive REPL loop for Trithemius Workstation.
 """
 
+import importlib.util
 import os
 import sys
 import shlex
 from typing import List, Optional
 
-import config
 from workstation.core.workstation import CORPUS_DIR
 
 def run_repl(self, ui_mode: Optional[bool] = None):
@@ -25,11 +25,7 @@ def run_repl(self, ui_mode: Optional[bool] = None):
             is_tty = sys.stdin.isatty() and sys.stdout.isatty()
             not_dumb = os.environ.get("TERM", "").lower() != "dumb"
             if is_tty and not_dumb:
-                try:
-                    import textual
-                    launch_tui = True
-                except ImportError:
-                    launch_tui = False
+                launch_tui = importlib.util.find_spec("textual") is not None
 
         if launch_tui:
             try:
@@ -819,22 +815,7 @@ def dispatch_repl_command(
             self.print_command_list()
 
         elif cmd == "/profile":
-            if not args:
-                prof = "LOW-SPEC" if self.low_spec else "STANDARD"
-                print(f"[*] Current Profile: {prof}")
-                print("Usage: /profile <standard|low-spec>")
-            else:
-                choice = args[0].lower()
-                if choice in ("low", "low-spec", "lowspec"):
-                    self.low_spec = True
-                    config.LOW_SPEC_MODE = True
-                    print("[+] Hardware Profile: LOW-SPEC enabled (reduced memory footprint).\n")
-                elif choice in ("standard", "std", "high"):
-                    self.low_spec = False
-                    config.LOW_SPEC_MODE = False
-                    print("[+] Hardware Profile: STANDARD enabled.\n")
-                else:
-                    print("[!] Valid options: /profile standard | /profile low-spec")
+            self.run_profile(args[0] if args else None)
 
         else:
             print(f"[!] Unknown command '{cmd}'. Type '/help' for command list.")

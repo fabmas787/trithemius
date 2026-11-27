@@ -33,15 +33,11 @@ if BASE_DIR not in sys.path:
 
 try:
     from ciphers.solved_pages import (
-        SOLVED_PAGES_REGISTRY,
-        resolve_solved_page,
         solve_page,
         verify_all_solved_pages,
     )
 except ImportError:
     from solved_pages import (
-        SOLVED_PAGES_REGISTRY,
-        resolve_solved_page,
         solve_page,
         verify_all_solved_pages,
     )

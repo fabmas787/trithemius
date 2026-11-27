@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import random
 from collections import Counter
-from typing import Dict, List, Any, Optional, Sequence, Tuple
+from typing import Dict, List, Any, Optional, Sequence
 
 EMPIRICAL_UNSOLVED_LP = {
     "doublet_rate": 0.00663785,   # 86 doublets / 12,955 transitions = 0.66%

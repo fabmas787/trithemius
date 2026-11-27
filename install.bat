@@ -11,7 +11,7 @@ echo ======================================================================
 echo.
 
 REM 1. Check Python
-echo [1/5] Checking Python installation...
+echo [1/3] Checking Python installation...
 set "PY_CMD="
 
 where python >nul 2>nul

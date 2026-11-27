@@ -260,7 +260,7 @@ python3 trithemius.py totient-stream dec 71 --f-skip
 
 ## Verification & Regression Test Suite
 
-Run the full unit and integration test suite across `tests/` (Python $\ge 3.10$):
+Run the full unit and integration test suite (**379 tests across 40 test modules**, Python $\ge 3.10$):
 ```bash
 python3 -m unittest discover -s tests
 ```

@@ -10,19 +10,15 @@ Verifies:
 """
 
 import math
-import os
 import random
 import tempfile
 import unittest
 
-from ciphers.agrippa import INDEX_BY_RUNE, latin_to_rune
+from ciphers.agrippa import INDEX_BY_RUNE
 from ciphers.layout import (
-    LayoutStream,
-    MIResult,
     extract_layout_stream,
     compute_discrete_mutual_information,
     estimate_mutual_information,
-    analyze_all_features,
     calibrate_solved_pages,
 )
 from agents.ledger import count_attempts, has_been_tried

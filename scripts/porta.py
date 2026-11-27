@@ -25,18 +25,16 @@ import hashlib
 import unicodedata
 import argparse
 from collections import defaultdict
-from typing import List, Dict, Tuple, Optional, Union, Any
+from typing import List, Dict, Tuple, Union, Any
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 try:
-    from ciphers.agrippa import gematria_prime_sum
     from ciphers.entropy import shannon_entropy, index_of_coincidence
     from ciphers.opsec import inspect_pgp_text
 except ImportError:
-    from agrippa import gematria_prime_sum
     from entropy import shannon_entropy, index_of_coincidence
     from opsec import inspect_pgp_text
 

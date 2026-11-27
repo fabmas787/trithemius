@@ -21,7 +21,6 @@ from scripts.cryptanalyze_page56 import (
     execute_hypothesis_3_clause_word_vigenere,
     evaluate_candidate,
 )
-from ciphers.agrippa import INDEX_BY_RUNE, PRIME_BY_RUNE
 
 
 class TestCryptanalyzePage56(unittest.TestCase):

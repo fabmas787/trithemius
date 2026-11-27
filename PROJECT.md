@@ -34,4 +34,4 @@
 - `corpus/`: Page transcripts, indexes, and reference literature (`corpus/reference_texts/`).
 - `wordlists/`: Deduplicated uppercase English wordlists totaling 1,248,755 words (`00_sacred_lexicon.txt`, `01_english_dictionary.txt`, `02_english_ngrams_extra.txt`).
 - `vectordb/`: Local SQLite hypothesis ledgers (`ledger.sqlite3`, created on demand) and cached background bigram tables (`z29_background_bigrams.json`).
-- `tests/`: Unit/integration tests across 40 test modules, AST architecture checks (`test_architecture.py`), and golden master suites (`tests/golden/`).
+- `tests/`: 379 unit and integration tests across 40 test modules, AST architecture checks (`test_architecture.py`), and golden master suites (`tests/golden/`).

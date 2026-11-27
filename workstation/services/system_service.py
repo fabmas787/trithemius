@@ -6,9 +6,9 @@ Manages hardware acceleration (Metal/ANE), cryptographic ledger, hardware profil
 import os
 from typing import Any, Optional
 
-import config
 from ciphers.opsec import CICADA_KEY_ID, CICADA_FINGERPRINT
 from workstation.core.results import HardwareResult, LedgerResult, StatusResult
+from workstation.settings import current as current_settings
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CORPUS_DIR = os.path.join(BASE_DIR, "corpus")
@@ -56,7 +56,8 @@ class SystemService:
 
     def run_profile(self, mode: Optional[str] = None) -> bool:
         """Display or toggle hardware memory profile."""
-        low_spec = self.ws.low_spec if self.ws else config.LOW_SPEC_MODE
+        settings = current_settings()
+        low_spec = self.ws.low_spec if self.ws else settings.low_spec
         if not mode:
             prof = "LOW-SPEC" if low_spec else "STANDARD"
             print(f"[*] Current Profile: {prof}")
@@ -65,11 +66,11 @@ class SystemService:
         choice = mode.lower().strip()
         if choice in ("low", "low-spec", "lowspec"):
             low_spec = True
-            config.LOW_SPEC_MODE = True
+            settings.low_spec = True
             print("[+] Hardware Profile: LOW-SPEC enabled (reduced memory footprint).\n")
         elif choice in ("standard", "std", "high"):
             low_spec = False
-            config.LOW_SPEC_MODE = False
+            settings.low_spec = False
             print("[+] Hardware Profile: STANDARD enabled.\n")
         else:
             print("[!] Valid options: /profile standard | /profile low-spec")
@@ -80,7 +81,7 @@ class SystemService:
     def run_status(self) -> StatusResult:
         """Print workstation status telemetry."""
         files = [f for f in os.listdir(CORPUS_DIR) if os.path.isfile(os.path.join(CORPUS_DIR, f)) and not f.startswith(".")] if os.path.exists(CORPUS_DIR) else []
-        low_spec = self.ws.low_spec if self.ws else config.LOW_SPEC_MODE
+        low_spec = self.ws.low_spec if self.ws else current_settings().low_spec
         profile_desc = "LOW-SPEC" if low_spec else "STANDARD"
 
         telemetry = StatusResult(

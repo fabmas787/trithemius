@@ -23,7 +23,6 @@ from ciphers.running_key import (
     scan_reference_file,
     scan_reference_directory,
     log_running_key_attempt_to_ledger,
-    GATEKEEPER_THRESHOLD,
     REFERENCE_DIR,
 )
 from ciphers.lexicon import (
@@ -32,7 +31,7 @@ from ciphers.lexicon import (
     get_master_dictionary,
     FastLexiconIndex,
 )
-from ciphers.agrippa import latin_to_rune, INDEX_BY_RUNE, decode_runes, index_to_rune
+from ciphers.agrippa import latin_to_rune, INDEX_BY_RUNE
 
 
 class TestRunningKeyEngine(unittest.TestCase):

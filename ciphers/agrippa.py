@@ -16,7 +16,7 @@ Usage:
 import math
 import re
 import functools
-from typing import List, Tuple, Optional, Dict
+from typing import List, Tuple, Optional
 
 # The official 29 runes of Cicada 3301 Gematria Primus
 # (Rune, Latin, Index 0-28, Prime Value)
@@ -125,15 +125,6 @@ def index_to_rune(index: int) -> str:
 def rune_to_prime(rune: str) -> Optional[int]:
     """Return Gematria Primus prime value for a rune."""
     return PRIME_BY_RUNE.get(rune)
-
-
-def rune_to_latin(rune: str) -> str:
-    """Translate single rune or separator to Latin."""
-    if rune in LATIN_BY_RUNE:
-        return LATIN_BY_RUNE[rune]
-    if rune in PUNCTUATION_MAP:
-        return PUNCTUATION_MAP[rune]
-    return rune
 
 
 def decode_runes(rune_string: str, preserve_punctuation: bool = True) -> str:

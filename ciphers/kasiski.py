@@ -21,7 +21,7 @@ import string
 import os
 import sys
 import functools
-from typing import List, Union, Tuple, Dict, Optional, Set
+from typing import List, Union, Tuple, Optional, Set
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
@@ -29,31 +29,23 @@ if BASE_DIR not in sys.path:
 
 try:
     from ciphers.agrippa import (
-        INDEX_BY_RUNE, RUNE_BY_INDEX, index_to_rune, rune_to_index,
+        INDEX_BY_RUNE, index_to_rune,
         latin_to_rune, decode_runes, euler_totient, is_prime
     )
     from ciphers.interrupter import (
-        InterrupterConfig, InterruptMode,
+        InterrupterConfig,
         rune_vigenere_decode_dynamic, rune_vigenere_encode_dynamic,
         rune_vigenere_decode_f_skip, rune_vigenere_encode_f_skip,
-        verify_f_skip_alignment,
-        WELCOME_F_SKIP_POSITIONS, KOAN2_F_SKIP_POSITIONS,
-        canonical_key_shifts, divinity_shifts, firfumferenfe_shifts,
-        validate_canonical_alphabet
     )
 except ImportError:
     from agrippa import (
-        INDEX_BY_RUNE, RUNE_BY_INDEX, index_to_rune, rune_to_index,
+        INDEX_BY_RUNE, index_to_rune,
         latin_to_rune, decode_runes, euler_totient, is_prime
     )
     from interrupter import (
-        InterrupterConfig, InterruptMode,
+        InterrupterConfig,
         rune_vigenere_decode_dynamic, rune_vigenere_encode_dynamic,
         rune_vigenere_decode_f_skip, rune_vigenere_encode_f_skip,
-        verify_f_skip_alignment,
-        WELCOME_F_SKIP_POSITIONS, KOAN2_F_SKIP_POSITIONS,
-        canonical_key_shifts, divinity_shifts, firfumferenfe_shifts,
-        validate_canonical_alphabet
     )
 
 ALPHABET = string.ascii_uppercase
@@ -160,24 +152,6 @@ def friedman_test(ciphertext: str) -> float:
     if denominator <= 0:
         return float("inf")
     return numerator / denominator
-
-
-def consensus_key_length(ciphertext: str, max_len: int = 20, tolerance: int = 1) -> dict:
-    """Cross-check per-column IoC against Friedman's test."""
-    ioc_candidates = estimate_key_length(ciphertext, max_len=max_len)
-    top_ioc_guess = ioc_candidates[0][0] if ioc_candidates else 1
-    friedman_estimate = friedman_test(ciphertext)
-    agrees = (
-        friedman_estimate != float("inf")
-        and abs(friedman_estimate - top_ioc_guess) <= tolerance
-    )
-    return {
-        "ioc_top_guess": top_ioc_guess,
-        "ioc_top_3": ioc_candidates[:3],
-        "friedman_estimate": round(friedman_estimate, 2) if friedman_estimate != float("inf") else None,
-        "methods_agree": agrees,
-        "recommended_key_length": top_ioc_guess if agrees else None,
-    }
 
 
 # --- Liber Primus 29-Rune Vigenere (Modulo 29) ---
@@ -471,25 +445,6 @@ def prime_totient_stream_encode(
         elif preserve_separators:
             result.append(c)
     return "".join(result), effective_skips
-
-
-def rune_difference_periodogram(rune_text: str, max_lag: int = 30) -> Dict[int, float]:
-    """Comb filter measuring chi-squared deviation across all 29 difference bins."""
-    try:
-        from ciphers.taxonomy import difference_periodogram, clean_runes_to_indices
-    except ImportError:
-        from taxonomy import difference_periodogram, clean_runes_to_indices
-    indices = clean_runes_to_indices(rune_text)
-    return difference_periodogram(indices, max_lag=max_lag)
-
-
-def consensus_rune_key_length(rune_text: str, max_period: int = 30) -> List[Tuple[int, float, dict]]:
-    """Consensus key length estimation ensembling Kasiski, periodogram, and column-IoC."""
-    try:
-        from ciphers.taxonomy import consensus_key_length_estimation
-    except ImportError:
-        from taxonomy import consensus_key_length_estimation
-    return consensus_key_length_estimation(rune_text, max_period=max_period)
 
 
 GATEKEEPER_THRESHOLD: float = -3.38

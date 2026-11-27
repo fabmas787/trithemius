@@ -12,13 +12,8 @@ Covers:
 
 import os
 import sys
-import json
-import time
-import shutil
 import tempfile
-import sqlite3
 import unittest
-from unittest.mock import patch, MagicMock
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE_DIR)

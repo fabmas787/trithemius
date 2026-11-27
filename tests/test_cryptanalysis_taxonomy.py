@@ -24,8 +24,8 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 import agents.ledger as ledger
-from ciphers.agrippa import decode_runes, latin_to_rune
-from ciphers.kasiski import rune_vigenere_decode, rune_vigenere_encode
+from ciphers.agrippa import latin_to_rune
+from ciphers.kasiski import rune_vigenere_encode
 import ciphers.taxonomy as taxonomy
 import trithemius
 

@@ -31,15 +31,9 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 try:
-    from ciphers.agrippa import (
-        RUNE_TABLE, INDEX_BY_RUNE, RUNE_BY_INDEX, PRIME_BY_RUNE, LATIN_BY_RUNE,
-        index_to_rune, rune_to_index, latin_to_rune, decode_runes
-    )
+    from ciphers.agrippa import RUNE_TABLE, INDEX_BY_RUNE, index_to_rune, latin_to_rune
 except ImportError:
-    from agrippa import (
-        RUNE_TABLE, INDEX_BY_RUNE, RUNE_BY_INDEX, PRIME_BY_RUNE, LATIN_BY_RUNE,
-        index_to_rune, rune_to_index, latin_to_rune, decode_runes
-    )
+    from agrippa import RUNE_TABLE, INDEX_BY_RUNE, index_to_rune, latin_to_rune
 
 
 class InterruptMode(Enum):

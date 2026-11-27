@@ -55,25 +55,17 @@ if BASE_DIR not in sys.path:
 try:
     from ciphers.agrippa import (
         INDEX_BY_RUNE,
-        LATIN_BY_RUNE,
-        PRIME_BY_RUNE,
-        RUNE_BY_INDEX,
-        RUNE_TABLE,
         decode_runes,
-        euler_totient,
         index_to_rune,
         is_prime,
         latin_to_rune,
-        rune_to_index,
     )
     from ciphers.interrupter import (
         InterrupterConfig,
         KOAN2_F_SKIP_POSITIONS,
         WELCOME_F_SKIP_POSITIONS,
         canonical_key_shifts,
-        rune_vigenere_decode_dynamic,
         rune_vigenere_decode_f_skip,
-        rune_vigenere_encode_dynamic,
         analyze_f_skip_periodicity,
     )
     from ciphers.kasiski import prime_totient_stream_decode
@@ -82,25 +74,17 @@ try:
 except ImportError:
     from agrippa import (
         INDEX_BY_RUNE,
-        LATIN_BY_RUNE,
-        PRIME_BY_RUNE,
-        RUNE_BY_INDEX,
-        RUNE_TABLE,
         decode_runes,
-        euler_totient,
         index_to_rune,
         is_prime,
         latin_to_rune,
-        rune_to_index,
     )
     from interrupter import (
         InterrupterConfig,
         KOAN2_F_SKIP_POSITIONS,
         WELCOME_F_SKIP_POSITIONS,
         canonical_key_shifts,
-        rune_vigenere_decode_dynamic,
         rune_vigenere_decode_f_skip,
-        rune_vigenere_encode_dynamic,
         analyze_f_skip_periodicity,
     )
     from kasiski import prime_totient_stream_decode
@@ -628,17 +612,6 @@ def _build_sprt_table() -> Optional[List[List[float]]]:
 
 
 CALIBRATED_SPRT_LLR = _build_sprt_table()
-
-
-def screen_sprt(indices: List[int], alpha: float = 0.01, beta: float = 0.01) -> Tuple[str, int]:
-    """
-    Wald's Sequential Probability Ratio Test (SPRT) screening on Z29 bigrams.
-    Terminates early as soon as candidate decryption is definitively accepted or rejected.
-    Returns (decision, symbols_used) where decision in {'accept', 'reject', 'undecided'}.
-    """
-    if _sprt is None or CALIBRATED_SPRT_LLR is None:
-        return "undecided", len(indices)
-    return _sprt(indices, CALIBRATED_SPRT_LLR, alpha=alpha, beta=beta)
 
 
 # =============================================================================

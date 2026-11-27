@@ -14,10 +14,10 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from ciphers.agrippa import (
-    RUNE_TABLE, INDEX_BY_RUNE, latin_to_rune, decode_runes, index_to_rune
+    RUNE_TABLE, INDEX_BY_RUNE, latin_to_rune, decode_runes
 )
 from ciphers.interrupter import (
-    InterrupterConfig, InterruptMode,
+    InterrupterConfig,
     rune_vigenere_decode_dynamic, rune_vigenere_encode_dynamic,
     canonical_key_shifts, divinity_shifts, firfumferenfe_shifts,
     validate_canonical_alphabet

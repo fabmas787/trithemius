@@ -10,7 +10,6 @@ Tests for Phase 2 (Statistical Rigor) and Phase 3 (Exact Bigram Solver):
 
 import os
 import sys
-import math
 import random
 import unittest
 
@@ -20,7 +19,7 @@ if BASE_DIR not in sys.path:
 
 import ciphers.taxonomy as taxonomy
 from ciphers.agrippa import latin_to_rune
-from ciphers.kasiski import rune_vigenere_encode, rune_vigenere_decode
+from ciphers.kasiski import rune_vigenere_encode
 import agents.ledger as ledger
 
 

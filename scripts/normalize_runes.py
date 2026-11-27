@@ -21,9 +21,9 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 try:
-    from ciphers.agrippa import INDEX_BY_RUNE, decode_runes, gematria_prime_sum
+    from ciphers.agrippa import INDEX_BY_RUNE, gematria_prime_sum
 except ImportError:
-    from agrippa import INDEX_BY_RUNE, decode_runes, gematria_prime_sum
+    from agrippa import INDEX_BY_RUNE, gematria_prime_sum
 
 PUNCT_REPLACEMENTS = {
     "•": "᛫",

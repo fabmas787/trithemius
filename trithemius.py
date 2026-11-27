@@ -13,7 +13,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from workstation.cli.parser import main, build_parser, cli_dispatch
+from workstation.cli.parser import main
 
 CORPUS_DIR = os.path.join(BASE_DIR, "corpus")
 DB_DIR = os.path.join(BASE_DIR, "vectordb")

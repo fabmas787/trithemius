@@ -52,12 +52,9 @@ if BASE_DIR not in sys.path:
 try:
     from ciphers.agrippa import (
         INDEX_BY_RUNE,
-        LATIN_BY_RUNE,
         PRIME_BY_RUNE,
-        RUNE_BY_INDEX,
         decode_runes,
         index_to_rune,
-        latin_to_rune,
     )
     from ciphers.al_kindi import (
         chi_squared_score,
@@ -70,17 +67,13 @@ try:
     from ciphers.taxonomy import (
         score_composite_runes,
         surrogate_shuffle_test,
-        compute_unigram_ic,
     )
 except ImportError:
     from agrippa import (
         INDEX_BY_RUNE,
-        LATIN_BY_RUNE,
         PRIME_BY_RUNE,
-        RUNE_BY_INDEX,
         decode_runes,
         index_to_rune,
-        latin_to_rune,
     )
     from al_kindi import (
         chi_squared_score,
@@ -93,7 +86,6 @@ except ImportError:
     from taxonomy import (
         score_composite_runes,
         surrogate_shuffle_test,
-        compute_unigram_ic,
     )
 
 try:

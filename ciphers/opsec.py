@@ -13,7 +13,7 @@ Usage:
 
 import re
 import os
-from typing import Dict, Optional, Tuple, Any, List
+from typing import Dict, Optional, Any
 
 CICADA_KEY_ID = "7A35090F"
 # Official Primary Key Fingerprint (verified against 2012 messages and RFC 4880 v4 key packets)
@@ -42,11 +42,6 @@ MAGIC_SIGNATURES = {
     b"ID3": "MP3 Audio (ID3 Metadata)",
     b"\x50\x4B\x03\x04": "ZIP Archive",
 }
-
-
-def extract_pgp_blocks(text: str) -> list:
-    """Extract all ASCII-armored PGP signed message blocks."""
-    return PGP_SIGNED_REGEX.findall(text)
 
 
 def inspect_pgp_text(

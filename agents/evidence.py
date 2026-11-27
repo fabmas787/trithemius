@@ -14,7 +14,7 @@ from __future__ import annotations
 import sqlite3
 import os
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any
+from typing import Optional
 
 _DEFAULT_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "vectordb", "ledger.sqlite3"))
 _INIT_DB_PATH = os.environ.get("TRITHEMIUS_LEDGER_DB") or _DEFAULT_DB_PATH

@@ -11,7 +11,6 @@ import os
 import shlex
 import sys
 import threading
-import time
 from typing import Any, Dict, List, Optional
 
 from textual import work

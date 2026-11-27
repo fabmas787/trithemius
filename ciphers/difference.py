@@ -17,7 +17,7 @@ Features:
 from __future__ import annotations
 import math
 import hashlib
-from typing import List, Sequence, Tuple, Dict, Any, Optional
+from typing import List, Sequence, Dict, Optional
 
 N = 29
 

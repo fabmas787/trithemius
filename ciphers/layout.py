@@ -23,7 +23,7 @@ BASE_DIR = os.path.dirname(CURRENT_DIR)
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from ciphers.agrippa import INDEX_BY_RUNE, RUNE_BY_INDEX, latin_to_rune
+from ciphers.agrippa import INDEX_BY_RUNE
 from ciphers.interrupter import canonical_key_shifts
 from ciphers.taxonomy import sequential_mc_pvalue
 

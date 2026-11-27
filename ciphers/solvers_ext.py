@@ -20,7 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ciphers.agrippa import INDEX_BY_RUNE, decode_runes, index_to_rune, latin_to_rune
+from ciphers.agrippa import decode_runes, index_to_rune
 from ciphers.lexicon import word_to_rune_indices
 from ciphers.native_accel import native_score_z29_batch
 

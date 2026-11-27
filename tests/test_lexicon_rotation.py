@@ -9,7 +9,6 @@ from ciphers.lexicon import (
     generate_all_key_variants,
     get_rotated_vocabulary,
     get_master_dictionary,
-    SACRED_CANONICAL_WORDS,
 )
 from ciphers.taxonomy import crack_liber_primus
 from trithemius import TerminalWorkstation

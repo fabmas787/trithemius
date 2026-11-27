@@ -1,6 +1,4 @@
-import os
 import unittest
-import pathlib
 from tests.golden.record import CASES, REPL_SCRIPT, run_cli, run_repl, REF_DIR
 
 

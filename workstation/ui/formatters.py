@@ -4,14 +4,12 @@ Encapsulates all ANSI styling, tables, banners, and telemetry displays.
 Zero external dependencies.
 """
 
-import os
-import sys
 import textwrap
-from typing import Optional, Dict, List, Tuple, Any
+from typing import Optional, List, Any
 
 from ciphers.agrippa import decode_runes, is_prime
 from ciphers.running_key import GATEKEEPER_THRESHOLD
-from ciphers.opsec import CICADA_KEY_ID, CICADA_FINGERPRINT
+from ciphers.opsec import CICADA_KEY_ID
 
 
 class ConsoleRenderer:

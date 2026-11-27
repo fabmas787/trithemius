@@ -22,7 +22,6 @@ import sqlite3
 import os
 import re
 import json
-import math
 import hashlib
 import struct
 import sys
@@ -401,19 +400,8 @@ def count_attempts(family: Optional[str] = None, page: Optional[Union[str, int]]
 
 
 # -----------------------------------------------------------------------------
-# Legacy Interface (Preserved for compatibility)
+# Legacy Interface Helpers
 # -----------------------------------------------------------------------------
-
-def log_attempt(page: str, method: str, key: str = None, result: str = None,
-                success: bool = False, notes: str = None, db_path: Optional[str] = None):
-    conn = _connect(db_path)
-    conn.execute(
-        "INSERT INTO attempts (page, method, key, result, success, notes, timestamp) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (canonical_page(page), method, key, result, int(success), notes, datetime.now(timezone.utc).isoformat()),
-    )
-    conn.commit()
-    conn.close()
 
 
 def has_been_tried(
@@ -808,28 +796,6 @@ class TestedKeySet:
 
         self._arr = _merge_sorted_unique([self._arr, delta_arr])
         return len(delta_arr)
-
-
-def get_history(page: str = None, method: str = None, successful_only: bool = False, db_path: Optional[str] = None) -> list:
-    conn = _connect(db_path)
-    query = "SELECT page, method, key, result, success, notes, timestamp FROM attempts WHERE 1=1"
-    params = []
-    if page:
-        query += " AND page=?"
-        params.append(page)
-    if method:
-        query += " AND method=?"
-        params.append(method)
-    if successful_only:
-        query += " AND success=1"
-    query += " ORDER BY timestamp DESC"
-
-    cur = conn.execute(query, params)
-    rows = cur.fetchall()
-    conn.close()
-
-    cols = ["page", "method", "key", "result", "success", "notes", "timestamp"]
-    return [dict(zip(cols, row)) for row in rows]
 
 
 def summary(db_path: Optional[str] = None) -> str:

@@ -30,7 +30,6 @@ try:
     from ciphers.agrippa import INDEX_BY_RUNE, decode_runes, latin_to_rune
     from ciphers.al_kindi import is_plausible_english
     from ciphers.kasiski import (
-        generate_prime_totients,
         prime_totient_stream_decode,
         prime_totient_stream_encode,
         rune_index_of_coincidence,
@@ -39,7 +38,6 @@ except ImportError:
     from agrippa import INDEX_BY_RUNE, decode_runes, latin_to_rune
     from al_kindi import is_plausible_english
     from kasiski import (
-        generate_prime_totients,
         prime_totient_stream_decode,
         prime_totient_stream_encode,
         rune_index_of_coincidence,

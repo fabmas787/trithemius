@@ -17,8 +17,6 @@ from ciphers.difference import (
     mobius,
     liouville,
     carmichael_lambda,
-    sum_divisors,
-    count_divisors,
     generate_sequence,
     sequence_fingerprint,
 )

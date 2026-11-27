@@ -358,7 +358,7 @@ python3 trithemius.py --low-spec --json status
 
 ## 8. Automated Test & Regression Baseline
 
-The test suite runs across 40 test modules in `tests/` (see section list below):
+The test suite contains **379 automated unit and integration tests** executing across 40 test modules in `tests/`:
 - **Canonical Solvers & Solved Pages**:
   - `tests/test_canonical_solved_pages.py` (35 tests): Validates exact solutions for all 9 historically solved Liber Primus pages against wiki reference plaintext.
   - `tests/test_solved_pages.py` (33 tests): Validates deterministic end-to-end execution of canonical Liber Primus solvers.

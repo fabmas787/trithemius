@@ -3,7 +3,6 @@ Comprehensive verification suite for Workstream V.1 (/crack optimizations, stati
 CLI/REPL parity, and extended cryptanalytic solvers).
 """
 
-import hashlib
 import os
 import random
 import sys
@@ -17,7 +16,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 import agents.ledger as ledger
-from ciphers.agrippa import INDEX_BY_RUNE, decode_runes, latin_to_rune
+from ciphers.agrippa import latin_to_rune
 from ciphers.al_kindi import doublet_rate_plausibility
 from ciphers.interrupter import canonical_key_shifts, rune_vigenere_encode_f_skip
 from ciphers.kasiski import rune_vigenere_encode

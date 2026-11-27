@@ -20,7 +20,7 @@ import time
 import random
 import hashlib
 import threading
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 try:
     from ciphers.telemetry import (
@@ -46,30 +46,24 @@ if BASE_DIR not in sys.path:
 try:
     from ciphers.agrippa import (
         INDEX_BY_RUNE,
-        RUNE_BY_INDEX,
         latin_to_rune,
         decode_runes,
         index_to_rune,
     )
     from ciphers.kasiski import (
         GATEKEEPER_THRESHOLD,
-        score_unigram,
         score_composite_runes,
-        score_quadgram,
     )
 except ImportError:
     from agrippa import (
         INDEX_BY_RUNE,
-        RUNE_BY_INDEX,
         latin_to_rune,
         decode_runes,
         index_to_rune,
     )
     from kasiski import (
         GATEKEEPER_THRESHOLD,
-        score_unigram,
         score_composite_runes,
-        score_quadgram,
     )
 
 M = 29  # Field size GF(29)

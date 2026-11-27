@@ -12,7 +12,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from ciphers.provenance import inspect_jpeg_structure, provenance_gate
+from ciphers.provenance import provenance_gate
 
 
 def create_mock_jpeg(width=2400, height=3600, dpi=400, with_artifex=True) -> bytes:

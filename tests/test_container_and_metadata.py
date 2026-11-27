@@ -22,7 +22,6 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 import ciphers.container as container
-import ciphers.opsec as opsec
 
 
 class TestContainerGrammarAndOverlay(unittest.TestCase):

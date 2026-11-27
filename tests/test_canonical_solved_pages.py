@@ -21,8 +21,6 @@ if BASE_DIR not in sys.path:
 from ciphers.agrippa import (
     INDEX_BY_RUNE,
     decode_runes,
-    direct_translation,
-    latin_to_rune,
     rune_atbash,
     rune_atbash_shift,
 )
@@ -39,10 +37,8 @@ from ciphers.kasiski import (
     prime_totient_stream_decode,
     prime_totient_stream_encode,
     rune_vigenere_decode,
-    rune_vigenere_encode,
 )
 from ciphers.solved_pages import (
-    SOLVED_PAGES_REGISTRY,
     _normalize_latin_for_comparison,
     load_chunk_transcript,
     resolve_solved_page,

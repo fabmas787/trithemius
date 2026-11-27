@@ -3,8 +3,8 @@ Declarative Command Specifications for Trithemius Workstation.
 Single source of truth projected onto REPL dispatch, argparse subparsers, help manual, and tab-completion.
 """
 
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, Union
+from dataclasses import dataclass
+from typing import Any, Dict, Optional, Tuple
 
 
 @dataclass(frozen=True)
@@ -424,7 +424,3 @@ for _spec in COMMAND_SPECS:
 def get_command(name_or_alias: str) -> Optional[CommandSpec]:
     clean = name_or_alias.strip().lower().lstrip("/")
     return COMMAND_REGISTRY.get(clean)
-
-
-def get_all_commands() -> Tuple[CommandSpec, ...]:
-    return COMMAND_SPECS

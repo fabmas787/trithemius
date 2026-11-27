@@ -1,10 +1,12 @@
+import os
 import unittest
+from unittest.mock import patch
 from workstation.settings import Settings, current, set_current
-import config
+from workstation.core.workstation import TerminalWorkstation
 
 
 class TestSettingsSingleSourceOfTruth(unittest.TestCase):
-    """Verify bidirectional synchronization between Settings and legacy config."""
+    """Verify workstation.settings single source of truth and profile propagation."""
 
     def setUp(self):
         self.original_settings = current()
@@ -13,13 +15,24 @@ class TestSettingsSingleSourceOfTruth(unittest.TestCase):
     def tearDown(self):
         set_current(self.original_settings)
 
-    def test_settings_to_config_propagation(self):
-        s = current()
-        s.low_spec = True
-        self.assertTrue(config.LOW_SPEC_MODE)
+    def test_from_env_and_args_low_spec_override(self):
+        with patch.dict(os.environ, {"TRITHEMIUS_LOW_SPEC": "1"}):
+            s = Settings.from_env_and_args()
+            self.assertTrue(s.low_spec)
+            s_override = Settings.from_env_and_args(low_spec=False)
+            self.assertFalse(s_override.low_spec)
 
-    def test_config_setter_to_settings_propagation(self):
-        config.LOW_SPEC_MODE = True
+    def test_workstation_and_profile_update_settings_singleton(self):
+        ws = TerminalWorkstation(low_spec=True)
+        self.assertTrue(ws.low_spec)
+        self.assertTrue(current().low_spec)
+
+        ws.run_profile("standard")
+        self.assertFalse(ws.low_spec)
+        self.assertFalse(current().low_spec)
+
+        ws.run_profile("low-spec")
+        self.assertTrue(ws.low_spec)
         self.assertTrue(current().low_spec)
 
 

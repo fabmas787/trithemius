@@ -19,10 +19,8 @@ import zlib
 
 from agents.ledger import (
     TestedKeySet,
-    compute_batch_digest,
     compute_canonical_fingerprint,
     has_been_tried,
-    has_sweep_run,
     record_sweep_summary_and_candidates,
 )
 from ciphers.entropy import sliding_window_entropy, sliding_window_entropy_naive
