@@ -183,7 +183,7 @@ class ConsoleRenderer:
             ],
         },
         "/crack": {
-            "syntax": "/crack <text_filepath_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane]",
+            "syntax": "/crack <text_filepath_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane] [--zlead]",
             "summary": "Automated Liber Primus GF(29) Cryptanalytic Cascade Solver with Apple Silicon Acceleration",
             "description": (
                 "Executes the full 10-stage end-to-end cryptanalytic taxonomy pipeline:\n"
@@ -214,6 +214,7 @@ class ConsoleRenderer:
                 "--seed N:            Deterministic PRNG seed for randomized sampling and Monte Carlo tests.",
                 "--no-metal:          Force CPU execution instead of Apple Silicon Metal GPU shaders (useful for debugging or hardware comparison).",
                 "--no-ane:            Skip Apple Neural Engine (CoreML) semantic reranking; rely purely on statistical rune n-gram and IoC scoring.",
+                "--zlead:             Sort leaderboard by Z-score descending (highest first) instead of fitness score.",
             ],
             "examples": [
                 "/crack 56",
@@ -317,7 +318,7 @@ class ConsoleRenderer:
             ),
             "options": [],
             "examples": [
-                "/opsec corpus/page_73_solved.md",
+                "/opsec corpus/page_71_solved.md",
                 "/opsec \"-----BEGIN PGP SIGNED MESSAGE-----\\n...\"",
             ],
         },
@@ -531,6 +532,41 @@ class ConsoleRenderer:
                 "/quit",
             ],
         },
+        "/hill": {
+            "syntax": "/hill <text_or_page> [--dim 2|3|4] [--no-affine] [--phase-all]",
+            "summary": "Ciphertext-only projective GL_d(F_29) Hill / Affine Hill solver",
+            "description": "Screens projective GF(29) rows by IoC and assembles invertible Hill keys via directed bigram graphs.",
+            "options": ["--dim N: Block dimension 2..4 (default 2)", "--no-affine: Restrict to v=0 linear matrices", "--phase-all: Sweep all start phases"],
+            "examples": ["/hill 56 --dim 2", "/hill 56 --dim 3 --phase-all"],
+        },
+        "/sbox": {
+            "syntax": "/sbox <text_or_page> [--top-k N]",
+            "summary": "Disjoint non-linear F_29 S-Box sweep (inverse, power, Mobius)",
+            "description": "Evaluates 31,668 disjoint non-linear S-Boxes (affine-inverse, non-trivial power-affine, and Mobius).",
+            "options": ["--top-k N: Maximum top results to return (default 10)"],
+            "examples": ["/sbox 56", "/sbox 18 --top-k 5"],
+        },
+        "/stego-dct": {
+            "syntax": "/stego-dct <filepath> [--no-native]",
+            "summary": "Fridrich OutGuess 0.2 JPEG DCT & text whitespace steganalysis",
+            "description": "Detects 2-pass OutGuess 0.2 blockiness (4-px crop calibration), JSteg PoV chi^2, F5 shrinkage, and text zero-width/whitespace bits.",
+            "options": ["--no-native: Disable optional libjpeg C bridge"],
+            "examples": ["/stego-dct scan.jpg", "/stego-dct page.txt"],
+        },
+        "/nist-f29": {
+            "syntax": "/nist-f29 <text_or_page> [--dim 4] [--perm 200]",
+            "summary": "Calibrated GF(29) matrix rank binomial & AR(1) blue-noise FFT suite",
+            "description": "Runs exact 2-class binomial GF(29) rank test and AR(1)-whitened 29-channel permutation calibration.",
+            "options": ["--dim N: Matrix dimension (default 4)", "--perm N: Permutation count (default 200)"],
+            "examples": ["/nist-f29 56", "/nist-f29 18 --perm 300"],
+        },
+        "/oracle": {
+            "syntax": "/oracle <text_or_page> [--surrogates 100]",
+            "summary": "5-register runic statistical oracle (Modern/Archaic EN, Latin, Vowel-Dropped, Greek)",
+            "description": "Evaluates Futhorc indices across 5 linguistic registers with doublet-repaired surrogates and N_eff*5 Z_crit gating.",
+            "options": ["--surrogates N: Number of surrogate shuffles (default 100)"],
+            "examples": ["/oracle 56", "/oracle \"IN PRINCIPIO ERAT VERBUM\""],
+        },
     }
 
 
@@ -711,7 +747,8 @@ class ConsoleRenderer:
 
         candidates = data.get("top_candidates", [])
         if candidates:
-            print("|\n| TOP CANDIDATE DECRYPTIONS (Ranked by Calibrated GF(29) Fitness):")
+            sort_note = "Z-Score Descending" if data.get("zlead") else "Calibrated GF(29) Fitness"
+            print(f"|\n| TOP CANDIDATE DECRYPTIONS (Ranked by {sort_note}):")
             for idx, c in enumerate(candidates, 1):
                 k_repr = str(c.get('key_latin') or c.get('stream', '') or "")
                 score_str = f"Score: {c.get('score', 0):+.4f}"
@@ -1137,6 +1174,11 @@ class ConsoleRenderer:
                 ("/running-key-scan <p>", "Sliding window running-key scan across reference texts"),
                 ("/key-sweep <target>", "Batch-test large key lists with Metal GPU & TestedKeySet dedup"),
                 ("/lexicon [mode]", "Inspect master vocabulary and philosophical phrases"),
+                ("/hill <target> [--dim N]", "Ciphertext-only projective GL_d(F_29) Hill & Affine Hill solver"),
+                ("/sbox <target>", "Disjoint non-linear GF(29) S-Box sweep (31,668 maps)"),
+                ("/stego-dct <filepath>", "Fridrich OutGuess 0.2 JPEG DCT & text whitespace steganalysis"),
+                ("/nist-f29 <target>", "Calibrated GF(29) rank binomial & AR(1) blue-noise FFT suite"),
+                ("/oracle <target>", "5-register runic oracle (Modern/Archaic EN, Latin, VD, Greek)"),
                 ("/ledger [page]", "Inspect tested words and attempts in SQLite ledger"),
                 ("/explain (alias: /trace)", "Show mathematical trace from the last solver run"),
             ]),
@@ -1176,4 +1218,66 @@ class ConsoleRenderer:
         print(f"| Hardware Profile:{telemetry['profile_desc']}")
         print(f"| Corpus Files:    {telemetry['corpus_files']} files in corpus/")
         print(f"| Official PGP:    {telemetry['pgp_key_id']} ({telemetry['pgp_fingerprint']}...)")
+        print("+--------------------------------------------------------------------------\n")
+
+    def print_hill(self, data: dict):
+        print("\n+--- [HILL GF(29) PROJECTIVE SOLVER] --------------------------------------")
+        print(f"| Dim: {data.get('dim', 2)} | Tested Hypotheses: {data.get('n_tested_hypotheses', 0)}")
+        for idx, c in enumerate(data.get("candidates", [])[:5], 1):
+            print(f"| {idx}. [{c.get('score', 0):+.4f}] {c.get('method')} phase={c.get('phase')} -> {c.get('plaintext_latin', '')[:48]}")
+        print("+--------------------------------------------------------------------------\n")
+
+    def print_sbox(self, data: dict):
+        print("\n+--- [NON-LINEAR GF(29) S-BOX SWEEP] --------------------------------------")
+        print(f"| Tested Hypotheses: {data.get('n_tested_hypotheses', 0)} | Z_crit: {data.get('z_crit', 4.0):.4f}")
+        for idx, c in enumerate(data.get("candidates", [])[:5], 1):
+            print(f"| {idx}. [{c.get('score', 0):+.4f}] {c.get('family')} {c.get('params')} -> {c.get('plaintext_latin', '')[:44]}")
+        print("+--------------------------------------------------------------------------\n")
+
+    def print_stego_dct(self, data: dict):
+        print("\n+--- [STEGANOGRAPHY DCT / CHANNEL INSPECTOR] -------------------------------")
+        if data.get("error"):
+            print(f"| Error: {data['error']}")
+        elif data.get("is_jpeg"):
+            og = data.get("outguess02") or {}
+            pov = data.get("pov_jsteg") or {}
+            f5 = data.get("f5_shrinkage") or {}
+            print(f"| OutGuess 0.2 beta_hat: {og.get('beta_hat', 0):+.4f} (S={og.get('S')}, S0={og.get('S_0')}, backend={og.get('backend')})")
+            print(f"| JSteg PoV chi2 p_val:  {pov.get('p_value', 1.0):.6f} | F5 excess zeros: {f5.get('excess_zero_shrinkage', 0):+.6f}")
+            incompat = data.get("incompat_blocks")
+            if isinstance(incompat, dict):
+                if not incompat.get("applicable", False):
+                    print("| Incompatible DCT blocks: N/A")
+                else:
+                    print(
+                        f"| Incompatible DCT blocks: {incompat.get('unsolved_blocks', 0)}/{incompat.get('blocks_tested', 0)} "
+                        f"(ratio={incompat.get('unsolved_ratio', 0.0):.4f}, LLR={incompat.get('llr_score', 0.0):.3f})"
+                    )
+        else:
+            tc = data.get("text_channels") or {}
+            print(f"| Trailing WS bits: {tc.get('trailing_ws_bit_count', 0)} | Zero-width: {tc.get('zero_width_count', 0)} | Mixed EOL: {tc.get('mixed_line_endings')}")
+        print("+--------------------------------------------------------------------------\n")
+
+    def print_nist_f29(self, data: dict):
+        mr = data.get("matrix_rank", {})
+        bn = data.get("spectral_blue_noise", {})
+        print("\n+--- [NIST / GF(29) RANK & AR(1) BLUE-NOISE SUITE] ------------------------")
+        print(f"| GF(29) Rank (d={mr.get('dim', 4)}): {mr.get('n_full_rank', 0)}/{mr.get('n_matrices', 0)} full (p={mr.get('p_value', 1.0):.6f})")
+        print(f"| Blue-Noise FFT: rho_1={bn.get('rho_1', 0):+.5f} peak={bn.get('peak_ratio_whitened', 0):.3f} p={bn.get('p_value', 1.0):.6f}")
+        print("+--------------------------------------------------------------------------\n")
+
+    def print_oracle(self, data: dict):
+        print("\n+--- [5-REGISTER STATISTICAL ORACLE] --------------------------------------")
+        print(f"| Best Register: {data.get('best_register')} (Z={data.get('best_z_score', 0):+.4f}, Z_crit={data.get('z_crit', 4.0):.4f}, passes={data.get('passes_any')})")
+        for reg, stats in (data.get("registers") or {}).items():
+            print(f"|   {reg:<14}: score={stats.get('score', 0):+.4f} Z={stats.get('z_score', 0):+.2f} pass={stats.get('passes_z_crit')}")
+        cal = data.get("calibrated_controls")
+        if isinstance(cal, dict):
+            cg = cal.get("control_gap") or {}
+            sh = cal.get("split_half") or {}
+            print(
+                f"| Calibrated Controls: gap={cg.get('target_vs_shuffle_gap', 0.0):+.4f} "
+                f"(exceeds_ceiling={cg.get('exceeds_nonlanguage_ceiling')}) | "
+                f"split_half_gap={sh.get('generalization_gap', 0.0):+.4f}"
+            )
         print("+--------------------------------------------------------------------------\n")

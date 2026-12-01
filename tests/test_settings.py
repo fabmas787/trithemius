@@ -35,6 +35,23 @@ class TestSettingsSingleSourceOfTruth(unittest.TestCase):
         self.assertTrue(ws.low_spec)
         self.assertTrue(current().low_spec)
 
+    def test_benchmark_dir_monkeypatch_and_corrupt_json_guard(self):
+        import tempfile
+        import scripts.benchmark as bm
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_bench = bm.BENCH_DIR
+            try:
+                bm.BENCH_DIR = tmp
+                self.assertEqual(bm.get_bench_dir(), tmp)
+                bfile = os.path.join(tmp, "bench_baselines.json")
+                with open(bfile, "w", encoding="utf-8") as f:
+                    f.write("{corrupt json")
+                with self.assertRaises(ValueError):
+                    bm.save_baseline("new", {"a": {"p50_ms": 1.0, "min_ms": 1.0, "max_ms": 1.0}})
+            finally:
+                bm.BENCH_DIR = orig_bench
+
 
 if __name__ == "__main__":
     unittest.main()

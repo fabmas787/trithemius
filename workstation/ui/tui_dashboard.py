@@ -102,7 +102,9 @@ class TrithemiusApp(App):
         self.command_history: List[str] = []
         self.history_index: int = -1
         self.active_candidates_map: Dict[str, int] = {}
+        self.live_candidates: Dict[str, Dict[str, Any]] = {}
         self.current_candidate_count = 0
+        self.leaderboard_sort_by_z = False
 
     def compose(self) -> ComposeResult:
         yield HeaderBar(id="header_bar")
@@ -120,7 +122,7 @@ class TrithemiusApp(App):
                         yield RichLog(id="calc_trace", highlight=True, markup=True, wrap=True)
 
                     with Vertical(id="leaderboard_pane"):
-                        yield Label("[bold cyan]Live Decryption Leaderboard[/]", classes="section_title")
+                        yield Label("[bold cyan]Live Decryption Leaderboard[/]", id="leaderboard_title", classes="section_title")
                         yield DataTable(id="leaderboard", zebra_stripes=True)
 
         with Horizontal(id="command_container"):
@@ -222,6 +224,7 @@ class TrithemiusApp(App):
             self.query_one("#calc_trace", RichLog).clear()
             self.query_one("#leaderboard", DataTable).clear()
             self.active_candidates_map.clear()
+            self.live_candidates.clear()
             self.current_candidate_count = 0
 
     # -------------------------------------------------------------------------
@@ -274,32 +277,76 @@ class TrithemiusApp(App):
         elif isinstance(event, CandidateEvent):
             leaderboard = self.query_one("#leaderboard", DataTable)
             z_str = f"{event.z_score:+.2f}" if event.z_score is not None else "—"
-            self.current_candidate_count += 1
-            rank = self.current_candidate_count
-            row_key = leaderboard.add_row(
-                str(rank),
-                f"{event.score:+.4f}",
-                event.method[:24],
-                event.key[:18],
-                event.plaintext_preview[:35] + "...",
-                z_str,
-                key=event.candidate_id,
-            )
-            self.active_candidates_map[event.candidate_id] = rank
+            self.live_candidates[event.candidate_id] = {
+                "candidate_id": event.candidate_id,
+                "score": float(event.score),
+                "method": event.method[:24],
+                "key": event.key[:18],
+                "preview": event.plaintext_preview[:35] + "...",
+                "z_score": event.z_score,
+                "z_display": z_str,
+            }
+            if self.leaderboard_sort_by_z:
+                self._refresh_live_leaderboard()
+            else:
+                self.current_candidate_count += 1
+                rank = self.current_candidate_count
+                leaderboard.add_row(
+                    str(rank),
+                    f"{event.score:+.4f}",
+                    event.method[:24],
+                    event.key[:18],
+                    event.plaintext_preview[:35] + "...",
+                    z_str,
+                    key=event.candidate_id,
+                )
+                self.active_candidates_map[event.candidate_id] = rank
 
         elif isinstance(event, CandidateUpdateEvent):
             leaderboard = self.query_one("#leaderboard", DataTable)
-            if event.candidate_id in self.active_candidates_map:
+            if event.candidate_id in self.live_candidates:
                 sig_tag = " [bold green]SIG[/]" if event.is_significant else " [dim]INSIG[/]"
                 z_display = f"{event.z_score:+.2f}{sig_tag}"
-                try:
-                    leaderboard.update_cell(
-                        row_key=event.candidate_id,
-                        column_key="z_score",
-                        value=z_display,
-                    )
-                except Exception:
-                    pass
+                self.live_candidates[event.candidate_id]["z_score"] = event.z_score
+                self.live_candidates[event.candidate_id]["z_display"] = z_display
+                if self.leaderboard_sort_by_z:
+                    self._refresh_live_leaderboard()
+                elif event.candidate_id in self.active_candidates_map:
+                    try:
+                        leaderboard.update_cell(
+                            row_key=event.candidate_id,
+                            column_key="z_score",
+                            value=z_display,
+                        )
+                    except Exception:
+                        pass
+
+    def _refresh_live_leaderboard(self) -> None:
+        """Re-render live leaderboard rows sorted by Z-score descending (highest first)."""
+        leaderboard = self.query_one("#leaderboard", DataTable)
+        leaderboard.clear()
+        self.active_candidates_map.clear()
+        ordered = sorted(
+            self.live_candidates.values(),
+            key=lambda c: (
+                c["z_score"] is not None,
+                float(c["z_score"]) if c["z_score"] is not None else float("-inf"),
+                c["score"],
+            ),
+            reverse=True,
+        )
+        for idx, row in enumerate(ordered, 1):
+            leaderboard.add_row(
+                str(idx),
+                f"{row['score']:+.4f}",
+                row["method"],
+                row["key"],
+                row["preview"],
+                row["z_display"],
+                key=row["candidate_id"],
+            )
+            self.active_candidates_map[row["candidate_id"]] = idx
+        self.current_candidate_count = len(ordered)
 
     # -------------------------------------------------------------------------
     # Command Dispatch & Worker Thread
@@ -358,7 +405,6 @@ class TrithemiusApp(App):
 
             cmd_name = parts[0].lower() if parts else ""
             args = parts[1:]
-            console = self.query_one("#console_log", RichLog)
             worker_tid = threading.get_ident()
 
             class _ConsoleStream:
@@ -373,7 +419,9 @@ class TrithemiusApp(App):
                             self._app.is_running
                             and threading.get_ident() != getattr(self._app, "_thread_id", None)
                         ):
-                            self._app.call_from_thread(console.write, Text(line))
+                            self._app.call_from_thread(
+                                lambda msg=line: self._app.query_one("#console_log", RichLog).write(Text(msg))
+                            )
                         else:
                             self._orig.write(line + "\n")
                     except RuntimeError:
@@ -402,10 +450,20 @@ class TrithemiusApp(App):
             solver_cmds = ("/crack", "/running-key-scan", "/key-sweep", "/keysweep")
 
             if cmd_name in solver_cmds and args and validate_solver_command(command) is None:
+                self.leaderboard_sort_by_z = any(a.lower() in ("--zlead", "--z-lead") for a in args)
+                lb_title = (
+                    "[bold cyan]Live Decryption Leaderboard (Z-Score)[/]"
+                    if self.leaderboard_sort_by_z
+                    else "[bold cyan]Live Decryption Leaderboard[/]"
+                )
+                self.call_from_thread(
+                    lambda t=lb_title: self.query_one("#leaderboard_title", Label).update(t)
+                )
                 self.call_from_thread(self.action_show_solver)
-                self.call_from_thread(self.query_one("#calc_trace", RichLog).clear)
-                self.call_from_thread(self.query_one("#leaderboard", DataTable).clear)
+                self.call_from_thread(lambda: self.query_one("#calc_trace", RichLog).clear())
+                self.call_from_thread(lambda: self.query_one("#leaderboard", DataTable).clear())
                 self.active_candidates_map.clear()
+                self.live_candidates.clear()
                 self.current_candidate_count = 0
 
                 with redirect_stdout(out_stream), redirect_stderr(err_stream):
@@ -434,7 +492,10 @@ class TrithemiusApp(App):
                 self.hydrate_header_telemetry()
 
         except Exception as e:
-            self.call_from_thread(self.query_one("#console_log", RichLog).write, f"[bold red]Error:[/] {e}")
+            err_msg = f"[bold red]Error:[/] {e}"
+            self.call_from_thread(
+                lambda m=err_msg: self.query_one("#console_log", RichLog).write(m)
+            )
         finally:
             self.is_running_job = False
             self.call_from_thread(self._finalize_job)
@@ -450,6 +511,14 @@ class TrithemiusApp(App):
         winner = getattr(res, "winner", None) or (res.get("winner") if isinstance(res, dict) else None)
         top_candidates = getattr(res, "top_candidates", []) or (res.get("top_candidates") if isinstance(res, dict) else [])
         if top_candidates:
+            sort_by_z = self.leaderboard_sort_by_z or bool(isinstance(res, dict) and res.get("zlead"))
+            if sort_by_z:
+                def _z_key(c: Dict[str, Any]) -> tuple:
+                    zv = c.get("z_score")
+                    if zv is None and isinstance(c.get("significance"), dict):
+                        zv = c["significance"].get("z_score")
+                    return (zv is not None, float(zv) if zv is not None else float("-inf"), float(c.get("score", 0.0)))
+                top_candidates = sorted(top_candidates, key=_z_key, reverse=True)
             leaderboard = self.query_one("#leaderboard", DataTable)
             leaderboard.clear()
             self.active_candidates_map.clear()
@@ -492,6 +561,16 @@ class TrithemiusApp(App):
         trace = self.query_one("#calc_trace", RichLog)
         cands = getattr(res, "candidates", []) or (res.get("candidates") if isinstance(res, dict) else [])
         if cands:
+            if self.leaderboard_sort_by_z:
+                cands = sorted(
+                    cands,
+                    key=lambda c: (
+                        c.get("z_score") is not None,
+                        float(c["z_score"]) if c.get("z_score") is not None else float("-inf"),
+                        float(c.get("score", 0.0)),
+                    ),
+                    reverse=True,
+                )
             leaderboard = self.query_one("#leaderboard", DataTable)
             leaderboard.clear()
             self.active_candidates_map.clear()
@@ -516,6 +595,16 @@ class TrithemiusApp(App):
         trace = self.query_one("#calc_trace", RichLog)
         cands = getattr(res, "candidates", []) or (res.get("candidates") if isinstance(res, dict) else [])
         if cands:
+            if self.leaderboard_sort_by_z:
+                cands = sorted(
+                    cands,
+                    key=lambda c: (
+                        c.get("z_score") is not None,
+                        float(c["z_score"]) if c.get("z_score") is not None else float("-inf"),
+                        float(c.get("score", 0.0)),
+                    ),
+                    reverse=True,
+                )
             leaderboard = self.query_one("#leaderboard", DataTable)
             leaderboard.clear()
             self.active_candidates_map.clear()

@@ -404,6 +404,19 @@ class TestPhilosophicalCorpusAndLexicon(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, f"Subprocess import failed: {proc.stderr}")
         self.assertIn("OK", proc.stdout)
 
+    def test_scan_keystream_stage2_d_kl_is_finite_float(self):
+        """Stage-2 running-key candidates must populate finite d_kl using kl_divergence_english."""
+        import math
+        from ciphers.running_key import scan_keystream
+
+        cipher = [i % 29 for i in range(40)]
+        key = [(i * 3) % 29 for i in range(80)]
+        cands = scan_keystream(cipher, key, mode="sub", f_skip=False, top_k=3)
+        self.assertGreater(len(cands), 0)
+        d_kl = cands[0]["stage2_metrics"]["d_kl"]
+        self.assertIsInstance(d_kl, float)
+        self.assertTrue(math.isfinite(d_kl))
+
 
 if __name__ == "__main__":
     unittest.main()

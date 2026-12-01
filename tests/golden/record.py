@@ -26,7 +26,7 @@ CASES = {
     "period_56":        ["period", "56", "30"],
     "crib_56":          ["crib", "56", "DIVINITY"],
     "crack_0":          ["crack", "0"],
-    "opsec_p73":        ["opsec", "corpus/page_73_solved.md"],
+    "opsec_p73":        ["opsec", "corpus/page_71_solved.md"],
     "status":           ["status"],
     "help":             ["--help"],
 }

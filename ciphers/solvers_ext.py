@@ -39,6 +39,11 @@ def _get_logp_arrays(
 ) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]:
     """Normalize unigram (29,), bigram (29, 29), and optional trigram (29, 29, 29) tables."""
     tax_mod = sys.modules.get("ciphers.taxonomy")
+    if tax_mod is None and (unigram_logp is None or bigram_logp is None):
+        try:
+            import ciphers.taxonomy as tax_mod
+        except ImportError:
+            tax_mod = None
     if unigram_logp is None and tax_mod is not None:
         unigram_logp = getattr(tax_mod, "RUNIC_UNIGRAM_LOGP", None)
     if bigram_logp is None and tax_mod is not None:
@@ -669,6 +674,7 @@ def solve_masc_z29(
     restarts: int = 6,
     steps: int = 2500,
     seed: int = 3301,
+    entropy_reg: float = 0.15,
     cancel_event: Any = None,
 ) -> List[Dict[str, Any]]:
     """
@@ -732,11 +738,19 @@ def solve_masc_z29(
             tri_c1 = tri_c2 = tri_c3 = tri_w = None
             w_u, w_b, w_t = 0.30, 0.70, 0.0
 
+        h_target = min(4.18, 4.18 - 28.0 / (2.0 * max(1, n) * math.log(2.0)))
+
         def _obj(dmap: np.ndarray) -> float:
             val = w_u * float(np.dot(c_uni, u_arr[dmap]))
             val += w_b * float(np.sum(c_bi * b_arr[dmap[:, None], dmap[None, :]]))
             if t_arr is not None and tri_c1 is not None:
                 val += w_t * float(np.dot(tri_w, t_arr[dmap[tri_c1], dmap[tri_c2], dmap[tri_c3]]))
+            if entropy_reg > 0.0:
+                p_emp = np.zeros(M, dtype=np.float64)
+                np.add.at(p_emp, dmap, c_uni)
+                nz = p_emp > 0.0
+                h_emp = -float(np.sum(p_emp[nz] * np.log2(p_emp[nz])))
+                val -= entropy_reg * max(0.0, h_target - h_emp)
             return val
 
         rng = np.random.default_rng(seed)

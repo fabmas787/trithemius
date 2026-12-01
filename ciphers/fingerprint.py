@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import random
 from collections import Counter
-from typing import Dict, List, Any, Optional, Sequence
+from typing import Dict, List, Any, Optional, Sequence, Tuple
 
 EMPIRICAL_UNSOLVED_LP = {
     "doublet_rate": 0.00663785,   # 86 doublets / 12,955 transitions = 0.66%
@@ -141,7 +141,106 @@ def simulate(family: str, plaintext: Sequence[int], rng: Optional[random.Random]
             prev = c
         return out
 
+    if fam == "markov_copy_t":
+        # First-order Markov process calibrated to EMPIRICAL_UNSOLVED_LP doublet suppression
+        if not plaintext:
+            return []
+        p_same = float(kw.get("doublet_prob", EMPIRICAL_UNSOLVED_LP["doublet_rate"]))
+        p_same = max(0.0, min(1.0, p_same))
+        out = [rng.randrange(n)]
+        for _ in plaintext[1:]:
+            prev = out[-1]
+            if n > 1 and rng.random() >= p_same:
+                c = (prev + rng.randrange(1, n)) % n
+            else:
+                c = prev
+            out.append(c)
+        return out
+
+    if fam == "edge_coupled_pseudotext":
+        # Word-length-matched synthetic tokens with inter-word boundary transitions
+        # last(w_{t-1}) -> first(w_t) and doublet-suppressed interior runes r_j != r_{j-1}.
+        total = len(plaintext)
+        if total == 0:
+            return []
+        word_lengths = kw.get("word_lengths")
+        if word_lengths is None:
+            word_lengths = []
+            rem = total
+            while rem > 0:
+                wl = min(rem, rng.randint(2, 6))
+                word_lengths.append(wl)
+                rem -= wl
+        out: List[int] = []
+        prev_last: Optional[int] = None
+        # Deterministic-per-call boundary coupling table: last(w_{t-1}) -> preferred first(w_t)
+        boundary_shift = rng.randrange(1, n) if n > 1 else 0
+        for wl in word_lengths:
+            if wl <= 0:
+                continue
+            if prev_last is None:
+                first = rng.randrange(n)
+            else:
+                # 65% edge-coupled transition, 35% uniform fallback
+                if rng.random() < 0.65:
+                    first = (prev_last + boundary_shift) % n
+                else:
+                    first = rng.randrange(n)
+            word = [first]
+            for _ in range(1, wl):
+                prev = word[-1]
+                nxt = (prev + rng.randrange(1, n)) % n if n > 1 else prev
+                word.append(nxt)
+            out.extend(word)
+            prev_last = word[-1]
+        return out[:total]
+
     raise ValueError(f"Unknown cipher family: {family}")
+
+
+def boundary_preserving_word_shuffle(
+    words: Sequence[Sequence[int]],
+    rng: Optional[random.Random] = None,
+) -> Tuple[List[List[int]], Dict[str, Any]]:
+    """
+    Permute words strictly within buckets sharing (w[0], w[-1]).
+    Returns (shuffled_words, diagnostics) where diagnostics reports:
+    moved_fraction, singleton_fraction, and low_mobility_warning (singleton_fraction > 0.70).
+    """
+    if rng is None:
+        rng = random.Random()
+    n_words = len(words)
+    if n_words == 0:
+        return [], {
+            "moved_fraction": 0.0,
+            "singleton_fraction": 0.0,
+            "low_mobility_warning": False,
+        }
+
+    buckets: Dict[Optional[Tuple[int, int]], List[int]] = {}
+    for idx, w in enumerate(words):
+        key = (w[0], w[-1]) if len(w) > 0 else None
+        buckets.setdefault(key, []).append(idx)
+
+    perm = list(range(n_words))
+    singleton_count = 0
+    for indices in buckets.values():
+        if len(indices) == 1:
+            singleton_count += 1
+        else:
+            shuffled_indices = list(indices)
+            rng.shuffle(shuffled_indices)
+            for orig_i, new_i in zip(indices, shuffled_indices):
+                perm[orig_i] = new_i
+
+    shuffled_words = [list(words[perm[i]]) for i in range(n_words)]
+    moved_count = sum(1 for i in range(n_words) if perm[i] != i)
+    singleton_fraction = singleton_count / n_words
+    return shuffled_words, {
+        "moved_fraction": moved_count / n_words,
+        "singleton_fraction": singleton_fraction,
+        "low_mobility_warning": singleton_fraction > 0.70,
+    }
 
 
 def compare_fingerprints(fp1: Dict[str, Any], fp2: Dict[str, Any] = EMPIRICAL_UNSOLVED_LP) -> float:

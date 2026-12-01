@@ -21,7 +21,7 @@ Corrections to previous flawed literature & code:
 
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import List, Union, Tuple, Dict, Optional, Set, Any
+from typing import List, Union, Tuple, Dict, Optional, Sequence, Set, Any
 import os
 import sys
 
@@ -350,6 +350,29 @@ def verify_f_skip_alignment(plaintext: str, skip_indices: Set[int]) -> bool:
     return True
 
 
+def resolve_canonical_f_skip_positions(
+    clean_runes: Sequence[str],
+    key: Union[str, Sequence[int]],
+) -> Optional[Set[int]]:
+    """Return canonical F-skip positions only when key and 4-rune prefix match Welcome or Koan 2."""
+    n_runes = len(clean_runes)
+    if n_runes < 4:
+        return None
+    prefix_4 = "".join(clean_runes[:4])
+    if isinstance(key, str):
+        norm_key = key.upper().strip()
+    elif isinstance(key, Sequence):
+        norm_key = "".join(index_to_rune(int(x) % 29) for x in key)
+    else:
+        return None
+
+    if norm_key in ("DIVINITY", "ᛞᛁᚢᛁᚾᛁᛏᚣ") and prefix_4 == "ᚢᛠᛝᛋ":
+        return {p for p in WELCOME_F_SKIP_POSITIONS if p < n_runes}
+    if norm_key in ("FIRFUMFERENFE", "ᚠᛁᚱᚠᚢᛗᚠᛖᚱᛖᚾᚠᛖ") and prefix_4 == "ᚪᛋᚹᚪ":
+        return {p for p in KOAN2_F_SKIP_POSITIONS if p < n_runes}
+    return None
+
+
 def rune_vigenere_decode_f_skip(
     ciphertext: str,
     key: Union[str, List[int]],
@@ -370,15 +393,9 @@ def rune_vigenere_decode_f_skip(
     clean_runes = [c for c in input_runes if c in INDEX_BY_RUNE]
 
     if skip_indices is None:
-        key_str = key if isinstance(key, str) else ""
-        norm_key = key_str.upper().strip()
-        n_runes = len(clean_runes)
-        prefix_4 = "".join(clean_runes[:4]) if n_runes >= 4 else ""
-
-        if norm_key in ("DIVINITY", "ᛞᛁᚢᛁᚾᛁᛏᚣ") and (n_runes == 545 or prefix_4 == "ᚢᛠᛝᛋ" or n_runes >= 515):
-            skip_indices = WELCOME_F_SKIP_POSITIONS
-        elif norm_key in ("FIRFUMFERENFE", "ᚠᛁᚱᚠᚢᛗᚠᛖᚱᛖᚾᚠᛖ") and (n_runes == 135 or prefix_4 == "ᚪᛋᚹᚪ" or n_runes >= 59):
-            skip_indices = KOAN2_F_SKIP_POSITIONS
+        canonical_skips = resolve_canonical_f_skip_positions(clean_runes, key)
+        if canonical_skips is not None:
+            skip_indices = canonical_skips
         else:
             # Auto-detect Fehu pause positions from unencrypted Fehu runes in ciphertext
             skip_indices = {i for i, c in enumerate(clean_runes) if c == "ᚠ"}

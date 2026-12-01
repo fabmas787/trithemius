@@ -832,108 +832,161 @@ def run_cryptanalysis(
     corpus_path: Optional[str] = None,
     log_db: bool = True,
     top_k: int = 5,
+    command: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Execute all three prioritized hypotheses and return comprehensive results."""
-    t0 = time.time()
-    data = load_page_56_transcript(corpus_path)
-    rune_indices = data["rune_indices"]
-    clauses_indices = data["clauses_indices"]
-    words_indices = data["words_indices"]
-    trans_text = data["trans_text"]
+    from agents.experiment_journal import record_experiment_run, sanitize_path_for_log
 
-    print("Loaded Page 56 transcript:")
-    print(f"  Rune count: {data['rune_count']}")
-    print(f"  Gematria Prime Sum: {data['prime_sum']}")
-    print(f"  Clauses: {len(clauses_indices)} (lengths: {data['clause_lengths']})")
-    print(f"  Words: {data['word_count']}")
-
-    # Baseline ciphertext statistics
-    raw_score = score_composite_runes(rune_indices)
-    raw_latin = reconstruct_formatted_latin(rune_indices, trans_text)
-    raw_clean = "".join(c for c in raw_latin.upper() if c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
-    raw_chi2 = chi_squared_score(raw_clean)
-    raw_ngram = ngram_score(raw_clean)
-    print(f"\nRaw Ciphertext Baseline:")
-    print(f"  Composite Runic Score: {raw_score}")
-    print(f"  Chi-Squared: {raw_chi2} (per symbol: {raw_chi2/len(raw_clean):.4f})")
-    print(f"  N-Gram Score: {raw_ngram}")
-
-    # Hypothesis 1: Offset Euler Totient Keystream
-    print("\nExecuting Hypothesis 1: Offset Euler Totient Keystream...")
-    t_h1 = time.time()
-    h1_results = execute_hypothesis_1_euler_totient(rune_indices, trans_text, scan_limit=500)
-    print(f"  Completed H1: {len(h1_results)} candidates in {time.time()-t_h1:.2f}s")
-    print(f"  Best H1 score: {h1_results[0]['score']} ({h1_results[0]['method']})")
-
-    # Hypothesis 2: Pisano Orbit Modular Recurrence
-    print("\nExecuting Hypothesis 2: Pisano Orbit Modular Recurrence in F_29...")
-    t_h2 = time.time()
-    h2_results = execute_hypothesis_2_pisano_recurrence(rune_indices, trans_text)
-    print(f"  Completed H2: {len(h2_results)} candidates in {time.time()-t_h2:.2f}s")
-    print(f"  Best H2 score: {h2_results[0]['score']} ({h2_results[0]['method']})")
-
-    # Hypothesis 3: Syntactic Interrupter & Clause/Word Reset Vigenère
-    print("\nExecuting Hypothesis 3: Syntactic Interrupter & Clause/Word Reset Vigenère...")
-    t_h3 = time.time()
-    h3_results = execute_hypothesis_3_clause_word_vigenere(
-        rune_indices, clauses_indices, words_indices, trans_text
-    )
-    print(f"  Completed H3: {len(h3_results)} candidates in {time.time()-t_h3:.2f}s")
-    print(f"  Best H3 score: {h3_results[0]['score']} ({h3_results[0]['method']})")
-
-    # Combine and rank top candidates
-    all_candidates = h1_results + h2_results + h3_results
-    all_candidates.sort(key=lambda x: -x["score"])
-    print(f"\nTotal evaluated candidates across 3 hypotheses: {len(all_candidates)}")
-
-    # Run surrogate shuffle tests on top candidates from each hypothesis + global top
-    top_h1 = h1_results[:top_k]
-    top_h2 = h2_results[:top_k]
-    top_h3 = h3_results[:top_k]
-    global_top = all_candidates[: top_k * 3]
-
-    to_enrich = []
-    seen_methods = set()
-    for c in global_top + top_h1 + top_h2 + top_h3:
-        if c["method"] not in seen_methods:
-            seen_methods.add(c["method"])
-            to_enrich.append(c)
-
-    print(f"\nComputing Monte Carlo surrogate shuffle tests for top {len(to_enrich)} candidates...")
-    enrich_with_surrogate_tests(to_enrich, n_shuffles=50)
-
-    # Database logging
-    logged_count = 0
-    if log_db:
-        logged_count = log_top_candidates_to_ledger(to_enrich, page="56", top_n=30)
-        print(f"Logged {logged_count} top attempts to SQLite ledger canonical_attempts table.")
-
-    total_time = time.time() - t0
-    print(f"\nCompleted Page 56 cryptanalysis in {total_time:.2f}s.")
-
-    return {
-        "metadata": data,
-        "baseline": {
-            "score": raw_score,
-            "chi2": raw_chi2,
-            "chi2_per_symbol": round(raw_chi2 / len(raw_clean), 4),
-            "ngram_score": raw_ngram,
-            "clean_latin_length": len(raw_clean),
-        },
-        "total_evaluated": len(all_candidates),
-        "hypothesis_1_count": len(h1_results),
-        "hypothesis_2_count": len(h2_results),
-        "hypothesis_3_count": len(h3_results),
-        "top_h1": top_h1,
-        "top_h2": top_h2,
-        "top_h3": top_h3,
-        "global_top": global_top[:10],
-        "logged_to_db": logged_count,
-        "elapsed_seconds": round(total_time, 2),
+    resolved_corpus = corpus_path if corpus_path is not None else os.path.join(BASE_DIR, "corpus", "page_56_runes.md")
+    params = {
+        "corpus_path": sanitize_path_for_log(corpus_path) if corpus_path is not None else None,
+        "log_db": log_db,
+        "top_k": top_k,
     }
+    with record_experiment_run(
+        entry_point="scripts/cryptanalyze_page56.py",
+        method="page56-cryptanalysis",
+        command=command or "unknown",
+        parameters=params,
+        target=resolved_corpus,
+        page_id="56",
+        enabled=log_db,
+    ) as recorder:
+        t0 = time.time()
+        data = load_page_56_transcript(corpus_path)
+        rune_indices = data["rune_indices"]
+        clauses_indices = data["clauses_indices"]
+        words_indices = data["words_indices"]
+        trans_text = data["trans_text"]
+
+        print("Loaded Page 56 transcript:")
+        print(f"  Rune count: {data['rune_count']}")
+        print(f"  Gematria Prime Sum: {data['prime_sum']}")
+        print(f"  Clauses: {len(clauses_indices)} (lengths: {data['clause_lengths']})")
+        print(f"  Words: {data['word_count']}")
+
+        # Baseline ciphertext statistics
+        raw_score = score_composite_runes(rune_indices)
+        raw_latin = reconstruct_formatted_latin(rune_indices, trans_text)
+        raw_clean = "".join(c for c in raw_latin.upper() if c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+        raw_chi2 = chi_squared_score(raw_clean)
+        raw_ngram = ngram_score(raw_clean)
+        print(f"\nRaw Ciphertext Baseline:")
+        print(f"  Composite Runic Score: {raw_score}")
+        print(f"  Chi-Squared: {raw_chi2} (per symbol: {raw_chi2/len(raw_clean):.4f})")
+        print(f"  N-Gram Score: {raw_ngram}")
+
+        # Hypothesis 1: Offset Euler Totient Keystream
+        print("\nExecuting Hypothesis 1: Offset Euler Totient Keystream...")
+        t_h1 = time.time()
+        h1_results = execute_hypothesis_1_euler_totient(rune_indices, trans_text, scan_limit=500)
+        print(f"  Completed H1: {len(h1_results)} candidates in {time.time()-t_h1:.2f}s")
+        print(f"  Best H1 score: {h1_results[0]['score']} ({h1_results[0]['method']})")
+
+        # Hypothesis 2: Pisano Orbit Modular Recurrence
+        print("\nExecuting Hypothesis 2: Pisano Orbit Modular Recurrence in F_29...")
+        t_h2 = time.time()
+        h2_results = execute_hypothesis_2_pisano_recurrence(rune_indices, trans_text)
+        print(f"  Completed H2: {len(h2_results)} candidates in {time.time()-t_h2:.2f}s")
+        print(f"  Best H2 score: {h2_results[0]['score']} ({h2_results[0]['method']})")
+
+        # Hypothesis 3: Syntactic Interrupter & Clause/Word Reset Vigenère
+        print("\nExecuting Hypothesis 3: Syntactic Interrupter & Clause/Word Reset Vigenère...")
+        t_h3 = time.time()
+        h3_results = execute_hypothesis_3_clause_word_vigenere(
+            rune_indices, clauses_indices, words_indices, trans_text
+        )
+        print(f"  Completed H3: {len(h3_results)} candidates in {time.time()-t_h3:.2f}s")
+        print(f"  Best H3 score: {h3_results[0]['score']} ({h3_results[0]['method']})")
+
+        # Combine and rank top candidates
+        all_candidates = h1_results + h2_results + h3_results
+        all_candidates.sort(key=lambda x: -x["score"])
+        print(f"\nTotal evaluated candidates across 3 hypotheses: {len(all_candidates)}")
+
+        # Run surrogate shuffle tests on top candidates from each hypothesis + global top
+        top_h1 = h1_results[:top_k]
+        top_h2 = h2_results[:top_k]
+        top_h3 = h3_results[:top_k]
+        global_top = all_candidates[: top_k * 3]
+
+        to_enrich = []
+        seen_methods = set()
+        for c in global_top + top_h1 + top_h2 + top_h3:
+            if c["method"] not in seen_methods:
+                seen_methods.add(c["method"])
+                to_enrich.append(c)
+
+        print(f"\nComputing Monte Carlo surrogate shuffle tests for top {len(to_enrich)} candidates...")
+        enrich_with_surrogate_tests(to_enrich, n_shuffles=50)
+
+        # Database logging
+        logged_count = 0
+        top_ckey: Optional[str] = None
+        if log_db:
+            logged_count = log_top_candidates_to_ledger(to_enrich, page="56", top_n=30)
+            print(f"Logged {logged_count} top attempts to SQLite ledger canonical_attempts table.")
+            if logged_count > 0 and global_top:
+                try:
+                    from agents.ledger import canonical_key as get_ckey
+
+                    top_cand = global_top[0]
+                    top_params = top_cand["parameters"].copy()
+                    sig = top_cand.get("significance", {})
+                    top_params["z_score"] = sig.get("z_score", 0.0)
+                    top_params["p_adj"] = sig.get("p_adj", 1.0)
+                    top_params["ngram_score"] = top_cand.get("ngram_score", 0.0)
+                    top_params["chi2_per_symbol"] = top_cand.get("chi_squared_per_symbol", 0.0)
+                    input_digest = f"page56_runes_{len(top_cand['dec_indices'])}"
+                    top_ckey = get_ckey("56", top_cand["method"], top_params, input_digest, method_version=1)
+                except Exception:
+                    top_ckey = None
+
+        total_time = time.time() - t0
+        print(f"\nCompleted Page 56 cryptanalysis in {total_time:.2f}s.")
+
+        results = {
+            "metadata": data,
+            "baseline": {
+                "score": raw_score,
+                "chi2": raw_chi2,
+                "chi2_per_symbol": round(raw_chi2 / len(raw_clean), 4),
+                "ngram_score": raw_ngram,
+                "clean_latin_length": len(raw_clean),
+            },
+            "total_evaluated": len(all_candidates),
+            "hypothesis_1_count": len(h1_results),
+            "hypothesis_2_count": len(h2_results),
+            "hypothesis_3_count": len(h3_results),
+            "top_h1": top_h1,
+            "top_h2": top_h2,
+            "top_h3": top_h3,
+            "global_top": global_top[:10],
+            "logged_to_db": logged_count,
+            "elapsed_seconds": round(total_time, 2),
+        }
+
+        top0 = global_top[0] if global_top else {}
+        journal_payload: Dict[str, Any] = {
+            "scores": {
+                "baseline_score": raw_score,
+                "baseline_chi2": raw_chi2,
+                "baseline_ngram": raw_ngram,
+                "top_score": top0.get("score"),
+                "top_method": top0.get("method"),
+                "total_evaluated": len(all_candidates),
+                "logged_to_db": logged_count,
+            },
+        }
+        if top_ckey:
+            journal_payload["canonical_key"] = top_ckey
+        recorder.finalize_from_result(journal_payload)
+        return results
 
 
 def main():
+    from agents.experiment_journal import sanitize_command
+
     parser = argparse.ArgumentParser(description="Cryptanalyze Page 56 authentic transcript.")
     parser.add_argument("--corpus", default=None, help="Path to page_56_runes.md")
     parser.add_argument("--top-k", type=int, default=5, help="Number of top candidates per category")
@@ -945,6 +998,7 @@ def main():
         corpus_path=args.corpus,
         log_db=not args.no_log,
         top_k=args.top_k,
+        command=sanitize_command(sys.argv),
     )
 
     if args.json:

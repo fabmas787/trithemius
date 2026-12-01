@@ -66,6 +66,14 @@ class TestEvidence(unittest.TestCase):
         missing = get_detector_power("nonexistent", "vigenere", 236, db_path=self.db_path)
         self.assertIsNone(missing)
 
+    def test_get_detector_power_missing_table_returns_none(self):
+        from agents.ledger import record_attempt
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_only_db = os.path.join(tmp, "ledger.sqlite3")
+            record_attempt("56", "WISDOM", method="TEST", db_dir=tmp)
+            self.assertIsNone(get_detector_power("babbage_v1", "vigenere", 236, db_path=ledger_only_db))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -398,25 +398,30 @@ int32_t sliding_entropy_u32(
     return 0;
 }
 
+int32_t native_engine_abi_version(void) {
+    return 2;
+}
+
 /*
  * Batch Stage-1 Z29 scoring over num_candidates contiguous uint8_t sequences.
  */
 int32_t z29_score_bigram_batch(
     const uint8_t *seqs,
+    size_t seqs_byte_len,
     size_t seq_len,
     size_t num_candidates,
     const double *unigram_29,
     const double *bigram_841,
     double *out_scores
 ) {
+    if (num_candidates == 0) {
+        return 0;
+    }
     if (!seqs || !unigram_29 || !bigram_841 || !out_scores) {
         return -1;
     }
-    if (seq_len == 0) {
-        for (size_t idx = 0; idx < num_candidates; ++idx) {
-            out_scores[idx] = -999.0;
-        }
-        return 0;
+    if (seq_len == 0 || num_candidates > SIZE_MAX / seq_len || seq_len * num_candidates > seqs_byte_len) {
+        return -2;
     }
 
     const double inv_n = 1.0 / (double)seq_len;
@@ -424,11 +429,17 @@ int32_t z29_score_bigram_batch(
 
     for (size_t idx = 0; idx < num_candidates; ++idx) {
         const uint8_t *s = seqs + idx * seq_len;
-        double u_sum = unigram_29[s[0] % Z29_M];
+        if (s[0] >= Z29_M) {
+            return -3;
+        }
+        double u_sum = unigram_29[s[0]];
         double b_sum = 0.0;
-        uint8_t prev = s[0] % Z29_M;
+        uint8_t prev = s[0];
         for (size_t i = 1; i < seq_len; ++i) {
-            uint8_t cur = s[i] % Z29_M;
+            uint8_t cur = s[i];
+            if (cur >= Z29_M) {
+                return -3;
+            }
             u_sum += unigram_29[cur];
             b_sum += bigram_841[(size_t)prev * Z29_M + (size_t)cur];
             prev = cur;

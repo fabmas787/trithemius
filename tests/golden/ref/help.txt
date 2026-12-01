@@ -1,13 +1,13 @@
 rc=0
 --stdout--
 usage: trithemius.py [-h] [--low-spec] [--json] [--tui | --no-tui]
-                     {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,triage,period,crib,opsec,layout,organize,page,bench,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace}
+                     {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,triage,period,crib,opsec,layout,organize,page,bench,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace,hill,sbox,stego-dct,nist-f29,oracle}
                      ...
 
 Trithemius Liber Primus Cryptanalytic Workstation
 
 positional arguments:
-  {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,triage,period,crib,opsec,layout,organize,page,bench,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace}
+  {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,triage,period,crib,opsec,layout,organize,page,bench,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace,hill,sbox,stego-dct,nist-f29,oracle}
                         Direct CLI subcommand
     help                Display command reference manual or command details
     gematria            Gematria Primus prime sum, totient, and Atbash
@@ -44,6 +44,16 @@ positional arguments:
     explain             Inspect mathematical calculation trace from last
                         operation
     trace               Alias for 'explain'
+    hill                Ciphertext-only projective GL_d(F_29) Hill / Affine
+                        Hill solver
+    sbox                Disjoint non-linear F_29 S-Box sweep (inverse, power,
+                        Mobius)
+    stego-dct           Fridrich OutGuess 0.2 JPEG DCT & text whitespace
+                        steganalysis
+    nist-f29            Calibrated GF(29) matrix-rank binomial & AR(1) blue-
+                        noise FFT suite
+    oracle              5-register runic statistical oracle (EN/Latin/Vowel-
+                        Dropped/Greek)
 
 options:
   -h, --help            show this help message and exit

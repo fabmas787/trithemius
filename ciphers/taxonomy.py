@@ -71,6 +71,11 @@ try:
     from ciphers.kasiski import prime_totient_stream_decode
     from ciphers.lagcoinc import passes_sinkov_columnar_ioc_gate
     from ciphers.unicity import max_unconstrained_periodic_key_length
+    from ciphers.eprocess import (
+        binomial_mixture_wealth,
+        sequential_mc_betting,
+        ulr_besag_clifford_evalue,
+    )
 except ImportError:
     from agrippa import (
         INDEX_BY_RUNE,
@@ -90,6 +95,27 @@ except ImportError:
     from kasiski import prime_totient_stream_decode
     from lagcoinc import passes_sinkov_columnar_ioc_gate
     from unicity import max_unconstrained_periodic_key_length
+    from eprocess import (
+        binomial_mixture_wealth,
+        sequential_mc_betting,
+        ulr_besag_clifford_evalue,
+    )
+
+try:
+    from ciphers.segmentation import segment_latin_viterbi
+except ImportError:
+    try:
+        from segmentation import segment_latin_viterbi
+    except ImportError:
+        segment_latin_viterbi = None
+
+try:
+    from ciphers.spectral_masc import build_high_order_z29_lm
+except ImportError:
+    try:
+        from spectral_masc import build_high_order_z29_lm
+    except ImportError:
+        build_high_order_z29_lm = None
 
 try:
     from agents.ledger import (
@@ -99,6 +125,7 @@ try:
         record_attempt,
         record_attempts_batch,
         get_tested_words,
+        evaluate_and_record_donation_elond,
     )
 except ImportError:
     has_attempt_been_tried = None
@@ -107,6 +134,7 @@ except ImportError:
     record_attempt = None
     record_attempts_batch = None
     get_tested_words = None
+    evaluate_and_record_donation_elond = None
 
 try:
     from ciphers.lexicon import (
@@ -2145,6 +2173,8 @@ def _get_deterministic_streams(min_len: int) -> Dict[str, List[int]]:
         "FIBONACCI_STREAM": fib_stream,
         "PRIME_MINUS1_STREAM": [(x - 1) % M for x in prime_stream],
     }
+    for step in range(1, 6):
+        streams[f"COUNTER_STEP_{step}"] = [(i * step) % M for i in range(min_len)]
 
     if diff_generate_sequence is not None:
         for seq_name in (
@@ -2393,10 +2423,10 @@ def cross_page_running_key_scan(
     s_indices = clean_runes_to_indices(source_runes_or_indices) if isinstance(source_runes_or_indices, str) else source_runes_or_indices
     n = len(c_indices)
     s_len = len(s_indices)
-    if s_len < 4 or n < 4:
+    if n < 4 or s_len < n:
         return []
 
-    num_offsets = max(1, s_len - n + 1)
+    num_offsets = s_len - n + 1
     mode_map = {"sub": 0, "add": 1, "beaufort": 2}
     c_bytes = bytes(x % M for x in c_indices)
     k_bytes = bytes(x % M for x in s_indices)
@@ -2464,6 +2494,10 @@ class SurrogateTestResult(tuple):
         e_value: float = 1.0,
         e_value_adj: float = 1.0,
         z_crit: float = 4.0,
+        e_value_betting: float = 1.0,
+        e_value_ulr: float = 1.0,
+        anytime_p_value: float = 1.0,
+        stop_reason: str = "completed",
     ):
         instance = super().__new__(cls, (mean_null, std_null, z_score, is_significant))
         instance.mean_null = mean_null
@@ -2476,6 +2510,10 @@ class SurrogateTestResult(tuple):
         instance.e_value = e_value
         instance.e_value_adj = e_value_adj
         instance.z_crit = z_crit
+        instance.e_value_betting = e_value_betting
+        instance.e_value_ulr = e_value_ulr
+        instance.anytime_p_value = anytime_p_value
+        instance.stop_reason = stop_reason
         return instance
 
 
@@ -2614,6 +2652,8 @@ def surrogate_shuffle_test(
     seed: Optional[int] = 3301,
     n_eff: Optional[int] = None,
     cancel_event: Optional[threading.Event] = None,
+    mc_mode: str = "besag_clifford",
+    ulr_eta: float = 2.0,
 ) -> SurrogateTestResult:
     """
     Monte Carlo surrogate-data null distribution test with doublet-preserving permutation
@@ -2641,7 +2681,23 @@ def surrogate_shuffle_test(
         null_scores.append(s)
         return s
 
-    if sequential:
+    anytime_p_val = 1.0
+    stop_reason = "completed"
+    if sequential and mc_mode == "betting":
+        bet_res = sequential_mc_betting(
+            candidate_score,
+            draw_shuffle,
+            alpha=0.01,
+            c=0.0085,
+            n_max=n_max,
+            seed=seed,
+        )
+        exceedances = bet_res.losses
+        total_trials = bet_res.trials
+        anytime_p_val = bet_res.anytime_p
+        p_val = anytime_p_val
+        stop_reason = bet_res.stopped_reason
+    elif sequential:
         exceedances = 0
         total_trials = 0
         for l in range(1, n_max + 1):
@@ -2671,7 +2727,7 @@ def surrogate_shuffle_test(
     std_null = math.sqrt(variance) if variance > 1e-9 else 0.01
     z_score = (candidate_score - mean_null) / std_null
 
-    if exceedances == 0:
+    if exceedances == 0 and not (sequential and mc_mode == "betting"):
         p_val = _fit_gpd_tail_pvalue(sorted(null_scores), candidate_score, z_score)
     else:
         p_val = round(p_val, 6)
@@ -2688,7 +2744,13 @@ def surrogate_shuffle_test(
     if p_adj >= 1e-4:
         p_adj = round(p_adj, 6)
 
-    e_val, e_val_adj = _calibrated_e_value(p_val, eff_trials)
+    e_val_betting = binomial_mixture_wealth(exceedances, total_trials, c=0.0085)
+    e_val_ulr = ulr_besag_clifford_evalue(candidate_score, null_scores, eta=ulr_eta)
+    if sequential and mc_mode == "betting":
+        e_val = e_val_betting
+        e_val_adj = min(1e100, e_val / max(1, eff_trials))
+    else:
+        e_val, e_val_adj = _calibrated_e_value(p_val, eff_trials)
     z_crit = compute_z_crit(eff_trials)
     score_floor = -3.20 if n < 100 else -3.10
     is_significant = (
@@ -2708,6 +2770,10 @@ def surrogate_shuffle_test(
         e_value=e_val,
         e_value_adj=e_val_adj,
         z_crit=round(z_crit, 4),
+        e_value_betting=e_val_betting,
+        e_value_ulr=e_val_ulr,
+        anytime_p_value=anytime_p_val if (sequential and mc_mode == "betting") else p_val,
+        stop_reason=stop_reason,
     )
 
 
@@ -3268,12 +3334,27 @@ _HYPOTHESIS_FAMILIES = (
     "transposition",
     "masc",
     "progressive",
+    "anti_repeat_beam",
+    "hill29",
+    "nonlinear_sbox",
+    "spectral_masc",
+    "route_2d",
 )
 
 
 def _family_for_method(method: str) -> str:
-    """Map a candidate method string to one of the 14 hypothesis families."""
+    """Map a candidate method string to one of the registered hypothesis families."""
     m = method.upper()
+    if "SKIP_BEAM" in m or "ANTI_REPEAT" in m or "FST_" in m:
+        return "anti_repeat_beam"
+    if "HILL_F29" in m or "AFFINE_HILL" in m:
+        return "hill29"
+    if "SBOX_" in m:
+        return "nonlinear_sbox"
+    if "SPECTRAL_MASC" in m or "HAFER_" in m:
+        return "spectral_masc"
+    if "ROUTE_2D" in m:
+        return "route_2d"
     if "CANONICAL" in m or "CAESAR" in m:
         return "canonical"
     if "FSKIP" in m or "FEHU_SKIP" in m:
@@ -3396,6 +3477,12 @@ def _extend_lfsr_bidirectional_gf29(
     return full_seq[:total_len]
 
 
+def _phase9b_sort_key(c: dict) -> tuple:
+    raw_sc = c.get("score")
+    sc_val = float(raw_sc) if isinstance(raw_sc, (int, float)) and math.isfinite(raw_sc) else float("-inf")
+    return (-sc_val, str(c.get("key_latin", "")))
+
+
 def crack_liber_primus(
     target_text: str,
     page_id: Optional[str] = None,
@@ -3413,6 +3500,13 @@ def crack_liber_primus(
     force_retest_cribs: bool = False,
     aligned_cribs: bool = True,
     include_tier2b: bool = False,
+    anti_repeat: bool = False,
+    hill_dim: int = 0,
+    sbox: bool = False,
+    route_2d: bool = False,
+    mc_mode: str = "besag_clifford",
+    use_glm: bool = False,
+    use_donation_fdr: bool = False,
     progress_callback: Optional[Callable[[Any], None]] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> dict:
@@ -3674,6 +3768,7 @@ def crack_liber_primus(
                 n_eff=n_eff_cand,
                 seed=effective_seed,
                 cancel_event=cancel_event,
+                mc_mode=mc_mode,
             )
 
             eff_null_mean = sig_res.mean_null
@@ -3792,7 +3887,37 @@ def crack_liber_primus(
                 "segment_consistency_ok": segment_consistency_ok,
                 "holdout_ok": holdout_ok,
                 "column_cliff_ok": column_cliff_ok,
+                "e_value_betting": sig_res.e_value_betting,
+                "e_value_ulr": sig_res.e_value_ulr,
+                "anytime_p_value": sig_res.anytime_p_value,
+                "stop_reason": sig_res.stop_reason,
             }
+            if (rank_idx == 0 or use_donation_fdr) and evaluate_and_record_donation_elond is not None:
+                try:
+                    fdr_res = evaluate_and_record_donation_elond(
+                        scope=f"page:{page_key}",
+                        page=page_key,
+                        family=cand_fam,
+                        e_value=max(1e-12, float(e_val_eff)),
+                    )
+                    sig_info["e_value_fdr"] = fdr_res.get("e_value", e_val_eff)
+                    sig_info["e_alpha_t"] = fdr_res.get("alpha_t", 0.0)
+                    sig_info["e_value_fdr_threshold"] = fdr_res.get("threshold_e", 0.0)
+                    sig_info["donation_fdr_rejected"] = bool(fdr_res.get("rejected", False))
+                    if use_donation_fdr:
+                        is_sig = bool(
+                            sig_info["donation_fdr_rejected"]
+                            and cand_raw_ngram >= score_floor
+                            and word_coverage_ok
+                            and doublet_rate_ok
+                            and segment_consistency_ok
+                            and holdout_ok
+                            and column_cliff_ok
+                        )
+                        sig_info["is_statistically_significant"] = is_sig
+                        sig_info["is_significant"] = is_sig
+                except (OSError, RuntimeError, ValueError, TypeError):
+                    pass
             cand["significance"] = sig_info
             cand["is_significant"] = is_sig
             cand["z_score"] = effective_z
@@ -3971,6 +4096,15 @@ def crack_liber_primus(
                         extra={"is_f_skip": True, "skip_indices": sorted(skips_sw)},
                     )
                     canonical_solved_keys.add(tuple(sw_shifts))
+
+    _emit_calc(
+        stage="Phase 3: Canonical Methods",
+        module="taxonomy / solved_pages",
+        formula="Atbash, Caesar(k), Affine(a,b), Vigenere(known keys), Phi/Prime streams",
+        inputs={"candidates": len(candidates), "canonical_keys": len(canonical_solved_keys)},
+        result=f"Candidates={len(candidates)}, CanonicalKeys={len(canonical_solved_keys)}, TopScore={max((c['score'] for c in candidates), default=-99.0):.4f}",
+        verdict="PASS" if any(c.get("raw_ngram_score", -999.0) >= -2.65 for c in candidates) else "INFO",
+    )
 
     if emitter:
         emitter.emit_phase(3, 10, "Canonical Solved Methods", PhaseStatus.COMPLETED)
@@ -4169,6 +4303,15 @@ def crack_liber_primus(
                 extra={"cipher_mode": "beaufort"},
             )
 
+    _emit_calc(
+        stage="Phase 4: Periodic Solvers",
+        module="taxonomy / hill_climb",
+        formula="T-table argmax_k sum(logP) + MIC gauge alignment + coupled hill climb",
+        inputs={"periods": tested_periods, "evals": hypothesis_counts["periodic_free"]},
+        result=f"Periods={tested_periods}, Evals={hypothesis_counts['periodic_free']}, Candidates={len(candidates)}",
+        verdict="INFO",
+    )
+
     if emitter:
         emitter.emit_phase(4, 10, "Periodic Solvers & Coupled Hill Climbing", PhaseStatus.COMPLETED)
     phase_timings_ms["phase_4"] = round((time.perf_counter() - _t0) * 1000.0, 2)
@@ -4353,6 +4496,15 @@ def crack_liber_primus(
                 extra={"is_f_skip": True, "skip_indices": sorted(skips_sw)},
             )
 
+    _emit_calc(
+        stage="Phase 5: Vigenere Dictionary",
+        module="taxonomy / lexicon",
+        formula="P_i = (C_i - K_{i mod L}) mod 29; T-table bucketing by word length L",
+        inputs={"evals": hypothesis_counts["dict_vigenere"], "hits": len(vig_hits), "rotations": use_rot_eff},
+        result=f"Evals={hypothesis_counts['dict_vigenere']}, TopHits={len(vig_hits)}, Rotations={use_rot_eff}",
+        verdict="INFO",
+    )
+
     if emitter:
         emitter.emit_phase(5, 10, "Fast T-Table Dictionary Matching", PhaseStatus.COMPLETED)
     phase_timings_ms["phase_5"] = round((time.perf_counter() - _t0) * 1000.0, 2)
@@ -4406,6 +4558,15 @@ def crack_liber_primus(
             record_attempts_batch(dict_ledger_batch)
         except (OSError, RuntimeError, ValueError):
             pass
+
+    _emit_calc(
+        stage="Phase 6: Beaufort Dictionary",
+        module="taxonomy / lexicon",
+        formula="P_i = (K_{i mod L} - C_i) mod 29; Beaufort T-table bucketing",
+        inputs={"evals": hypothesis_counts["dict_beaufort"], "enabled": compute_beaufort_t_table is not None},
+        result=f"Evals={hypothesis_counts['dict_beaufort']}, Enabled={compute_beaufort_t_table is not None}",
+        verdict="INFO",
+    )
 
     if emitter:
         emitter.emit_phase(6, 10, "Beaufort T-Table Dictionary Matching", PhaseStatus.COMPLETED)
@@ -4545,6 +4706,16 @@ def crack_liber_primus(
         except (RuntimeError, ValueError, TypeError, OSError):
             pass
 
+    if compound_ran:
+        _emit_calc(
+            stage="Phase 7: Compound Key Sweeps",
+            module="metal_accel / numpy",
+            formula="K = w1 || w2 (len=p); Vigenere/Beaufort/Add over top periods",
+            inputs={"evals": hypothesis_counts["metal_compound"]},
+            result=f"Swept {hypothesis_counts['metal_compound']} 2-word compound keys",
+            verdict="INFO",
+        )
+
     if emitter:
         if compound_ran:
             emitter.emit_phase(7, 10, "Apple Silicon Metal GPU Compound Key Sweeps", PhaseStatus.COMPLETED)
@@ -4566,6 +4737,15 @@ def crack_liber_primus(
         hit.setdefault("tier", 1)
         hit.setdefault("raw_score", hit.get("score", 0.0))
         _register_candidate(hit)
+    _emit_calc(
+        stage="Phase 8: Deterministic Streams",
+        module="taxonomy / streams",
+        formula="P_i = (C_i - S_{i+off}) mod 29; S in {totient, prime, fibonacci}",
+        inputs={"max_offset": stream_max_off, "evals": hypothesis_counts["streams"], "hits": len(stream_hits)},
+        result=f"Evals={hypothesis_counts['streams']} (max_off={stream_max_off}), Hits={len(stream_hits)}",
+        verdict="INFO",
+    )
+
     if emitter:
         emitter.emit_phase(8, 10, "Deterministic Stream Sweeps", PhaseStatus.COMPLETED)
     phase_timings_ms["phase_8"] = round((time.perf_counter() - _t0) * 1000.0, 2)
@@ -4904,6 +5084,150 @@ def crack_liber_primus(
                         tier=1,
                         extra={"cipher_mode": hit.get("cipher_mode", "vigenere")},
                     )
+
+        # Opt-in & --deep extended solvers (Wave 1-3): lazy-loaded with bounded runtime budgets
+        if anti_repeat or f_skip:
+            from ciphers.skip_beam import decode_skip_aware_beam, unified_fst_sweep
+
+            key_seeds: List[Tuple[str, List[int]]] = [
+                ("DIVINITY", clean_runes_to_indices(latin_to_rune("DIVINITY"))),
+                ("FIRFUMFERENFE", clean_runes_to_indices(latin_to_rune("FIRFUMFERENFE"))),
+            ]
+
+            for c_existing in sorted(candidates, key=_phase9b_sort_key)[:5]:
+                ks = c_existing.get("key_shifts") or []
+                if isinstance(ks, (list, tuple)) and len(ks) >= 2:
+                    key_seeds.append((str(c_existing.get("key_latin", "CAND")), [int(x) % M for x in ks]))
+            for k_label, k_seq in key_seeds[:4]:
+                if not k_seq or (cancel_event is not None and cancel_event.is_set()):
+                    break
+                fst_res = unified_fst_sweep(indices, k_seq, cancel_event=cancel_event)
+                hypothesis_counts["anti_repeat_beam"] += int(fst_res.get("n_tested_hypotheses", 0))
+                for fhit in fst_res.get("candidates", [])[:2]:
+                    if float(fhit.get("score", -999.0)) >= -3.35:
+                        _register_dec_candidate(
+                            method=f"FST_{fhit['rule'].trigger.upper()}_{fhit['rule'].action.upper()}",
+                            dec_indices=fhit["dec_indices"],
+                            key_shifts=k_seq,
+                            key_runes=indices_to_runes(k_seq),
+                            key_latin=k_label,
+                            period=len(k_seq),
+                            tier=1,
+                        )
+                if anti_repeat:
+                    for s_mode in ("sub", "add"):
+                        hypothesis_counts["anti_repeat_beam"] += 1
+                        bhit = decode_skip_aware_beam(
+                            indices,
+                            k_seq,
+                            beam_width=64,
+                            max_skip=4,
+                            mode=s_mode,
+                            skip_model="strict_rejection",
+                            cancel_event=cancel_event,
+                        )
+                        if float(bhit.get("score", -999.0)) >= -3.35:
+                            _register_dec_candidate(
+                                method=f"SKIP_BEAM_{s_mode.upper()}",
+                                dec_indices=bhit["dec_indices"],
+                                key_shifts=k_seq,
+                                key_runes=indices_to_runes(k_seq),
+                                key_latin=f"{k_label} (skips={bhit.get('total_skips', 0)})",
+                                period=len(k_seq),
+                                tier=1,
+                            )
+
+        if (hill_dim >= 2 or deep) and n >= 16:
+            from ciphers.hill29 import sweep_hill_ciphertext_only
+
+            h_dims = (hill_dim,) if hill_dim >= 2 else (2, 3)
+            for hd in h_dims:
+                if n < hd * 4 or (cancel_event is not None and cancel_event.is_set()):
+                    continue
+                h_res = sweep_hill_ciphertext_only(
+                    indices,
+                    dim=hd,
+                    top_rows=32 if hill_dim >= 2 else 24,
+                    allow_affine=True,
+                    phase_offsets=range(hd) if deep else (0,),
+                    top_k=3,
+                    cancel_event=cancel_event,
+                )
+                hypothesis_counts["hill29"] += int(h_res.get("n_tested_hypotheses", 0))
+                for hhit in h_res.get("candidates", [])[:2]:
+                    if float(hhit.get("score", -999.0)) >= -3.35:
+                        _register_dec_candidate(
+                            method=hhit["method"],
+                            dec_indices=hhit["dec_indices"],
+                            key_shifts=[],
+                            key_runes="",
+                            key_latin=f"Hill(d={hd}, phase={hhit.get('phase', 0)})",
+                            period=hd,
+                            tier=1,
+                        )
+
+        if (sbox or deep) and n >= 12:
+            from ciphers.spectral_sbox import sweep_nonlinear_z29
+
+            sb_res = sweep_nonlinear_z29(indices, top_k=4, cancel_event=cancel_event)
+            hypothesis_counts["nonlinear_sbox"] += int(sb_res.get("n_tested_hypotheses", 0))
+            for shit in sb_res.get("candidates", [])[:2]:
+                if float(shit.get("score", -999.0)) >= -3.35:
+                    _register_dec_candidate(
+                        method=shit["method"],
+                        dec_indices=shit["dec_indices"],
+                        key_shifts=[],
+                        key_runes="",
+                        key_latin=f"SBox({shit['family']}: {shit['params']})",
+                        period=0,
+                        tier=1,
+                    )
+
+        if (route_2d or deep or triage.get("classification") == "TRANSPOSITION_LAYER") and n >= 16:
+            from ciphers.transposition_2d import sweep_2d_routes_z29
+
+            r2d_res = sweep_2d_routes_z29(
+                target_text,
+                include_splits=True,
+                downstream_caesar=bool(deep or route_2d),
+                top_k=4,
+                cancel_event=cancel_event,
+            )
+            hypothesis_counts["route_2d"] += int(r2d_res.get("n_tested_hypotheses", 0))
+            for rhit in r2d_res.get("candidates", [])[:2]:
+                if float(rhit.get("score", -999.0)) >= -3.35:
+                    _register_dec_candidate(
+                        method=f"ROUTE_2D_{rhit['method'].upper()}",
+                        dec_indices=rhit["dec_indices"],
+                        key_shifts=[],
+                        key_runes="",
+                        key_latin=f"shift={rhit.get('shift', 0)}, atbash={rhit.get('atbash', False)}",
+                        period=0,
+                        tier=1,
+                    )
+
+        if n >= 24 and (triage.get("classification") == "MONOALPHABETIC_SUBSTITUTION" or (deep and best_so_far < -2.65)):
+            from ciphers.spectral_masc import solve_masc_beam_search
+
+            hypothesis_counts["spectral_masc"] += 1
+            sm_hit = solve_masc_beam_search(
+                indices,
+                beam_width=160 if deep else 96,
+                polish_with_sa=bool(deep),
+                seed=effective_seed,
+                cancel_event=cancel_event,
+            )
+            if float(sm_hit.get("composite_score", sm_hit.get("score", -999.0))) >= -3.35:
+                _register_dec_candidate(
+                    method="SPECTRAL_MASC_BEAM",
+                    dec_indices=sm_hit["dec_indices"],
+                    key_shifts=[],
+                    key_runes="",
+                    key_latin="Spectral+5gram Beam",
+                    period=0,
+                    tier=1,
+                )
+
     phase_timings_ms["phase_9b"] = round((time.perf_counter() - _t9b) * 1000.0, 2)
 
     # Step 9c: Deduplicate by plaintext_runes + ANE Pre-Filter (top max(28, top_k * 4))
@@ -4914,7 +5238,12 @@ def crack_liber_primus(
     if use_ane and is_ane_available() and score_candidate_naturalness_neural is not None and candidates:
         try:
             ane_pool = candidates[:max(28, top_k * 4)]
-            pt_list = [c.get("plaintext_latin", "") for c in ane_pool]
+            pt_list = []
+            for c in ane_pool:
+                pt = c.get("plaintext_latin", "")
+                if segment_latin_viterbi is not None and pt and not any(ch in pt for ch in (" ", "\n", "\t", "-", ".")):
+                    pt = segment_latin_viterbi(pt)
+                pt_list.append(pt)
             n_scores = score_candidate_naturalness_neural(pt_list)
             for c, ns in zip(ane_pool, n_scores):
                 c["neural_score"] = ns
@@ -4922,6 +5251,23 @@ def crack_liber_primus(
             candidates.sort(key=lambda x: -x.get("blended_score", x["score"]))
         except (RuntimeError, ValueError, TypeError):
             candidates.sort(key=lambda x: -x["score"])
+
+    if use_glm and build_high_order_z29_lm is not None and candidates:
+        try:
+            glm_lm = build_high_order_z29_lm(order=4, lm_mode="glm", cache_dir=None)
+            glm_pool = candidates[:max(28, top_k * 4)]
+            for c in glm_pool:
+                c_runes = c.get("plaintext_runes") or ""
+                c_idx = [INDEX_BY_RUNE[ch] for ch in c_runes if ch in INDEX_BY_RUNE]
+                if c_idx and hasattr(glm_lm, "score_sequence"):
+                    c["glm_score"] = round(float(glm_lm.score_sequence(c_idx)), 4)
+                elif c_idx and hasattr(glm_lm, "log_prob"):
+                    total_lp = sum(float(glm_lm.log_prob(c_idx[max(0, i - 3):i], c_idx[i])) for i in range(len(c_idx)))
+                    c["glm_score"] = round(total_lp / len(c_idx), 4)
+                else:
+                    c["glm_score"] = 0.0
+        except (RuntimeError, ValueError, TypeError, AttributeError):
+            pass
     phase_timings_ms["phase_9c"] = round((time.perf_counter() - _t9c) * 1000.0, 2)
 
     # Reserve at least 2 slots for tier == 1 candidates in top_k (e.g. top_k=5) when available

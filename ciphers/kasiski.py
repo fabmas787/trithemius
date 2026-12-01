@@ -144,12 +144,12 @@ def crack_vigenere(ciphertext: str, key_length: int) -> str:
 def friedman_test(ciphertext: str) -> float:
     """Friedman's test: estimate key length from observed IoC for English."""
     ic = index_of_coincidence(ciphertext)
-    if ic <= 0.0385:
-        return float("inf")
     n = len(clean(ciphertext))
-    numerator = 0.0267 * n
-    denominator = ((0.065 - 0.0385) * ic + 0.0385 * n - 0.0267)
-    if denominator <= 0:
+    if n < 2 or ic <= 0.0385:
+        return float("inf")
+    numerator = (0.065 - 0.0385) * n
+    denominator = (n - 1) * ic - 0.0385 * n + 0.065
+    if denominator <= 0.0:
         return float("inf")
     return numerator / denominator
 

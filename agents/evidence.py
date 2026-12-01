@@ -14,7 +14,8 @@ from __future__ import annotations
 import sqlite3
 import os
 from datetime import datetime, timezone
-from typing import Optional
+from pathlib import Path
+from typing import Any, Dict, Optional, Union
 
 _DEFAULT_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "vectordb", "ledger.sqlite3"))
 _INIT_DB_PATH = os.environ.get("TRITHEMIUS_LEDGER_DB") or _DEFAULT_DB_PATH
@@ -29,16 +30,23 @@ def _resolve_db_path(db_path: Optional[str]) -> str:
     return os.environ.get("TRITHEMIUS_LEDGER_DB") or _DEFAULT_DB_PATH
 
 
-def evidence_status(outcome: str, detector_power: float, threshold: float = 0.9) -> str:
+def evidence_status(
+    outcome: str,
+    detector_power: float,
+    threshold: float = 0.9,
+    conditional: bool = False,
+) -> str:
     """
     Classify hypothesis trial outcome:
     outcome in {'positive', 'negative'}.
     detector_power: empirical P(detect | planted cipher of this family and length).
-    Returns 'candidate', 'excluded', or 'inconclusive'.
+    Returns 'candidate', 'conditional_negative', 'excluded', or 'inconclusive'.
     """
     clean_outcome = outcome.strip().lower()
     if clean_outcome == "positive":
         return "candidate"
+    if conditional:
+        return "conditional_negative"
     if detector_power >= threshold:
         return "excluded"
     return "inconclusive"
@@ -62,26 +70,43 @@ def posterior_after_negative(prior: float, detector_power: float) -> float:
     return post_odds / (1.0 + post_odds)
 
 
-def init_evidence_schema(db_path: Optional[str] = None) -> None:
-    """Ensure detector_power table exists in SQLite database."""
-    resolved = _resolve_db_path(db_path)
+def init_evidence_schema(db_path: Optional[Union[str, Path]] = None) -> None:
+    """Ensure detector_power table and epistemic columns exist in SQLite database."""
+    resolved = _resolve_db_path(str(db_path) if db_path is not None else None)
     parent = os.path.dirname(os.path.abspath(resolved))
     if parent:
         os.makedirs(parent, exist_ok=True)
     conn = sqlite3.connect(resolved)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS detector_power (
-            detector_id TEXT NOT NULL,
-            family      TEXT NOT NULL,
-            n_symbols   INTEGER NOT NULL,
-            power       REAL NOT NULL,
-            trials      INTEGER NOT NULL,
-            measured_at TEXT NOT NULL,
-            PRIMARY KEY (detector_id, family, n_symbols)
-        );
-    """)
-    conn.commit()
-    conn.close()
+    conn.execute("PRAGMA busy_timeout=30000")
+    try:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS detector_power (
+                detector_id TEXT NOT NULL,
+                family      TEXT NOT NULL,
+                n_symbols   INTEGER NOT NULL,
+                power       REAL NOT NULL,
+                trials      INTEGER NOT NULL,
+                measured_at TEXT NOT NULL,
+                anti_repeat_p_keep REAL DEFAULT 1.0,
+                corpus_sha256 TEXT DEFAULT '',
+                notes TEXT DEFAULT '',
+                PRIMARY KEY (detector_id, family, n_symbols)
+            );
+        """)
+        existing_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(detector_power)").fetchall()
+        }
+        migrations = (
+            ("anti_repeat_p_keep", "REAL DEFAULT 1.0"),
+            ("corpus_sha256", "TEXT DEFAULT ''"),
+            ("notes", "TEXT DEFAULT ''"),
+        )
+        for col, col_def in migrations:
+            if col not in existing_cols:
+                conn.execute(f"ALTER TABLE detector_power ADD COLUMN {col} {col_def};")
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def record_detector_power(
@@ -90,20 +115,61 @@ def record_detector_power(
     n_symbols: int,
     power: float,
     trials: int,
-    db_path: Optional[str] = None,
+    db_path: Optional[Union[str, Path]] = None,
+    anti_repeat_p_keep: float = 1.0,
+    corpus_sha256: str = "",
+    notes: str = "",
 ) -> None:
     """Persist empirical detector power measurement to the ledger."""
-    resolved = _resolve_db_path(db_path)
+    resolved = _resolve_db_path(str(db_path) if db_path is not None else None)
     init_evidence_schema(resolved)
     conn = sqlite3.connect(resolved)
-    ts = datetime.now(timezone.utc).isoformat()
-    conn.execute("""
-        INSERT OR REPLACE INTO detector_power (
-            detector_id, family, n_symbols, power, trials, measured_at
-        ) VALUES (?, ?, ?, ?, ?, ?);
-    """, (detector_id, family, n_symbols, float(power), int(trials), ts))
-    conn.commit()
-    conn.close()
+    conn.execute("PRAGMA busy_timeout=30000")
+    try:
+        ts = datetime.now(timezone.utc).isoformat()
+        conn.execute("""
+            INSERT OR REPLACE INTO detector_power (
+                detector_id, family, n_symbols, power, trials, measured_at,
+                anti_repeat_p_keep, corpus_sha256, notes
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """, (
+            detector_id,
+            family,
+            int(n_symbols),
+            float(power),
+            int(trials),
+            ts,
+            float(anti_repeat_p_keep),
+            str(corpus_sha256 or ""),
+            str(notes or ""),
+        ))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def record_plant_and_recover_report(
+    report: Dict[str, Any],
+    db_path: Optional[Union[str, Path]] = None,
+    corpus_sha256: str = "",
+    donation_rejected: Optional[bool] = None,
+) -> None:
+    """Persist a pure plant_and_recover_benchmark report dictionary to SQLite."""
+    notes = str(report.get("notes", ""))
+    if donation_rejected is not None:
+        tag = f"donation_rejected={bool(donation_rejected)}"
+        notes = f"{notes}; {tag}" if notes else tag
+    record_detector_power(
+        detector_id=str(report.get("detector_id", "unknown")),
+        family=str(report.get("family", "unknown")),
+        n_symbols=int(report.get("n_symbols", 0)),
+        power=float(report.get("power", 0.0)),
+        trials=int(report.get("trials", 0)),
+        db_path=db_path,
+        anti_repeat_p_keep=float(report.get("anti_repeat_p_keep", 1.0)),
+        corpus_sha256=str(corpus_sha256 or report.get("corpus_sha256", "")),
+        notes=notes,
+    )
 
 
 def get_detector_power(
@@ -117,10 +183,15 @@ def get_detector_power(
     if not os.path.exists(resolved):
         return None
     conn = sqlite3.connect(resolved)
-    cur = conn.execute("""
-        SELECT power FROM detector_power
-        WHERE detector_id = ? AND family = ? AND n_symbols = ?
-    """, (detector_id, family, n_symbols))
-    row = cur.fetchone()
-    conn.close()
-    return float(row[0]) if row else None
+    conn.execute("PRAGMA busy_timeout=30000")
+    try:
+        cur = conn.execute("""
+            SELECT power FROM detector_power
+            WHERE detector_id = ? AND family = ? AND n_symbols = ?
+        """, (detector_id, family, n_symbols))
+        row = cur.fetchone()
+        return float(row[0]) if row else None
+    except sqlite3.OperationalError:
+        return None
+    finally:
+        conn.close()

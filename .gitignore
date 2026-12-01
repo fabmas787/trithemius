@@ -70,6 +70,7 @@ vectordb/cache.sqlite3*
 # Editor and IDE configurations
 .vscode/
 .idea/
+Trithemius-Knowledge/.obsidian/workspace.json
 *.swp
 *.swo
 *~

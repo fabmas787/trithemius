@@ -128,6 +128,62 @@ class TestMetalAcceleration(unittest.TestCase):
             self.assertEqual(bm["combinations_tested"], 10000)
             self.assertGreater(bm["combinations_per_second"], 0.0)
 
+    def test_metal_score_keys_batch_empty_key_parity(self):
+        """Empty keys must score 0.0 identically on Metal GPU and CPU fallback."""
+        period = 4
+        t_table = [[2.75 if j == 0 else float(j) for j in range(29)] for _ in range(period)]
+        keys = [[], [1, 2], []]
+        gpu_scores = metal_score_keys_batch(t_table, keys, period)
+        old_m = os.environ.get("TRITHEMIUS_NO_METAL")
+        try:
+            os.environ["TRITHEMIUS_NO_METAL"] = "1"
+            cpu_scores = metal_score_keys_batch(t_table, keys, period)
+        finally:
+            if old_m is None:
+                os.environ.pop("TRITHEMIUS_NO_METAL", None)
+            else:
+                os.environ["TRITHEMIUS_NO_METAL"] = old_m
+        self.assertEqual(gpu_scores, cpu_scores)
+        self.assertEqual(gpu_scores[0], 0.0)
+        self.assertEqual(gpu_scores[2], 0.0)
+        self.assertEqual(metal_score_keys_batch(t_table, [[], []], period), [0.0, 0.0])
+
+    def test_metal_surrogate_shuffles_nonconstant_distribution(self):
+        """Metal GPU and CPU fallback must match periodic per-column surrogate null distribution."""
+        from ciphers.taxonomy import RUNIC_UNIGRAM_LOGP
+
+        ciphertext = [(i * 7 + 3) % 29 for i in range(120)]
+        for period in (3, 17):
+            gpu = metal_surrogate_shuffles(ciphertext, RUNIC_UNIGRAM_LOGP, period, num_trials=400, base_seed=42)
+            old_m = os.environ.get("TRITHEMIUS_NO_METAL")
+            try:
+                os.environ["TRITHEMIUS_NO_METAL"] = "1"
+                cpu = metal_surrogate_shuffles(ciphertext, RUNIC_UNIGRAM_LOGP, period, num_trials=400, base_seed=42)
+            finally:
+                if old_m is None:
+                    os.environ.pop("TRITHEMIUS_NO_METAL", None)
+                else:
+                    os.environ["TRITHEMIUS_NO_METAL"] = old_m
+            self.assertEqual(len(gpu), 400)
+            self.assertAlmostEqual(float(np.mean(gpu)), float(np.mean(cpu)), delta=0.08)
+            self.assertAlmostEqual(float(np.std(gpu)), float(np.std(cpu)), delta=0.08)
+
+    def test_metal_scan_running_key_multichunk_offsets(self):
+        """Verify chunked window slicing preserves exact global hit offsets."""
+        from ciphers.metal_accel import metal_scan_running_key
+        from ciphers.taxonomy import RUNIC_BIGRAM_LOGP, RUNIC_UNIGRAM_LOGP
+
+        if not is_metal_available():
+            self.skipTest("Metal GPU unavailable")
+        u_flat = [float(x) for x in RUNIC_UNIGRAM_LOGP]
+        b_flat = [float(x) for row in RUNIC_BIGRAM_LOGP for x in row]
+        cipher = bytes([(i * 5 + 1) % 29 for i in range(12)])
+        key = bytes([(i * 3) % 29 for i in range(150)])
+        for step in (1, 3):
+            res_single = metal_scan_running_key(cipher, key, u_flat, b_flat, step=step, top_k=5, chunk_size=1000)
+            res_multi = metal_scan_running_key(cipher, key, u_flat, b_flat, step=step, top_k=5, chunk_size=16)
+            self.assertEqual(res_single, res_multi)
+
     def test_missing_metal_dylib_resilience(self):
         """Verify is_metal_available() returns False cleanly when metal_engine.dylib is missing and cannot compile."""
         import ciphers.metal_accel as metal_accel
@@ -172,6 +228,32 @@ class TestNeuralEngineAcceleration(unittest.TestCase):
         self.assertEqual(len(rand_scores), 2)
         # Natural Cicada / English text must score substantially higher than random noise
         self.assertGreater(max(nat_scores), max(rand_scores))
+
+    def test_ane_custom_reference_anchor_does_not_poison_default(self):
+        """Custom reference_anchor must not overwrite _CANONICAL_REF_EMBEDDING."""
+        import ciphers.ane_engine as ane
+
+        orig_cache = ane._CANONICAL_REF_EMBEDDING
+        try:
+            ane._CANONICAL_REF_EMBEDDING = None
+
+            def fake_embed(texts, batch_size=32):
+                out = []
+                for t in texts:
+                    v = np.zeros(384, dtype=np.float32)
+                    v[0 if "CUSTOM" in t else 1] = 1.0
+                    out.append(v)
+                return np.vstack(out)
+
+            with patch.object(ane, "is_ane_available", return_value=True), \
+                 patch.object(ane, "compute_ane_embeddings", side_effect=fake_embed):
+                s_custom = ane.score_candidate_naturalness_neural(["CUSTOM_TEXT"], reference_anchor="CUSTOM_ANCHOR")
+                self.assertEqual(s_custom, [1.0])
+                self.assertIsNone(ane._CANONICAL_REF_EMBEDDING)
+                s_default = ane.score_candidate_naturalness_neural(["CUSTOM_TEXT"], reference_anchor=None)
+                self.assertEqual(s_default, [0.0])
+        finally:
+            ane._CANONICAL_REF_EMBEDDING = orig_cache
 
     def test_ane_embeddings_normalized(self):
         """Verify computed ANE embeddings have unit L2 norm."""

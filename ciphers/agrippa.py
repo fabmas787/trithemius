@@ -248,6 +248,53 @@ def is_prime(n: int) -> bool:
     return True
 
 
+_MR64_BASES: Tuple[int, ...] = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
+
+
+def is_prime_mr64(n: int, allow_probabilistic: bool = False) -> bool:
+    """
+    Deterministic Miller-Rabin primality test for all 64-bit unsigned integers (n < 2^64)
+    using the proven 12-base witness set (2..37).
+    """
+    if n < 2:
+        return False
+    if n >= (1 << 64) and not allow_probabilistic:
+        raise ValueError("n >= 2^64 exceeds deterministic 64-bit witness range; pass allow_probabilistic=True")
+    if n in _MR64_BASES:
+        return True
+    for p in _MR64_BASES:
+        if n % p == 0:
+            return False
+
+    d = n - 1
+    s = 0
+    while (d & 1) == 0:
+        d >>= 1
+        s += 1
+
+    for a in _MR64_BASES:
+        if a >= n:
+            break
+        x = pow(a, d, n)
+        if x == 1 or x == n - 1:
+            continue
+        for _ in range(s - 1):
+            x = (x * x) % n
+            if x == n - 1:
+                break
+        else:
+            return False
+    return True
+
+
+def is_emirp_mr64(n: int, allow_probabilistic: bool = False) -> bool:
+    """Return True if n is a 64-bit prime whose decimal reversal is a distinct prime."""
+    if not is_prime_mr64(n, allow_probabilistic=allow_probabilistic):
+        return False
+    rev = int(str(n)[::-1])
+    return rev != n and is_prime_mr64(rev, allow_probabilistic=allow_probabilistic)
+
+
 @functools.lru_cache(maxsize=8192)
 def prime_factors(n: int) -> List[int]:
     """Return prime factorization of n using accelerated odd-step trial division."""

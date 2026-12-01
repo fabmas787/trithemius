@@ -11,6 +11,7 @@ import ctypes
 import logging
 import os
 import subprocess
+import threading
 from typing import Optional, Sequence
 
 logger = logging.getLogger("native_accel")
@@ -21,13 +22,15 @@ DYLIB_PATH = os.path.join(CURRENT_DIR, "native_engine.dylib")
 
 _LIB: Optional[ctypes.CDLL] = None
 _LOAD_ATTEMPTED = False
+_LOAD_LOCK = threading.Lock()
+_EXPECTED_ABI_VERSION = 2
 
 
 def compile_native_dylib() -> bool:
     """Compile native_engine.c into native_engine.dylib atomically using system clang."""
     if not os.path.exists(SOURCE_PATH):
         return False
-    tmp_dylib = f"{DYLIB_PATH}.{os.getpid()}.tmp"
+    tmp_dylib = f"{DYLIB_PATH}.{os.getpid()}.{threading.get_ident()}.tmp"
     cmd = [
         "clang",
         "-O3",
@@ -65,68 +68,92 @@ def _load_native_lib() -> Optional[ctypes.CDLL]:
         return _LIB
     if _LOAD_ATTEMPTED:
         return None
-    _LOAD_ATTEMPTED = True
 
-    needs_compile = not os.path.exists(DYLIB_PATH)
-    if not needs_compile and os.path.exists(SOURCE_PATH):
-        if os.path.getmtime(SOURCE_PATH) > os.path.getmtime(DYLIB_PATH):
-            needs_compile = True
+    with _LOAD_LOCK:
+        if _LIB is not None:
+            return _LIB
+        if _LOAD_ATTEMPTED:
+            return None
+        try:
+            needs_compile = not os.path.exists(DYLIB_PATH)
+            if not needs_compile and os.path.exists(SOURCE_PATH):
+                if os.path.getmtime(SOURCE_PATH) > os.path.getmtime(DYLIB_PATH):
+                    needs_compile = True
 
-    if needs_compile and not compile_native_dylib():
-        return None
+            if needs_compile and not compile_native_dylib():
+                return None
 
-    try:
-        lib = ctypes.CDLL(DYLIB_PATH)
+            lib = ctypes.CDLL(DYLIB_PATH)
+            abi_fn = getattr(lib, "native_engine_abi_version", None)
+            abi_ok = False
+            if abi_fn is not None:
+                abi_fn.argtypes = []
+                abi_fn.restype = ctypes.c_int32
+                abi_ok = abi_fn() == _EXPECTED_ABI_VERSION
+            if not abi_ok:
+                if not compile_native_dylib():
+                    return None
+                lib = ctypes.CDLL(DYLIB_PATH)
+                abi_fn = getattr(lib, "native_engine_abi_version", None)
+                if abi_fn is None:
+                    return None
+                abi_fn.argtypes = []
+                abi_fn.restype = ctypes.c_int32
+                if abi_fn() != _EXPECTED_ABI_VERSION:
+                    return None
 
-        lib.rk_scan_fskip_z29.argtypes = [
-            ctypes.POINTER(ctypes.c_uint8),
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_uint8),
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.c_int32,
-            ctypes.c_int32,
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.POINTER(ctypes.c_double),
-        ]
-        lib.rk_scan_fskip_z29.restype = ctypes.c_int32
+            lib.rk_scan_fskip_z29.argtypes = [
+                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.c_int32,
+                ctypes.c_int32,
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            lib.rk_scan_fskip_z29.restype = ctypes.c_int32
 
-        lib.sliding_entropy_bytes.argtypes = [
-            ctypes.POINTER(ctypes.c_uint8),
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_double),
-        ]
-        lib.sliding_entropy_bytes.restype = ctypes.c_int32
+            lib.sliding_entropy_bytes.argtypes = [
+                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            lib.sliding_entropy_bytes.restype = ctypes.c_int32
 
-        lib.sliding_entropy_u32.argtypes = [
-            ctypes.POINTER(ctypes.c_uint32),
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_double),
-        ]
-        lib.sliding_entropy_u32.restype = ctypes.c_int32
+            lib.sliding_entropy_u32.argtypes = [
+                ctypes.POINTER(ctypes.c_uint32),
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            lib.sliding_entropy_u32.restype = ctypes.c_int32
 
-        lib.z29_score_bigram_batch.argtypes = [
-            ctypes.POINTER(ctypes.c_uint8),
-            ctypes.c_size_t,
-            ctypes.c_size_t,
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.POINTER(ctypes.c_double),
-        ]
-        lib.z29_score_bigram_batch.restype = ctypes.c_int32
+            lib.z29_score_bigram_batch.argtypes = [
+                ctypes.POINTER(ctypes.c_uint8),
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+            ]
+            lib.z29_score_bigram_batch.restype = ctypes.c_int32
 
-        _LIB = lib
-        return _LIB
-    except Exception as exc:
-        logger.debug(f"Failed to load native_engine.dylib: {exc}")
-        return None
+            _LIB = lib
+            return _LIB
+        except Exception as exc:
+            logger.debug(f"Failed to load native_engine.dylib: {exc}")
+            return None
+        finally:
+            _LOAD_ATTEMPTED = True
 
 
 def is_native_available() -> bool:
@@ -240,23 +267,44 @@ def native_score_z29_batch(
     bigram_flat: Sequence[float],
 ) -> Optional[list[float]]:
     """Score num_candidates contiguous Z29 sequences in C99."""
+    if num_candidates == 0:
+        return []
+    if num_candidates < 0:
+        raise ValueError(f"num_candidates must be >= 0, got {num_candidates}")
+    if seq_len <= 0:
+        raise ValueError(f"seq_len must be > 0, got {seq_len}")
+    if len(seqs_flat) < seq_len * num_candidates:
+        raise ValueError(
+            f"seqs_flat too short ({len(seqs_flat)} bytes) for {num_candidates} x {seq_len}"
+        )
+    if len(unigram_flat) != 29:
+        raise ValueError(f"unigram_flat must have length 29, got {len(unigram_flat)}")
+    if len(bigram_flat) != 841:
+        raise ValueError(f"bigram_flat must have length 841, got {len(bigram_flat)}")
+    if seqs_flat and max(seqs_flat) >= 29:
+        raise ValueError("seqs_flat contains rune index >= 29")
+
     lib = _load_native_lib()
-    if lib is None or num_candidates <= 0:
+    if lib is None:
         return None
 
-    s_arr = (ctypes.c_uint8 * max(1, len(seqs_flat))).from_buffer_copy(seqs_flat) if seqs_flat else (ctypes.c_uint8 * 1)(0)
+    seqs_byte_len = len(seqs_flat)
+    s_arr = (ctypes.c_uint8 * seqs_byte_len).from_buffer_copy(seqs_flat)
     u_arr = (ctypes.c_double * 29)(*unigram_flat)
     b_arr = (ctypes.c_double * 841)(*bigram_flat)
     out_arr = (ctypes.c_double * num_candidates)()
 
     rc = lib.z29_score_bigram_batch(
         s_arr,
+        ctypes.c_size_t(seqs_byte_len),
         ctypes.c_size_t(seq_len),
         ctypes.c_size_t(num_candidates),
         u_arr,
         b_arr,
         out_arr,
     )
-    if rc != 0:
-        return None
+    if rc == -3:
+        raise ValueError("seqs_flat contains rune index >= 29")
+    if rc < 0:
+        raise ValueError(f"z29_score_bigram_batch failed with code {rc}")
     return list(out_arr)

@@ -93,6 +93,21 @@ class TestSplitMasterTranscript(unittest.TestCase):
                     p1_text = f.read()
                 self.assertIn("Chapter Delimiter Seal", p1_text)
 
+                # Overwrite guard: existing page_00_runes.md and page_02_solved.md must not be clobbered
+                with open(p0, "w", encoding="utf-8") as f:
+                    f.write("CUSTOM_RUNES")
+                p2_solved = os.path.join(corpus_dir, "page_02_solved.md")
+                with open(p2_solved, "w", encoding="utf-8") as f:
+                    f.write("CUSTOM_SOLVED")
+                stats_skip = split_master.process_master_file(dry_run=False, overwrite=False)
+                self.assertEqual(stats_skip["created_files"], 0)
+                with open(p0, "r", encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "CUSTOM_RUNES")
+                stats_force = split_master.process_master_file(dry_run=False, overwrite=True)
+                self.assertEqual(stats_force["created_files"], 2)  # p0 and p1 overwritten; p2_solved preserved
+                with open(p2_solved, "r", encoding="utf-8") as f:
+                    self.assertEqual(f.read(), "CUSTOM_SOLVED")
+
     def test_process_master_file_missing_raises(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             missing = os.path.join(tmpdir, "missing_master.txt")

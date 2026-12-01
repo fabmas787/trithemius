@@ -19,7 +19,7 @@ overwriting canonical solved pages.
 
 import os
 import sys
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
@@ -60,8 +60,17 @@ def parse_delimiters(header_text: str) -> Dict[str, str]:
     return delimiters
 
 
-def format_chunk_runes(raw_chunk: str) -> str:
+def format_chunk_runes(raw_chunk: str, delims: Optional[Dict[str, str]] = None) -> str:
     """Apply delimiter transformations to create formatted runic representation."""
+    d = delims or {}
+    word_d = d.get("Word", "-")
+    clause_d = d.get("Clause", ".")
+    subclause_d = d.get("Three-dot symbol", ",")
+    line_d = d.get("Line", "/")
+    para_d = d.get("Paragraph", "&")
+    sect_d = d.get("Segment", "$")
+    chap_d = d.get("Chapter", "§")
+
     lines = raw_chunk.strip().splitlines()
     formatted_lines: List[str] = []
 
@@ -69,45 +78,45 @@ def format_chunk_runes(raw_chunk: str) -> str:
         l = line.strip()
         if not l:
             continue
-        if l == "&":
+        if l == para_d:
             formatted_lines.append("")
             continue
-        if l == "$":
+        if l == sect_d:
             formatted_lines.append("---")
             continue
-        if l == "§":
+        if l == chap_d:
             formatted_lines.append("§")
             continue
 
         # Strip line break delimiter if at line end
-        if l.endswith("/"):
-            l = l[:-1]
+        if line_d and l.endswith(line_d):
+            l = l[:-len(line_d)]
 
         # Check if line contains Futhorc runes
         has_runes = any(c in INDEX_BY_RUNE for c in l)
         if has_runes:
             converted = []
             for ch in l:
-                if ch == "-":
+                if ch == word_d:
                     converted.append("᛫")
-                elif ch == ",":
+                elif ch == subclause_d:
                     converted.append("᛭")
-                elif ch == ".":
+                elif ch == clause_d:
                     converted.append("᛬")
-                elif ch == "/":
+                elif ch == line_d:
                     converted.append("\n")
-                elif ch == "&":
+                elif ch == para_d:
                     converted.append("\n\n")
-                elif ch == "$":
+                elif ch == sect_d:
                     converted.append("\n---\n")
-                elif ch == "§":
+                elif ch == chap_d:
                     converted.append("\n§\n")
                 else:
                     converted.append(ch)
             formatted_lines.append("".join(converted))
         else:
             # Preserve hex/Latin/Mobius coordinates with line breaks resolved
-            l_clean = l.replace("/", "\n")
+            l_clean = l.replace(line_d, "\n") if line_d else l
             formatted_lines.append(l_clean)
 
     return "\n".join(formatted_lines)
@@ -127,7 +136,7 @@ def transliterate_chunk(formatted_runes: str) -> str:
     return "\n".join(trans_lines)
 
 
-def process_master_file(dry_run: bool = False) -> Dict[str, int]:
+def process_master_file(dry_run: bool = False, overwrite: bool = False) -> Dict[str, int]:
     """Partition master transcription into page files in corpus/."""
     if not os.path.exists(MASTER_FILE):
         raise FileNotFoundError(f"Master file not found: {MASTER_FILE}")
@@ -156,8 +165,9 @@ def process_master_file(dry_run: bool = False) -> Dict[str, int]:
         page_num = idx
         out_filename = f"page_{page_num:02d}_runes.md"
         out_filepath = os.path.join(CORPUS_DIR, out_filename)
+        solved_filepath = os.path.join(CORPUS_DIR, f"page_{page_num:02d}_solved.md")
 
-        formatted_runes = format_chunk_runes(cleaned_raw)
+        formatted_runes = format_chunk_runes(cleaned_raw, delims=delims)
         latin_trans = transliterate_chunk(formatted_runes)
 
         # Count runes and gematria prime sum
@@ -165,8 +175,8 @@ def process_master_file(dry_run: bool = False) -> Dict[str, int]:
         prime_sum = gematria_prime_sum(formatted_runes)
         total_runes += page_runes
 
-        is_chapter_mark = (cleaned_raw == "§")
-        title_suffix = "Chapter Delimiter Seal" if is_chapter_mark else f"Runic Transcript"
+        is_chapter_mark = (cleaned_raw == delims.get("Chapter", "§"))
+        title_suffix = "Chapter Delimiter Seal" if is_chapter_mark else "Runic Transcript"
 
         doc_parts = [
             f"# Liber Primus — Page {page_num:02d}: {title_suffix}",
@@ -191,8 +201,14 @@ def process_master_file(dry_run: bool = False) -> Dict[str, int]:
         doc_content = "\n".join(doc_parts)
 
         if not dry_run:
-            with open(out_filepath, "w", encoding="utf-8") as out_f:
+            if os.path.exists(solved_filepath):
+                continue
+            if os.path.exists(out_filepath) and not overwrite:
+                continue
+            tmp_path = f"{out_filepath}.{os.getpid()}.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as out_f:
                 out_f.write(doc_content)
+            os.replace(tmp_path, out_filepath)
             created_files += 1
 
     return {
@@ -204,8 +220,9 @@ def process_master_file(dry_run: bool = False) -> Dict[str, int]:
 
 def main():
     dry_run = "--dry-run" in sys.argv
+    overwrite = "--force" in sys.argv
     print("=== Partitioning Liber Primus Master Transcript ===")
-    stats = process_master_file(dry_run=dry_run)
+    stats = process_master_file(dry_run=dry_run, overwrite=overwrite)
     action = "Scanned" if dry_run else "Created"
     print(f"[✓] {action} {stats['created_files']} page file(s) in corpus/")
     print(f"[*] Total runic characters indexed: {stats['total_runes']}")

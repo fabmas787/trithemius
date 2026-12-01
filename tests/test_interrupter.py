@@ -169,6 +169,18 @@ class TestDynamicInterrupterEngine(unittest.TestCase):
         self.assertEqual(canonical_key_shifts(""), [0])
         self.assertEqual(canonical_key_shifts([]), [0])
 
+    def test_custom_firfumferenfe_f_skip_auto_detects_fehu_without_false_canonical(self):
+        """Custom 85-rune and 135-rune FIRFUMFERENFE ciphertexts must auto-detect Fehu without injecting {49, 58}."""
+        from ciphers.interrupter import rune_vigenere_decode_f_skip, rune_vigenere_encode_f_skip
+
+        for target_len in (85, 135):
+            pt = latin_to_rune("THE SACRED PATH OF WISDOM AND TRUTH FOR ALL SEEKERS " * 4)
+            pt_clean = [c for c in pt if c in INDEX_BY_RUNE][:target_len]
+            pt_str = "".join(pt_clean)
+            ct, _ = rune_vigenere_encode_f_skip(pt_str, "FIRFUMFERENFE")
+            dec = rune_vigenere_decode_f_skip(ct, "FIRFUMFERENFE", skip_indices=None)
+            self.assertEqual(decode_runes(dec), decode_runes(pt_str))
+
 
 if __name__ == "__main__":
     unittest.main()

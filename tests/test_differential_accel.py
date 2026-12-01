@@ -419,6 +419,38 @@ class TestDifferentialAccel(unittest.TestCase):
             )
             self.assertEqual(len(res_after_cancel), 3)
 
+    def test_native_score_z29_batch_rejects_short_buffer_and_invalid_rune(self):
+        import ctypes
+        from ciphers.native_accel import _load_native_lib, native_score_z29_batch
+
+        self.assertEqual(native_score_z29_batch(b"", 4, 0, self.u_flat, self.b_flat), [])
+        with self.assertRaises(ValueError):
+            native_score_z29_batch(b"", 10, 1, self.u_flat, self.b_flat)
+        with self.assertRaises(ValueError):
+            native_score_z29_batch(b"\x01\x02", 0, 1, self.u_flat, self.b_flat)
+        with self.assertRaises(ValueError):
+            native_score_z29_batch(bytes([0, 29, 1, 2]), 4, 1, self.u_flat, self.b_flat)
+
+        lib = _load_native_lib()
+        if lib is not None:
+            s_arr = (ctypes.c_uint8 * 2)(0, 1)
+            u_arr = (ctypes.c_double * 29)(*self.u_flat)
+            b_arr = (ctypes.c_double * 841)(*self.b_flat)
+            out_arr = (ctypes.c_double * 1)()
+            rc = lib.z29_score_bigram_batch(s_arr, 2, 10, 1, u_arr, b_arr, out_arr)
+            self.assertEqual(rc, -2)
+
+    def test_concurrent_native_metal_load(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from ciphers.native_accel import _load_native_lib
+        from ciphers.metal_accel import _load_metal_lib
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            n_res = list(pool.map(lambda _: _load_native_lib(), range(6)))
+            m_res = list(pool.map(lambda _: _load_metal_lib(), range(6)))
+        self.assertEqual(len({id(x) for x in n_res if x is not None}), 1 if any(n_res) else 0)
+        self.assertEqual(len({id(x) for x in m_res if x is not None}), 1 if any(m_res) else 0)
+
 
 if __name__ == "__main__":
     unittest.main()

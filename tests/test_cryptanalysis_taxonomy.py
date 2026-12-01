@@ -351,6 +351,16 @@ class TestCryptanalysisTaxonomy(unittest.TestCase):
         ext = taxonomy._extend_lfsr_bidirectional_gf29(lfsr_seq[5:13], [1, 28, 27], pos=5, total_len=len(lfsr_seq))
         self.assertEqual(ext, lfsr_seq)
 
+    def test_cross_page_running_key_scan_short_window_and_nan_safe_sort(self):
+        self.assertEqual(taxonomy.cross_page_running_key_scan([0, 1, 2], [0, 1, 2, 3, 4], use_metal=False), [])
+        items = [
+            {"score": float("nan"), "key_latin": "NAN"},
+            {"score": -10.0, "key_latin": "LOW"},
+            {"score": 5.0, "key_latin": "HIGH"},
+        ]
+        items.sort(key=taxonomy._phase9b_sort_key)
+        self.assertEqual([x["key_latin"] for x in items], ["HIGH", "LOW", "NAN"])
+
 
 if __name__ == "__main__":
     unittest.main()

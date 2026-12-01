@@ -95,3 +95,18 @@ class JsonRenderer:
     def print_status(self, telemetry: Any) -> None:
         payload = dict(telemetry) if hasattr(telemetry, "items") else {"telemetry": telemetry}
         self.print_json(payload)
+
+    def print_hill(self, data: Any) -> None:
+        self.print_json(data)
+
+    def print_sbox(self, data: Any) -> None:
+        self.print_json(data)
+
+    def print_stego_dct(self, data: Any) -> None:
+        self.print_json(data)
+
+    def print_nist_f29(self, data: Any) -> None:
+        self.print_json(data)
+
+    def print_oracle(self, data: Any) -> None:
+        self.print_json(data)

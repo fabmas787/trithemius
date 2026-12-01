@@ -214,10 +214,42 @@ class TestSolvedPagesCalibration(unittest.TestCase):
 
     def test_prefer_solved_manuscript_toggle(self):
         """Verify that prefer_solved toggle selects solved summary or raw manuscript transcript."""
-        s_solved = extract_layout_stream(56, prefer_solved=True)
-        s_raw = extract_layout_stream(56, prefer_solved=False)
-        self.assertEqual(len(s_solved), 91)
-        self.assertEqual(len(s_raw), 273)
+        s_solved_0 = extract_layout_stream(0, prefer_solved=True)
+        s_raw_0 = extract_layout_stream(0, prefer_solved=False)
+        self.assertEqual(len(s_solved_0), 217)
+        self.assertEqual(len(s_raw_0), 184)
+
+        s_solved_71 = extract_layout_stream(71, prefer_solved=True)
+        s_raw_71 = extract_layout_stream(71, prefer_solved=False)
+        self.assertEqual(len(s_solved_71), 71)
+        self.assertEqual(len(s_raw_71), 85)
+
+    def test_layout_input_digest_is_deterministic_across_hash_seeds(self):
+        """input_digest in calibrate_solved_pages must not depend on PYTHONHASHSEED."""
+        import os
+        import sqlite3
+        import subprocess
+        import sys
+        import tempfile
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        digests = []
+        for seed_val in ("1", "2"):
+            with tempfile.TemporaryDirectory() as tmpdir:
+                db_path = os.path.join(tmpdir, "layout.sqlite3")
+                code = (
+                    "from ciphers.layout import calibrate_solved_pages; "
+                    f"calibrate_solved_pages(db_path={db_path!r}, features=('word_lengths',), "
+                    "seed=7, log_to_ledger=True)"
+                )
+                env = {**os.environ, "PYTHONHASHSEED": seed_val}
+                subprocess.run([sys.executable, "-c", code], cwd=repo_root, env=env, check=True)
+                conn = sqlite3.connect(db_path)
+                row = conn.execute("SELECT input_digest FROM canonical_attempts LIMIT 1").fetchone()
+                conn.close()
+                self.assertIsNotNone(row)
+                digests.append(row[0])
+        self.assertEqual(digests[0], digests[1])
 
 
 if __name__ == "__main__":

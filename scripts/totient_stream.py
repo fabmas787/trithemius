@@ -83,95 +83,139 @@ def main():
     parser.add_argument("--json", action="store_true", help="Output results in JSON format")
     parser.add_argument("--quiet", "-q", action="store_true", help="Print only decoded Latin text")
     parser.add_argument("-o", "--output", type=str, default=None, help="Write output to file")
+    parser.add_argument("--no-log", action="store_true", help="Disable experiment journal logging")
 
     args = parser.parse_args()
 
+    from agents.experiment_journal import (
+        record_experiment_run,
+        resolve_input_metadata,
+        sanitize_command,
+        sanitize_path_for_log,
+    )
+
     if args.text == "-":
         raw_text = sys.stdin.read()
+        meta = resolve_input_metadata(target="-", raw_payload=raw_text)
     else:
         raw_text = resolve_input(args.text)
+        meta = resolve_input_metadata(target=args.text)
+        if meta["input_file"] == "unknown" and raw_text:
+            meta = resolve_input_metadata(target=args.text, raw_payload=raw_text)
 
-    is_dec = args.mode in ("dec", "decode")
-    preserve = not args.no_separators
-
-    skips = None
-    if args.skip_indices:
-        skips = set()
-        for x in args.skip_indices.split(","):
-            try:
-                skips.add(int(x.strip()))
-            except ValueError:
-                pass
-
-    has_runes = any(c in INDEX_BY_RUNE for c in raw_text)
-    input_runes = raw_text if has_runes else latin_to_rune(raw_text)
-
-    if is_dec:
-        result_runes = prime_totient_stream_decode(
-            input_runes,
-            offset=args.offset,
-            preserve_separators=preserve,
-            skip_indices=skips,
-            f_skip=args.f_skip,
-        )
-    else:
-        result_runes, detected_skips = prime_totient_stream_encode(
-            input_runes,
-            offset=args.offset,
-            preserve_separators=preserve,
-            skip_indices=skips,
-            f_skip=args.f_skip,
-        )
-        if skips is None and args.f_skip:
-            skips = detected_skips
-
-    latin_text = decode_runes(result_runes, preserve_punctuation=preserve)
-    ioc = rune_index_of_coincidence(result_runes)
-    passed, metrics = is_plausible_english(latin_text)
-
-    effective_skips = sorted(skips) if skips else ([56] if args.f_skip else None)
-
-    data = {
-        "mode": "DECODE" if is_dec else "ENCODE",
+    params = {
+        "mode": args.mode,
         "offset": args.offset,
         "f_skip": args.f_skip,
-        "skip_indices": effective_skips,
-        "rune_count": sum(1 for c in input_runes if c in INDEX_BY_RUNE),
-        "result_runes": result_runes,
-        "latin_text": latin_text,
-        "ioc": round(ioc, 4),
-        "metrics": metrics,
+        "skip_indices": args.skip_indices,
+        "no_separators": args.no_separators,
+        "output": sanitize_path_for_log(args.output) if args.output else None,
     }
 
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as f:
-            if args.json:
-                json.dump(data, f, indent=2)
-            else:
-                f.write(latin_text + "\n")
+    with record_experiment_run(
+        entry_point="scripts/totient_stream.py",
+        method="totient-stream-script",
+        command=sanitize_command(sys.argv),
+        parameters=params,
+        target=args.text,
+        page_id=meta["page_id"],
+        input_file=meta["input_file"],
+        input_sha256=meta["input_sha256"],
+        enabled=not args.no_log,
+    ) as recorder:
+        is_dec = args.mode in ("dec", "decode")
+        preserve = not args.no_separators
 
-    if args.quiet:
-        print(latin_text)
-        return
+        skips = None
+        if args.skip_indices:
+            skips = set()
+            for x in args.skip_indices.split(","):
+                try:
+                    skips.add(int(x.strip()))
+                except ValueError:
+                    pass
 
-    if args.json:
-        print(json.dumps(data, indent=2))
-        return
+        has_runes = any(c in INDEX_BY_RUNE for c in raw_text)
+        input_runes = raw_text if has_runes else latin_to_rune(raw_text)
 
-    print("\n+--- [PRIME TOTIENT STREAM CIPHER] ---------------------------------------")
-    print(f"| Mode:            {data['mode']}")
-    print(f"| Prime Offset:    {data['offset']}")
-    f_info = "ENABLED" if data["f_skip"] or data["skip_indices"] else "DISABLED"
-    if data["skip_indices"]:
-        f_info += f" (Positions: {data['skip_indices']})"
-    print(f"| Fehu (F) Skip:   {f_info}")
-    print(f"| Symbol Count:    {data['rune_count']} runes")
-    print(f"| Index of Coinc:  {data['ioc']}")
-    print(f"| Gatekeeper:      [{metrics.get('verdict', 'UNKNOWN')}]")
-    print("|\n| Result Preview:")
-    for line in latin_text.splitlines()[:8]:
-        print(f"|   {line}")
-    print("+--------------------------------------------------------------------------\n")
+        if is_dec:
+            result_runes = prime_totient_stream_decode(
+                input_runes,
+                offset=args.offset,
+                preserve_separators=preserve,
+                skip_indices=skips,
+                f_skip=args.f_skip,
+            )
+        else:
+            result_runes, detected_skips = prime_totient_stream_encode(
+                input_runes,
+                offset=args.offset,
+                preserve_separators=preserve,
+                skip_indices=skips,
+                f_skip=args.f_skip,
+            )
+            if skips is None and args.f_skip:
+                skips = detected_skips
+
+        latin_text = decode_runes(result_runes, preserve_punctuation=preserve)
+        ioc = rune_index_of_coincidence(result_runes)
+        passed, metrics = is_plausible_english(latin_text)
+
+        effective_skips = sorted(skips) if skips else ([56] if args.f_skip else None)
+
+        data = {
+            "mode": "DECODE" if is_dec else "ENCODE",
+            "offset": args.offset,
+            "f_skip": args.f_skip,
+            "skip_indices": effective_skips,
+            "rune_count": sum(1 for c in input_runes if c in INDEX_BY_RUNE),
+            "result_runes": result_runes,
+            "latin_text": latin_text,
+            "ioc": round(ioc, 4),
+            "metrics": metrics,
+        }
+
+        if args.output:
+            with open(args.output, "w", encoding="utf-8") as f:
+                if args.json:
+                    json.dump(data, f, indent=2)
+                else:
+                    f.write(latin_text + "\n")
+
+        recorder.finalize_from_result(
+            {
+                "scores": {
+                    "ioc": data["ioc"],
+                    "rune_count": data["rune_count"],
+                    "passed": bool(passed),
+                    **{k: v for k, v in metrics.items() if isinstance(v, (int, float, bool, str))},
+                }
+            },
+            explicit_output_path=args.output,
+        )
+
+        if args.quiet:
+            print(latin_text)
+            return
+
+        if args.json:
+            print(json.dumps(data, indent=2))
+            return
+
+        print("\n+--- [PRIME TOTIENT STREAM CIPHER] ---------------------------------------")
+        print(f"| Mode:            {data['mode']}")
+        print(f"| Prime Offset:    {data['offset']}")
+        f_info = "ENABLED" if data["f_skip"] or data["skip_indices"] else "DISABLED"
+        if data["skip_indices"]:
+            f_info += f" (Positions: {data['skip_indices']})"
+        print(f"| Fehu (F) Skip:   {f_info}")
+        print(f"| Symbol Count:    {data['rune_count']} runes")
+        print(f"| Index of Coinc:  {data['ioc']}")
+        print(f"| Gatekeeper:      [{metrics.get('verdict', 'UNKNOWN')}]")
+        print("|\n| Result Preview:")
+        for line in latin_text.splitlines()[:8]:
+            print(f"|   {line}")
+        print("+--------------------------------------------------------------------------\n")
 
 
 if __name__ == "__main__":

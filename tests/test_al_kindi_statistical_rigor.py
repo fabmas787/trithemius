@@ -11,6 +11,34 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 import agents.ledger as ledger
+
+_ISO_TMPDIR = None
+_SAVED_ENV = {}
+
+
+def setUpModule():
+    global _ISO_TMPDIR, _SAVED_ENV
+    _ISO_TMPDIR = tempfile.TemporaryDirectory()
+    _SAVED_ENV = {
+        "TRITHEMIUS_LEDGER_DB": os.environ.get("TRITHEMIUS_LEDGER_DB"),
+        "TRITHEMIUS_BENCH_DIR": os.environ.get("TRITHEMIUS_BENCH_DIR"),
+        "TRITHEMIUS_VAULT_DIR": os.environ.get("TRITHEMIUS_VAULT_DIR"),
+    }
+    os.environ["TRITHEMIUS_LEDGER_DB"] = os.path.join(_ISO_TMPDIR.name, "ledger.sqlite3")
+    os.environ["TRITHEMIUS_BENCH_DIR"] = os.path.join(_ISO_TMPDIR.name, "bench")
+    os.environ["TRITHEMIUS_VAULT_DIR"] = os.path.join(_ISO_TMPDIR.name, "vault")
+
+
+def tearDownModule():
+    global _ISO_TMPDIR
+    for key, val in _SAVED_ENV.items():
+        if val is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = val
+    if _ISO_TMPDIR is not None:
+        _ISO_TMPDIR.cleanup()
+        _ISO_TMPDIR = None
 from ciphers.agrippa import INDEX_BY_RUNE, decode_runes, latin_to_rune
 from ciphers.al_kindi import (
     _normalize_futhorc_token,
@@ -560,6 +588,20 @@ class TestEndToEndRigorAndPlantRecover(unittest.TestCase):
                 cand["is_significant"],
                 f"Negative control false positive on candidate #{idx + 1} ({cand['method']}): {cand['significance']}",
             )
+
+    def test_friedman_test_monoalphabetic_english(self):
+        import math
+        from ciphers.kasiski import friedman_test
+
+        sample = (
+            "WELCOME PILGRIM TO THE GREAT JOURNEY TOWARD THE END OF ALL THINGS "
+            "IT IS NOT AN EASY TRIP BUT FOR THOSE WHO FIND THEIR WAY HERE IT IS A NECESSARY ONE "
+            "ALONG THE WAY YOU WILL FIND AN END TO ALL STRUGGLE AND SUFFERING YOUR INNOCENCE WILL BE LOST "
+        ) * 5
+        est = friedman_test(sample)
+        self.assertTrue(0.85 <= est <= 1.25, f"Expected ~1.0 for monoalphabetic English, got {est}")
+        self.assertTrue(math.isinf(friedman_test("A")))
+        self.assertTrue(math.isinf(friedman_test("ABCDEFGHIJKLMNOPQRSTUVWXYZ")))
 
 
 if __name__ == "__main__":

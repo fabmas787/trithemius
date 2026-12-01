@@ -18,6 +18,7 @@ Features Level 1 Canonical Deduplication:
 import array
 import bisect
 import heapq
+import logging
 import sqlite3
 import os
 import re
@@ -27,9 +28,11 @@ import struct
 import sys
 import zlib
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Union, Optional, List, Dict, Any, Sequence, Set, Tuple
 
 _DEFAULT_DB_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "vectordb", "ledger.sqlite3"))
+_logger = logging.getLogger(__name__)
 _DEFAULT_VECTOR_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "vectordb"))
 _INIT_DB_PATH = os.environ.get("TRITHEMIUS_LEDGER_DB") or _DEFAULT_DB_PATH
 _INIT_VECTOR_DIR = os.path.dirname(os.path.abspath(_INIT_DB_PATH)) if os.environ.get("TRITHEMIUS_LEDGER_DB") else _DEFAULT_VECTOR_DIR
@@ -94,25 +97,42 @@ def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
         os.makedirs(parent, exist_ok=True)
     db_exists = os.path.exists(resolved)
 
-    # Check if migration is needed before schema changes
-    if db_exists:
+    # Check if migration backup is needed before DDL changes
+    if db_exists and os.path.getsize(resolved) > 0:
+        chk = None
         try:
-            chk = sqlite3.connect(resolved)
-            cur = chk.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='canonical_attempts'")
-            has_canonical = cur.fetchone() is not None
-            chk.close()
-            if not has_canonical:
+            chk = sqlite3.connect(resolved, timeout=5.0)
+            user_tables = {
+                r[0]
+                for r in chk.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+                ).fetchall()
+            }
+            if user_tables and (
+                "canonical_attempts" not in user_tables or "experiment_runs" not in user_tables
+            ):
+                chk.close()
+                chk = None
                 backup_ledger(resolved)
         except Exception:
             pass
+        finally:
+            if chk is not None:
+                chk.close()
 
-    conn = sqlite3.connect(resolved)
+    conn = sqlite3.connect(resolved, timeout=5.0)
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.OperationalError:
+        pass
     try:
         conn.execute("PRAGMA journal_mode=WAL")
-    except Exception:
+    except sqlite3.OperationalError:
         pass
-    conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=30000")
+    try:
+        conn.execute("PRAGMA synchronous=NORMAL")
+    except sqlite3.OperationalError:
+        pass
 
     # Legacy attempts table preserved for full backward compatibility
     conn.execute("""
@@ -213,7 +233,137 @@ def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
         CREATE INDEX IF NOT EXISTS idx_tested_key_chunks_scope
         ON tested_key_chunks (page, cipher_family)
     """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS online_e_stream (
+            row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            scope TEXT NOT NULL,
+            scope_step INTEGER NOT NULL,
+            page TEXT NOT NULL,
+            family TEXT NOT NULL,
+            e_value REAL NOT NULL,
+            gamma_weight REAL NOT NULL,
+            alpha_threshold REAL NOT NULL,
+            rejected INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(scope, scope_step)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_online_e_stream_scope
+        ON online_e_stream (scope, scope_step)
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS experiment_runs (
+            run_id TEXT PRIMARY KEY,
+            schema_version INTEGER NOT NULL DEFAULT 1,
+            started_at TEXT NOT NULL,
+            finished_at TEXT,
+            duration_ms REAL,
+            outcome TEXT NOT NULL DEFAULT 'running',
+            exit_code INTEGER,
+            error_message TEXT,
+            entry_point TEXT NOT NULL,
+            command TEXT NOT NULL,
+            method TEXT NOT NULL,
+            parameters_json TEXT NOT NULL,
+            page_id TEXT NOT NULL,
+            input_file TEXT NOT NULL,
+            input_sha256 TEXT NOT NULL,
+            code_revision TEXT NOT NULL,
+            scores_json TEXT NOT NULL DEFAULT '{}',
+            output_refs_json TEXT NOT NULL DEFAULT '[]'
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_experiment_runs_started_at
+        ON experiment_runs (started_at)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_experiment_runs_method_page
+        ON experiment_runs (method, page_id)
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_experiment_runs_outcome
+        ON experiment_runs (outcome)
+    """)
     return conn
+
+
+def evaluate_and_record_donation_elond(
+    scope: str,
+    page: Union[int, str],
+    family: str,
+    e_value: float,
+    delta: float = 0.01,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Evaluate and record one step of Donation e-LOND (Xu, Fischer, Ramdas 2026 Eq. 8)."""
+    import math
+
+    canon_page = canonical_page(page)
+    e_val = float(e_value)
+    delta_val = float(delta)
+    conn = _connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        past_rows = conn.execute(
+            """
+            SELECT e_value, gamma_weight, rejected
+            FROM online_e_stream
+            WHERE scope = ?
+            ORDER BY scope_step ASC
+            """,
+            (scope,),
+        ).fetchall()
+
+        t = len(past_rows) + 1
+        gamma_t = 6.0 / (math.pi ** 2 * (t ** 2))
+        r_prev = sum(1 for _, _, rej in past_rows if rej)
+
+        w_bar = 0.0
+        for e_i, gamma_i, rej_i in past_rows:
+            if rej_i:
+                contrib = gamma_i * max(
+                    0.0,
+                    min(1.0, float(e_i) - 1.0 / (delta_val * gamma_i * (r_prev + 1))),
+                )
+            else:
+                contrib = gamma_i * min(1.0, float(e_i))
+            w_bar += contrib
+
+        num = delta_val * gamma_t * (r_prev + 1)
+        denom = 1.0 - delta_val * (r_prev + 1) * w_bar
+        alpha_t = 1.0 if denom <= num else (num / denom)
+        threshold_e = 1.0 / alpha_t
+        rejected = bool(e_val >= threshold_e)
+
+        conn.execute(
+            """
+            INSERT INTO online_e_stream
+                (scope, scope_step, page, family, e_value, gamma_weight, alpha_threshold, rejected)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (scope, t, canon_page, family, e_val, gamma_t, alpha_t, 1 if rejected else 0),
+        )
+        conn.commit()
+        return {
+            "scope": scope,
+            "scope_step": t,
+            "delta": delta_val,
+            "gamma_t": gamma_t,
+            "wealth_donated": w_bar,
+            "alpha_t": alpha_t,
+            "threshold_e": threshold_e,
+            "rejected": rejected,
+            "supfdr_controlled": True,
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def canonical_json(data: Any) -> str:
@@ -308,15 +458,22 @@ def has_attempt_been_tried(page: Union[int, str], method: str, parameters: dict,
                            input_digest: str, method_version: int = 1,
                            db_path: Optional[str] = None) -> Optional[dict]:
     """O(1) lookup against canonical_key index. Returns previous attempt details or None."""
+    resolved = _resolve_db_path(db_path)
+    if not os.path.exists(resolved):
+        return None
     ckey = canonical_key(page, method, parameters, input_digest, method_version=method_version)
-    conn = _connect(db_path)
-    cur = conn.execute(
-        "SELECT score, passed_gatekeeper, result_preview, scorer_version, created_at "
-        "FROM canonical_attempts WHERE canonical_key = ?",
-        (ckey,)
-    )
-    row = cur.fetchone()
-    conn.close()
+    conn = _connect(resolved)
+    try:
+        cur = conn.execute(
+            "SELECT score, passed_gatekeeper, result_preview, scorer_version, created_at "
+            "FROM canonical_attempts WHERE canonical_key = ?",
+            (ckey,)
+        )
+        row = cur.fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    finally:
+        conn.close()
     if row:
         return {
             "canonical_key": ckey,
@@ -374,8 +531,8 @@ def count_attempts(family: Optional[str] = None, page: Optional[Union[str, int]]
     resolved = _resolve_db_path(db_path)
     if not os.path.exists(resolved):
         return 0
+    conn = _connect(resolved)
     try:
-        conn = _connect(resolved)
         where_clauses = []
         params = []
         if page is not None:
@@ -383,8 +540,9 @@ def count_attempts(family: Optional[str] = None, page: Optional[Union[str, int]]
             where_clauses.append("page = ?")
             params.append(c_p)
         if family is not None:
-            where_clauses.append("method LIKE ?")
-            params.append(f"%{family.strip().lower()}%")
+            where_clauses.append("LOWER(method) LIKE ? ESCAPE '\\'")
+            fam_esc = family.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            params.append(f"%{fam_esc}%")
 
         where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
         cur = conn.execute(f"SELECT COUNT(*) FROM canonical_attempts {where_sql}", params)
@@ -393,10 +551,11 @@ def count_attempts(family: Optional[str] = None, page: Optional[Union[str, int]]
         cur_leg = conn.execute(f"SELECT COUNT(*) FROM attempts {where_sql}", params)
         count_legacy = cur_leg.fetchone()[0]
 
-        conn.close()
         return count_canonical + count_legacy
     except Exception:
         return 0
+    finally:
+        conn.close()
 
 
 # -----------------------------------------------------------------------------
@@ -412,60 +571,60 @@ def has_been_tried(
     parameters: Optional[Dict[str, Any]] = None,
 ) -> bool:
     conn = _connect(db_path)
-    c_page = canonical_page(page)
-    c_method = method.strip().lower()
-    if parameters is not None:
-        fp = compute_canonical_fingerprint(
-            page=c_page,
-            cipher_family=parameters.get("family", c_method),
-            mode=parameters.get("mode", ""),
-            key_or_offset=parameters.get("key_or_offset", key or ""),
-            f_skip=parameters.get("f_skip", False),
-            interrupt_mask=parameters.get("interrupt_mask", None),
-            alphabet_shift=parameters.get("alphabet_shift", 0),
-            polarity=parameters.get("polarity", 1),
-            slice_id=parameters.get("slice_id", ""),
-            reference_source=parameters.get("source_file", parameters.get("reference_source", "")),
-        )
-        cur = conn.execute(
-            "SELECT 1 FROM canonical_attempts WHERE fingerprint=? LIMIT 1",
-            (fp,),
-        )
-        found = cur.fetchone() is not None
-        conn.close()
-        return found
+    try:
+        c_page = canonical_page(page)
+        c_method = method.strip().lower()
+        if parameters is not None:
+            fp = compute_canonical_fingerprint(
+                page=c_page,
+                cipher_family=parameters.get("family", c_method),
+                mode=parameters.get("mode", ""),
+                key_or_offset=parameters.get("key_or_offset", key or ""),
+                f_skip=parameters.get("f_skip", False),
+                interrupt_mask=parameters.get("interrupt_mask", None),
+                alphabet_shift=parameters.get("alphabet_shift", 0),
+                polarity=parameters.get("polarity", 1),
+                slice_id=parameters.get("slice_id", ""),
+                reference_source=parameters.get("source_file", parameters.get("reference_source", "")),
+            )
+            cur = conn.execute(
+                "SELECT 1 FROM canonical_attempts WHERE fingerprint=? LIMIT 1",
+                (fp,),
+            )
+            return cur.fetchone() is not None
 
-    prefix = f"{c_method}:"
-    prefix_len = len(prefix)
-    if key is not None:
-        cur = conn.execute(
-            "SELECT 1 FROM attempts WHERE page=? AND method=? AND key=? LIMIT 1",
-            (page, method, key),
-        )
-        found = cur.fetchone() is not None
-        if not found:
+        prefix = f"{c_method}:"
+        prefix_len = len(prefix)
+        if key is not None:
             c_word = str(key).strip().upper()
             cur = conn.execute(
-                "SELECT 1 FROM canonical_attempts "
-                "WHERE page=? AND (method=? OR substr(method, 1, ?)=?) AND word=? LIMIT 1",
-                (c_page, c_method, prefix_len, prefix, c_word),
+                "SELECT 1 FROM attempts WHERE page=? AND LOWER(method)=? AND UPPER(TRIM(key))=? LIMIT 1",
+                (c_page, c_method, c_word),
             )
             found = cur.fetchone() is not None
-    else:
-        cur = conn.execute(
-            "SELECT 1 FROM attempts WHERE page=? AND method=? LIMIT 1",
-            (page, method),
-        )
-        found = cur.fetchone() is not None
-        if not found:
+            if not found:
+                cur = conn.execute(
+                    "SELECT 1 FROM canonical_attempts "
+                    "WHERE page=? AND (LOWER(method)=? OR LOWER(substr(method, 1, ?))=?) AND word=? LIMIT 1",
+                    (c_page, c_method, prefix_len, prefix, c_word),
+                )
+                found = cur.fetchone() is not None
+        else:
             cur = conn.execute(
-                "SELECT 1 FROM canonical_attempts "
-                "WHERE page=? AND (method=? OR substr(method, 1, ?)=?) LIMIT 1",
-                (c_page, c_method, prefix_len, prefix),
+                "SELECT 1 FROM attempts WHERE page=? AND LOWER(method)=? LIMIT 1",
+                (c_page, c_method),
             )
             found = cur.fetchone() is not None
-    conn.close()
-    return found
+            if not found:
+                cur = conn.execute(
+                    "SELECT 1 FROM canonical_attempts "
+                    "WHERE page=? AND (LOWER(method)=? OR LOWER(substr(method, 1, ?))=?) LIMIT 1",
+                    (c_page, c_method, prefix_len, prefix),
+                )
+                found = cur.fetchone() is not None
+        return found
+    finally:
+        conn.close()
 
 
 def record_sweep_summary_and_candidates(
@@ -837,22 +996,21 @@ def record_attempt(
     params["word"] = word_clean
 
     db_sqlite = _resolve_db_from_dir(db_dir)
+    preview = result_preview or (notes[:200] if notes else "")
     try:
-        log_canonical_attempt(
+        return log_canonical_attempt(
             page=c_page,
             method=c_method,
             parameters=params,
             input_digest=f"word_{word_clean}",
             score=score,
             passed=passed,
-            result_preview=result_preview,
+            result_preview=preview,
             word=word_clean,
             db_path=db_sqlite,
         )
     except Exception:
-        pass
-
-    return True
+        return False
 
 
 def record_attempts_batch(
@@ -861,52 +1019,51 @@ def record_attempts_batch(
     sync_vector: bool = False,
 ) -> int:
     """
-    Batch records multiple cryptanalytic attempts into the SQLite ledger.
+    Batch records multiple cryptanalytic attempts into the SQLite ledger in one transaction.
     """
     if not attempts:
         return 0
 
-    valid_attempts = []
+    rows = []
     for a in attempts:
         w = str(a.get("word", "")).strip().upper()
         if not w:
             continue
         p = canonical_page(a.get("page", "unknown"))
-        m = str(a.get("method", "UNKNOWN")).strip().upper()
+        m = str(a.get("method", "UNKNOWN")).strip().lower()
         score = float(a.get("score", 0.0))
-        passed = bool(a.get("passed", False))
+        passed = 1 if bool(a.get("passed", False)) else 0
         preview = str(a.get("result_preview", ""))[:200]
-        valid_attempts.append({
-            "page": p,
-            "word": w,
-            "method": m,
-            "score": score,
-            "passed": passed,
-            "result_preview": preview,
-            "parameters": a.get("parameters") or {"word": w},
-        })
+        params = a.get("parameters") or {"word": w}
+        p_json = canonical_json(params)
+        digest = f"word_{w}"
+        ckey = canonical_key(p, m, params, digest, method_version=1)
+        rows.append((p, m, 1, p_json, digest, ckey, score, 1, passed, preview, w))
 
-    if not valid_attempts:
+    if not rows:
         return 0
 
     db_sqlite = _resolve_db_from_dir(db_dir)
+    conn = None
     try:
-        for a in valid_attempts:
-            log_canonical_attempt(
-                page=a["page"],
-                method=a["method"],
-                parameters=a["parameters"],
-                input_digest=f"word_{a['word']}",
-                score=a["score"],
-                passed=a["passed"],
-                result_preview=a["result_preview"],
-                word=a["word"],
-                db_path=db_sqlite,
+        conn = _connect(db_sqlite)
+        before = conn.total_changes
+        with conn:
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO canonical_attempts (
+                    page, method, method_version, parameters_json, input_digest,
+                    canonical_key, score, scorer_version, passed_gatekeeper, result_preview, word
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
             )
+        return conn.total_changes - before
     except Exception:
-        pass
-
-    return len(valid_attempts)
+        return 0
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def get_tested_words(
@@ -929,8 +1086,10 @@ def get_tested_words(
     # Query SQLite canonical_attempts and legacy attempts for full coverage
     db_sqlite = _resolve_db_from_dir(db_dir)
     if os.path.exists(db_sqlite):
+        conn = None
         try:
             conn = sqlite3.connect(db_sqlite)
+            conn.execute("PRAGMA busy_timeout=30000")
             query = "SELECT word, parameters_json FROM canonical_attempts"
             params = []
             clauses = []
@@ -941,24 +1100,30 @@ def get_tested_words(
                 clauses.append("LOWER(method) = ?")
                 params.append(c_method.lower())
             if c_prefix is not None:
-                clauses.append("LOWER(method) LIKE ?")
-                params.append(f"{c_prefix.lower()}%")
+                clauses.append("LOWER(method) LIKE ? ESCAPE '\\'")
+                esc_pref = c_prefix.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                params.append(f"{esc_pref}%")
             if clauses:
                 query += " WHERE " + " AND ".join(clauses)
 
-            cur = conn.execute(query, params)
-            for r_word, r_json in cur.fetchall():
-                if r_word:
-                    tested.add(r_word.strip().upper())
-                elif r_json:
-                    try:
-                        p = json.loads(r_json)
-                        if isinstance(p, dict) and "word" in p and p["word"]:
-                            tested.add(str(p["word"]).strip().upper())
-                        elif isinstance(p, dict) and "key" in p and p["key"]:
-                            tested.add(str(p["key"]).strip().upper())
-                    except Exception:
-                        pass
+            try:
+                cur = conn.execute(query, params)
+                for r_word, r_json in cur.fetchall():
+                    if r_word:
+                        tested.add(r_word.strip().upper())
+                    elif r_json:
+                        try:
+                            p = json.loads(r_json)
+                            if isinstance(p, dict) and "word" in p and p["word"]:
+                                tested.add(str(p["word"]).strip().upper())
+                            elif isinstance(p, dict) and "key" in p and p["key"]:
+                                tested.add(str(p["key"]).strip().upper())
+                        except (ValueError, TypeError):
+                            pass
+            except sqlite3.OperationalError as exc:
+                if "no such table" not in str(exc).lower():
+                    _logger.warning("SQLite error querying canonical_attempts in get_tested_words: %s", exc)
+                    raise
 
             leg_query = "SELECT key FROM attempts"
             leg_params = []
@@ -967,21 +1132,30 @@ def get_tested_words(
                 leg_clauses.append("page = ?")
                 leg_params.append(c_page)
             if c_method is not None:
-                leg_clauses.append("method = ?")
-                leg_params.append(c_method)
+                leg_clauses.append("LOWER(method) = ?")
+                leg_params.append(c_method.lower())
             if c_prefix is not None:
-                leg_clauses.append("method LIKE ?")
-                leg_params.append(f"{c_prefix}%")
+                leg_clauses.append("LOWER(method) LIKE ? ESCAPE '\\'")
+                esc_pref = c_prefix.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                leg_params.append(f"{esc_pref}%")
             leg_query += " WHERE " + " AND ".join(leg_clauses)
-            cur_leg = conn.execute(leg_query, leg_params)
-            for (k,) in cur_leg.fetchall():
-                if k:
-                    clean_k = k.split()[0].strip().upper()
-                    if clean_k:
-                        tested.add(clean_k)
-            conn.close()
-        except Exception:
-            pass
+            try:
+                cur_leg = conn.execute(leg_query, leg_params)
+                for (k,) in cur_leg.fetchall():
+                    if k:
+                        clean_k = k.split()[0].strip().upper()
+                        if clean_k:
+                            tested.add(clean_k)
+            except sqlite3.OperationalError as exc:
+                if "no such table" not in str(exc).lower():
+                    _logger.warning("SQLite error querying attempts in get_tested_words: %s", exc)
+                    raise
+        except sqlite3.Error as exc:
+            _logger.warning("SQLite error in get_tested_words: %s", exc)
+            raise
+        finally:
+            if conn is not None:
+                conn.close()
 
     return tested
 
@@ -1001,11 +1175,13 @@ def get_tested_cribs_by_mode(
     if not os.path.exists(db_sqlite):
         return by_mode
 
+    conn = None
     try:
         conn = sqlite3.connect(db_sqlite)
+        conn.execute("PRAGMA busy_timeout=30000")
         cur = conn.execute(
             "SELECT method, word, parameters_json FROM canonical_attempts "
-            "WHERE page = ? AND (LOWER(method) = 'crib_drag' OR LOWER(method) LIKE 'crib_drag_%')",
+            "WHERE page = ? AND (LOWER(method) = 'crib_drag' OR LOWER(method) LIKE 'crib_drag\\_%' ESCAPE '\\')",
             (c_page,),
         )
         for m_raw, r_word, r_json in cur.fetchall():
@@ -1030,9 +1206,16 @@ def get_tested_cribs_by_mode(
                 by_mode["add"].add(w)
             else:
                 by_mode["sub"].add(w)
-        conn.close()
-    except sqlite3.Error:
-        pass
+    except sqlite3.OperationalError as exc:
+        if "no such table" not in str(exc).lower():
+            _logger.warning("SQLite error in get_tested_cribs_by_mode: %s", exc)
+            raise
+    except sqlite3.Error as exc:
+        _logger.warning("SQLite error in get_tested_cribs_by_mode: %s", exc)
+        raise
+    finally:
+        if conn is not None:
+            conn.close()
     return by_mode
 
 
@@ -1058,8 +1241,10 @@ def query_similar_attempts(query_word_or_text: str, n_results: int = 5, page: Op
     if not os.path.exists(db_sqlite):
         return []
     c_page = canonical_page(page) if page is not None else None
+    conn = None
     try:
         conn = sqlite3.connect(db_sqlite)
+        conn.execute("PRAGMA busy_timeout=30000")
         like_pat = f"%{q_clean}%"
         params: List[Any] = [like_pat, like_pat, like_pat]
         sql = (
@@ -1072,7 +1257,6 @@ def query_similar_attempts(query_word_or_text: str, n_results: int = 5, page: Op
         sql += " ORDER BY score DESC, attempt_id DESC LIMIT ?"
         params.append(max(1, int(n_results)))
         rows = conn.execute(sql, params).fetchall()
-        conn.close()
         return [
             {
                 "id": f"{r_page}:{r_method}:{r_word or ''}",
@@ -1088,6 +1272,9 @@ def query_similar_attempts(query_word_or_text: str, n_results: int = 5, page: Op
         ]
     except Exception:
         return []
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def get_attempts_stats(page: Optional[str] = None, db_dir: Optional[str] = None) -> dict:
@@ -1101,3 +1288,76 @@ def get_attempts_stats(page: Optional[str] = None, db_dir: Optional[str] = None)
         "total_attempts": total_attempts,
         "sample_words": sorted(list(tested))[:10],
     }
+
+
+def compute_corpus_manifest_sha256(corpus_dir: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
+    """Compute deterministic SHA-256 digests for canonical corpus/page_*_runes.md files."""
+    root = Path(corpus_dir) if corpus_dir is not None else (Path(__file__).resolve().parent.parent / "corpus")
+    if not root.is_dir():
+        return {"corpus_dir": str(root), "file_count": 0, "files": {}, "manifest_sha256": ""}
+
+    files_sha: Dict[str, str] = {}
+    agg = hashlib.sha256()
+    for path in sorted(root.glob("page_*_runes.md")):
+        if not path.is_file():
+            continue
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        files_sha[path.name] = digest
+        agg.update(f"{path.name}:{digest}\n".encode("utf-8"))
+
+    return {
+        "corpus_dir": str(root),
+        "file_count": len(files_sha),
+        "files": files_sha,
+        "manifest_sha256": agg.hexdigest() if files_sha else "",
+    }
+
+
+def export_ledger_json(
+    output_path: Union[str, Path],
+    db_path: Optional[Union[str, Path]] = None,
+    corpus_dir: Optional[Union[str, Path]] = None,
+) -> Dict[str, Any]:
+    """Export sweep summaries, canonical attempts, detector_power, and corpus SHA-256 pin as JSON."""
+    resolved_db = _resolve_db_path(str(db_path) if db_path is not None else None)
+    manifest = compute_corpus_manifest_sha256(corpus_dir)
+    payload: Dict[str, Any] = {
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "db_path": resolved_db,
+        "corpus_manifest": manifest,
+        "sweep_summaries": [],
+        "canonical_attempts": [],
+        "detector_power": [],
+        "experiment_runs": [],
+    }
+
+    if os.path.exists(resolved_db):
+        conn = sqlite3.connect(resolved_db, timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        try:
+            tables = {
+                r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "sweep_summaries" in tables:
+                payload["sweep_summaries"] = [
+                    dict(r) for r in conn.execute("SELECT * FROM sweep_summaries ORDER BY sweep_id ASC").fetchall()
+                ]
+            if "canonical_attempts" in tables:
+                payload["canonical_attempts"] = [
+                    dict(r) for r in conn.execute("SELECT * FROM canonical_attempts ORDER BY attempt_id ASC").fetchall()
+                ]
+            if "detector_power" in tables:
+                payload["detector_power"] = [
+                    dict(r) for r in conn.execute("SELECT * FROM detector_power ORDER BY detector_id, family, n_symbols").fetchall()
+                ]
+            if "experiment_runs" in tables:
+                payload["experiment_runs"] = [
+                    dict(r) for r in conn.execute("SELECT * FROM experiment_runs ORDER BY started_at ASC, run_id ASC").fetchall()
+                ]
+        finally:
+            conn.close()
+
+    out_p = Path(output_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    return payload

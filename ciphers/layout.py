@@ -11,6 +11,7 @@ Logs calibrated outcomes under family 'layout-carrier' to agents/ledger.py.
 
 from dataclasses import dataclass, field
 from typing import List, Dict, Any, Optional, Tuple, Union
+import hashlib
 import math
 import os
 import re
@@ -382,6 +383,7 @@ def estimate_mutual_information(
     h: int = 10,
     n_max: int = 1000,
     alpha: float = 0.01,
+    betting: bool = False,
 ) -> MIResult:
     """
     Estimate mutual information between a layout feature and a keystream shift sequence.
@@ -438,15 +440,29 @@ def estimate_mutual_information(
         _, sh_mm, _, _, _ = compute_discrete_mutual_information(X, y_shuffled)
         return sh_mm
 
-    # Null testing via Besag-Clifford sequential test
-    p_val, exceedances, trials = sequential_mc_pvalue(
-        stat_obs=mi_mm,
-        shuffle_stat_fn=draw_shuffle_stat,
-        h=h,
-        n_max=n_max,
-        rng=rng,
-        alternative="greater",
-    )
+    # Null testing via sequential Monte Carlo betting or Besag-Clifford
+    if betting:
+        from ciphers.eprocess import sequential_mc_betting
+
+        bet_res = sequential_mc_betting(
+            obs_stat=mi_mm,
+            shuffle_stat_fn=draw_shuffle_stat,
+            alpha=alpha,
+            n_max=n_max,
+            seed=seed,
+        )
+        p_val = bet_res.anytime_p
+        exceedances = bet_res.losses
+        trials = bet_res.trials
+    else:
+        p_val, exceedances, trials = sequential_mc_pvalue(
+            stat_obs=mi_mm,
+            shuffle_stat_fn=draw_shuffle_stat,
+            h=h,
+            n_max=n_max,
+            rng=rng,
+            alternative="greater",
+        )
 
     is_sig = (p_val < alpha) and (mi_mm > 0.05)
     outcome = "Outcome B: Significant Carrier" if is_sig else "Outcome A: Clean Negative"
@@ -615,7 +631,7 @@ def calibrate_solved_pages(
                     "test": "miller_madow_sequential_mc",
                 }
                 raw_digest = f"{pid}:{feat}:{key_str}:{res.sample_size}"
-                input_digest = hex(abs(hash(raw_digest)))[2:]
+                input_digest = hashlib.sha256(raw_digest.encode("utf-8")).hexdigest()[:16]
                 preview = f"I_MM={res.mi_mm:.4f}b p={res.p_value:.3f} tr={res.trials} ({res.outcome})"
 
                 if log_canonical_attempt:

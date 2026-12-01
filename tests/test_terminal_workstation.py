@@ -22,6 +22,32 @@ import ciphers.opsec as opsec
 import ciphers.entropy as entropy
 import scripts.porta as porta
 
+_ISO_TMPDIR = None
+_SAVED_ENV = {}
+
+
+def setUpModule():
+    global _ISO_TMPDIR, _SAVED_ENV
+    _ISO_TMPDIR = tempfile.TemporaryDirectory()
+    _SAVED_ENV = {
+        "TRITHEMIUS_LEDGER_DB": os.environ.get("TRITHEMIUS_LEDGER_DB"),
+        "TRITHEMIUS_BENCH_DIR": os.environ.get("TRITHEMIUS_BENCH_DIR"),
+    }
+    os.environ["TRITHEMIUS_LEDGER_DB"] = os.path.join(_ISO_TMPDIR.name, "ledger.sqlite3")
+    os.environ["TRITHEMIUS_BENCH_DIR"] = os.path.join(_ISO_TMPDIR.name, "bench")
+
+
+def tearDownModule():
+    global _ISO_TMPDIR
+    for key, val in _SAVED_ENV.items():
+        if val is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = val
+    if _ISO_TMPDIR is not None:
+        _ISO_TMPDIR.cleanup()
+        _ISO_TMPDIR = None
+
 
 class TestTerminalWorkstationGematria(unittest.TestCase):
     def setUp(self):
@@ -92,7 +118,7 @@ class TestTerminalWorkstationOpsec(unittest.TestCase):
         self.ws = TerminalWorkstation()
 
     def test_opsec_with_corpus_file(self):
-        page_path = os.path.join(BASE_DIR, "corpus", "page_73_solved.md")
+        page_path = os.path.join(BASE_DIR, "corpus", "page_71_solved.md")
         res = self.ws.run_opsec(page_path)
         self.assertTrue(res["is_file"])
         self.assertFalse(res["pgp"]["is_official_key"])
@@ -268,7 +294,7 @@ class TestTerminalWorkstationStatusAndPage(unittest.TestCase):
             self.ws.run_page("56")
         out = stdout_trap.getvalue()
         self.assertIn("LIBER PRIMUS PAGE 56", out)
-        self.assertIn("page_56_solved.md", out)
+        self.assertIn("page_56_runes.md", out)
 
     def test_status_low_spec(self):
         ws_low = TerminalWorkstation(low_spec=True)

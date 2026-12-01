@@ -26,15 +26,27 @@ class CorpusService:
     def __init__(self, workstation: Optional[Any] = None) -> None:
         self.ws = workstation
 
-    def run_organize(self) -> None:
-        """Deduplicate and classify corpus."""
-        print("\n[*] Invoking Porta Corpus Librarian...")
-        porta = _get_porta()
-        res = porta.organize_corpus(auto_rename=True)
-        print(f"[+] Porta complete. Total: {res['total_files']}, Reorganized: {res['organized']}.\n")
+    def _is_json_ui(self) -> bool:
+        from workstation.ui.json_renderer import JsonRenderer
 
-    def run_page(self, page_num: str) -> None:
+        return bool(self.ws and isinstance(getattr(self.ws, "ui", None), JsonRenderer))
+
+    def run_organize(self, quiet: Optional[bool] = None) -> dict:
+        """Deduplicate and classify corpus."""
+        if quiet is None:
+            quiet = self._is_json_ui()
+        if not quiet:
+            print("\n[*] Invoking Porta Corpus Librarian...")
+        porta = _get_porta()
+        res = porta.organize_corpus(auto_rename=True, quiet=quiet)
+        if not quiet:
+            print(f"[+] Porta complete. Total: {res['total_files']}, Reorganized: {res['organized']}.\n")
+        return res
+
+    def run_page(self, page_num: str, quiet: Optional[bool] = None) -> dict:
         """Inspect specific Liber Primus page from corpus."""
+        if quiet is None:
+            quiet = self._is_json_ui()
         norm_page = f"{int(page_num):02d}" if page_num.isdigit() else page_num
         pattern = os.path.join(CORPUS_DIR, f"page_{norm_page}_*.*")
         matches = glob.glob(pattern)
@@ -43,21 +55,31 @@ class CorpusService:
             matches = glob.glob(pattern)
 
         if not matches:
-            print(f"[-] No corpus files found matching page {page_num}.")
-            return
+            if not quiet:
+                print(f"[-] No corpus files found matching page {page_num}.")
+            return {"page": norm_page, "matches": []}
 
-        print(f"\n+--- [LIBER PRIMUS PAGE {norm_page}] ----------------------------------------")
+        entries = []
+        if not quiet:
+            print(f"\n+--- [LIBER PRIMUS PAGE {norm_page}] ----------------------------------------")
         for match in matches:
             fname = os.path.basename(match)
-            print(f"| Document: {fname}")
+            if not quiet:
+                print(f"| Document: {fname}")
             try:
                 with open(match, "r", encoding="utf-8", errors="ignore") as f:
                     lines = f.readlines()
-                print(f"| Total Lines: {len(lines)}")
                 preview = "".join(lines[:15]).strip()
-                print(f"| Preview:\n{preview}")
-                if len(lines) > 15:
-                    print("|   [...] (run 'cat corpus/" + fname + "' for full document)")
+                entries.append({"filename": fname, "lines": len(lines), "preview": preview})
+                if not quiet:
+                    print(f"| Total Lines: {len(lines)}")
+                    print(f"| Preview:\n{preview}")
+                    if len(lines) > 15:
+                        print("|   [...] (run 'cat corpus/" + fname + "' for full document)")
             except Exception as e:
-                print(f"| Error reading file: {e}")
-        print("+--------------------------------------------------------------------------\n")
+                entries.append({"filename": fname, "error": str(e)})
+                if not quiet:
+                    print(f"| Error reading file: {e}")
+        if not quiet:
+            print("+--------------------------------------------------------------------------\n")
+        return {"page": norm_page, "matches": entries}

@@ -149,6 +149,49 @@ class TestFreshCloneLedgerInit(unittest.TestCase):
                 self.assertTrue(record_attempt("56", "WISDOM", method="UNIT_TEST", score=-2.5, passed=True))
                 self.assertEqual(count_attempts(db_path=fresh_db), 1)
 
+    def test_ledger_legacy_normalization_and_like_escape(self):
+        import sqlite3
+        from agents.ledger import (
+            get_tested_words,
+            has_attempt_been_tried,
+            has_been_tried,
+            record_attempts_batch,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "ledger.sqlite3")
+            # Non-existent DB read must not create file
+            self.assertIsNone(has_attempt_been_tried("56", "vigenere", {"k": 1}, "d", db_path=db_path))
+            self.assertFalse(os.path.exists(db_path))
+
+            # Populate via batch + legacy attempts row
+            inserted = record_attempts_batch(
+                [
+                    {"page": "56", "word": "WISDOM", "method": "running_key", "score": -2.1, "passed": True},
+                    {"page": "56", "word": "WISDOM", "method": "running_key", "score": -2.1, "passed": True},
+                    {"page": "56", "word": "DECOY", "method": "runningXkey", "score": -5.0, "passed": False},
+                ],
+                db_dir=tmp,
+            )
+            self.assertEqual(inserted, 2)
+            self.assertEqual(get_tested_words(page="56", method_prefix="running_", db_dir=tmp), {"WISDOM"})
+
+            conn = sqlite3.connect(db_path)
+            conn.execute(
+                "INSERT INTO attempts (page, method, key, result, success, notes, timestamp) "
+                "VALUES ('56', 'vigenere', 'DIVINITY', '', 1, '', '2026-01-01')"
+            )
+            conn.commit()
+            conn.close()
+            self.assertTrue(has_been_tried("page_56_runes.md", "VIGENERE", "DIVINITY", db_path=db_path))
+            self.assertIn("DIVINITY", get_tested_words(page="56", method="vigenere", db_dir=tmp))
+
+    def test_record_attempt_notes_preserves_dedup_and_unwriteable_returns_false(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertTrue(record_attempt("56", "TRUTH", method="TEST", notes="note1", db_dir=tmp))
+            self.assertFalse(record_attempt("56", "TRUTH", method="TEST", notes="note2", db_dir=tmp))
+        self.assertFalse(record_attempt("56", "TRUTH", method="TEST", db_dir="/dev/null/bad"))
+
 
 if __name__ == "__main__":
     unittest.main()

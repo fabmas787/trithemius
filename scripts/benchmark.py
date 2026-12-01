@@ -29,6 +29,7 @@ except ImportError:
 
 DB_DIR = os.path.join(BASE_DIR, "vectordb")
 BENCH_DIR = os.environ.get("TRITHEMIUS_BENCH_DIR", DB_DIR)
+_INIT_BENCH_DIR = BENCH_DIR
 _INIT_HISTORY_FILE = os.path.join(BENCH_DIR, "bench_history.jsonl")
 _INIT_BASELINES_FILE = os.path.join(BENCH_DIR, "bench_baselines.json")
 _INIT_PROFILE_PSTATS = os.path.join(BENCH_DIR, "benchmark_profile.pstats")
@@ -38,8 +39,11 @@ PROFILE_PSTATS = _INIT_PROFILE_PSTATS
 
 
 def get_bench_dir() -> str:
-    """Resolve active benchmark directory dynamically from TRITHEMIUS_BENCH_DIR."""
-    return os.environ.get("TRITHEMIUS_BENCH_DIR") or DB_DIR
+    """Resolve active benchmark directory dynamically from TRITHEMIUS_BENCH_DIR or monkeypatched BENCH_DIR."""
+    if BENCH_DIR != _INIT_BENCH_DIR:
+        return BENCH_DIR
+    env_dir = os.environ.get("TRITHEMIUS_BENCH_DIR", "").strip()
+    return env_dir or DB_DIR
 
 
 def get_history_file() -> str:
@@ -195,13 +199,19 @@ def save_history_entry(results: Dict[str, Any]):
         f.write(json.dumps(entry) + "\n")
 
 
-def load_baselines(baselines_file: Optional[str] = None) -> Dict[str, Any]:
+def load_baselines(baselines_file: Optional[str] = None, strict: bool = False) -> Dict[str, Any]:
     target = baselines_file or get_baselines_file()
     if os.path.exists(target):
         try:
             with open(target, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError(f"Expected JSON object in {target}")
+            return data
+        except Exception as exc:
+            if strict:
+                raise ValueError(f"Corrupt baselines file {target}: {exc}") from exc
+            sys.stderr.write(f"[!] Warning: corrupt baselines file {target}: {exc}\n")
             return {}
     return {}
 
@@ -211,13 +221,15 @@ def save_baseline(name: str, results: Dict[str, Any], baselines_file: Optional[s
     target_dir = os.path.dirname(target)
     if target_dir:
         os.makedirs(target_dir, exist_ok=True)
-    baselines = load_baselines(baselines_file=target)
+    baselines = load_baselines(baselines_file=target, strict=True)
     baselines[name] = {
         "timestamp": time.time(),
         "results": results,
     }
-    with open(target, "w", encoding="utf-8") as f:
+    tmp_path = f"{target}.{os.getpid()}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(baselines, f, indent=2)
+    os.replace(tmp_path, target)
 
 
 def print_telemetry_table(results: Dict[str, Any], baseline_results: Optional[Dict[str, Any]] = None, baseline_name: Optional[str] = None):
@@ -239,12 +251,17 @@ def print_telemetry_table(results: Dict[str, Any], baseline_results: Optional[Di
         max_v = data["max_ms"]
 
         delta_str = ""
-        if baseline_results and key in baseline_results and not baseline_results[key].get("skipped"):
-            base_p50 = baseline_results[key]["p50_ms"]
-            if base_p50 > 0:
-                pct = ((p50 - base_p50) / base_p50) * 100.0
-                sign = "+" if pct > 0 else ""
-                delta_str = f" {sign}{pct:5.1f}%    |"
+        if baseline_results:
+            if key in baseline_results and not baseline_results[key].get("skipped"):
+                base_p50 = baseline_results[key]["p50_ms"]
+                if base_p50 > 0:
+                    pct = ((p50 - base_p50) / base_p50) * 100.0
+                    sign = "+" if pct > 0 else ""
+                    delta_str = f" {sign}{pct:5.1f}%    |"
+                else:
+                    delta_str = f" {'-':<10} |"
+            else:
+                delta_str = f" {'-':<10} |"
 
         row = f"| {key:<36} | {p50:9.4f} | {min_v:9.4f} | {max_v:9.4f} |" + delta_str
         print(row)

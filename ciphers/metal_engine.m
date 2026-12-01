@@ -5,7 +5,7 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
-#import <Accelerate/Accelerate.h>
+#include <dispatch/dispatch.h>
 
 static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
@@ -143,7 +143,14 @@ static NSString *const kMetalSource = @""
 "    }\n"
 "}\n"
 "\n"
-"// 4. LCG Pseudo-Random Shuffle Scorer for Monte Carlo Null-Distribution\n"
+"// 4. Counter-based Per-Column Surrogate Shift Scorer for Monte Carlo Null-Distribution\n"
+"inline uint splitmix32(uint x) {\n"
+"    x += 0x9E3779B9u;\n"
+"    x = (x ^ (x >> 16)) * 0x85EBCA6Bu;\n"
+"    x = (x ^ (x >> 13)) * 0xC2B2AE35u;\n"
+"    return x ^ (x >> 16);\n"
+"}\n"
+"\n"
 "kernel void surrogate_shuffle_kernel(\n"
 "    device const uchar *ciphertext     [[buffer(0)]], // length N\n"
 "    device const float *unigram_logp   [[buffer(1)]], // 29\n"
@@ -154,17 +161,15 @@ static NSString *const kMetalSource = @""
 "    device float *out_scores           [[buffer(6)]],\n"
 "    uint id                            [[thread_position_in_grid]])\n"
 "{\n"
-"    if (id >= num_trials) return;\n"
-"    uint rng = base_seed + id * 1973u + 9277u;\n"
-"    \n"
+"    if (id >= num_trials || period == 0) return;\n"
 "    float total_score = 0.0f;\n"
 "    for (uint col = 0; col < period; ++col) {\n"
 "        float col_sum = 0.0f;\n"
 "        uint count = 0;\n"
+"        uint h = splitmix32(base_seed ^ (id * 0x9E3779B9u) ^ (col * 0x85EBCA6Bu));\n"
+"        uint shift = (uint)(((ulong)h * 29ul) >> 32);\n"
 "        for (uint pos = col; pos < n; pos += period) {\n"
-"            // LCG permutation shift\n"
-"            rng = rng * 1664525u + 1013904223u;\n"
-"            uchar c = (ciphertext[pos] + (rng % 29u)) % 29u;\n"
+"            uchar c = (uchar)((ciphertext[pos] + shift) % 29u);\n"
 "            col_sum += unigram_logp[c];\n"
 "            count++;\n"
 "        }\n"
@@ -221,43 +226,61 @@ static NSString *const kMetalSource = @""
 "    }\n"
 "}\n";
 
-int metal_init(void) {
-    @autoreleasepool {
-        if (g_pipe_score_keys && g_pipe_sweep_2words && g_pipe_sweep_3words && g_pipe_surrogate && g_pipe_running_key) {
-            return 0;
-        }
-        g_device = MTLCreateSystemDefaultDevice();
-        if (!g_device) return -1;
-        g_queue = [g_device newCommandQueue];
-        if (!g_queue) return -2;
+int metal_engine_abi_version(void) {
+    return 2;
+}
 
-        NSError *err = nil;
-        id<MTLLibrary> lib = [g_device newLibraryWithSource:kMetalSource options:nil error:&err];
-        if (!lib) {
-            NSLog(@"Metal shader compilation error: %@", err);
-            return -3;
-        }
-
-        id<MTLFunction> fn_score = [lib newFunctionWithName:@"score_keys_kernel"];
-        g_pipe_score_keys = [g_device newComputePipelineStateWithFunction:fn_score error:&err];
-
-        id<MTLFunction> fn_2w = [lib newFunctionWithName:@"sweep_2words_kernel"];
-        g_pipe_sweep_2words = [g_device newComputePipelineStateWithFunction:fn_2w error:&err];
-
-        id<MTLFunction> fn_3w = [lib newFunctionWithName:@"sweep_3words_kernel"];
-        g_pipe_sweep_3words = [g_device newComputePipelineStateWithFunction:fn_3w error:&err];
-
-        id<MTLFunction> fn_surr = [lib newFunctionWithName:@"surrogate_shuffle_kernel"];
-        g_pipe_surrogate = [g_device newComputePipelineStateWithFunction:fn_surr error:&err];
-
-        id<MTLFunction> fn_rk = [lib newFunctionWithName:@"running_key_scan_kernel"];
-        g_pipe_running_key = [g_device newComputePipelineStateWithFunction:fn_rk error:&err];
-
-        if (!g_pipe_score_keys || !g_pipe_sweep_2words || !g_pipe_sweep_3words || !g_pipe_surrogate || !g_pipe_running_key) {
-            return -4;
-        }
-        return 0;
+static int metal_commit_and_check(id<MTLCommandBuffer> cmd) {
+    if (!cmd) return -3;
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    if (cmd.status != MTLCommandBufferStatusCompleted || cmd.error != nil) {
+        return -3;
     }
+    return 0;
+}
+
+int metal_init(void) {
+    static dispatch_once_t onceToken;
+    static int init_rc = 0;
+    dispatch_once(&onceToken, ^{
+        @autoreleasepool {
+            g_device = MTLCreateSystemDefaultDevice();
+            if (!g_device) { init_rc = -1; return; }
+            g_queue = [g_device newCommandQueue];
+            if (!g_queue) { init_rc = -2; return; }
+
+            NSError *err = nil;
+            id<MTLLibrary> lib = [g_device newLibraryWithSource:kMetalSource options:nil error:&err];
+            if (!lib) {
+                NSLog(@"Metal shader compilation error: %@", err);
+                init_rc = -3;
+                return;
+            }
+
+            id<MTLFunction> fn_score = [lib newFunctionWithName:@"score_keys_kernel"];
+            g_pipe_score_keys = [g_device newComputePipelineStateWithFunction:fn_score error:&err];
+
+            id<MTLFunction> fn_2w = [lib newFunctionWithName:@"sweep_2words_kernel"];
+            g_pipe_sweep_2words = [g_device newComputePipelineStateWithFunction:fn_2w error:&err];
+
+            id<MTLFunction> fn_3w = [lib newFunctionWithName:@"sweep_3words_kernel"];
+            g_pipe_sweep_3words = [g_device newComputePipelineStateWithFunction:fn_3w error:&err];
+
+            id<MTLFunction> fn_surr = [lib newFunctionWithName:@"surrogate_shuffle_kernel"];
+            g_pipe_surrogate = [g_device newComputePipelineStateWithFunction:fn_surr error:&err];
+
+            id<MTLFunction> fn_rk = [lib newFunctionWithName:@"running_key_scan_kernel"];
+            g_pipe_running_key = [g_device newComputePipelineStateWithFunction:fn_rk error:&err];
+
+            if (!g_pipe_score_keys || !g_pipe_sweep_2words || !g_pipe_sweep_3words || !g_pipe_surrogate || !g_pipe_running_key) {
+                init_rc = -4;
+                return;
+            }
+            init_rc = 0;
+        }
+    });
+    return init_rc;
 }
 
 const char* metal_get_device_name(void) {
@@ -285,18 +308,21 @@ int metal_score_keys_batch(
     @autoreleasepool {
         int rc = metal_init();
         if (rc != 0) return rc;
+        if (!t_table || !keys || !out_scores || num_keys <= 0 || period <= 0) return -1;
 
-        id<MTLBuffer> bufTable = [g_device newBufferWithBytes:t_table length:period * 29 * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufKeys = [g_device newBufferWithBytes:keys length:num_keys * period * sizeof(unsigned char) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufScores = [g_device newBufferWithLength:num_keys * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufTable = [g_device newBufferWithBytes:t_table length:(NSUInteger)period * 29 * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufKeys = [g_device newBufferWithBytes:keys length:(NSUInteger)num_keys * (NSUInteger)period * sizeof(unsigned char) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufScores = [g_device newBufferWithLength:(NSUInteger)num_keys * sizeof(float) options:MTLResourceStorageModeShared];
 
-        uint32_t u_period = period;
-        uint32_t u_num_keys = num_keys;
+        uint32_t u_period = (uint32_t)period;
+        uint32_t u_num_keys = (uint32_t)num_keys;
         id<MTLBuffer> bufPeriod = [g_device newBufferWithBytes:&u_period length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufCount = [g_device newBufferWithBytes:&u_num_keys length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        if (!bufTable || !bufKeys || !bufScores || !bufPeriod || !bufCount) return -2;
 
         id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!cmd || !enc) return -3;
         [enc setComputePipelineState:g_pipe_score_keys];
         [enc setBuffer:bufTable offset:0 atIndex:0];
         [enc setBuffer:bufKeys offset:0 atIndex:1];
@@ -304,18 +330,17 @@ int metal_score_keys_batch(
         [enc setBuffer:bufPeriod offset:0 atIndex:3];
         [enc setBuffer:bufCount offset:0 atIndex:4];
 
-        MTLSize grid = MTLSizeMake(num_keys, 1, 1);
+        MTLSize grid = MTLSizeMake((NSUInteger)num_keys, 1, 1);
         NSUInteger maxThreads = g_pipe_score_keys.maxTotalThreadsPerThreadgroup;
-        if (maxThreads > (NSUInteger)num_keys) maxThreads = num_keys;
+        if (maxThreads > (NSUInteger)num_keys) maxThreads = (NSUInteger)num_keys;
         MTLSize tg = MTLSizeMake(maxThreads, 1, 1);
 
         [enc dispatchThreads:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
 
-        [cmd commit];
-        [cmd waitUntilCompleted];
+        if (metal_commit_and_check(cmd) != 0) return -3;
 
-        memcpy(out_scores, [bufScores contents], num_keys * sizeof(float));
+        memcpy(out_scores, [bufScores contents], (NSUInteger)num_keys * sizeof(float));
         return 0;
     }
 }
@@ -341,22 +366,25 @@ int metal_sweep_2words(
     @autoreleasepool {
         int rc = metal_init();
         if (rc != 0) return rc;
+        if (!t_table || !words_chars || !offsets || !lengths || !out_i || !out_j || !out_scores || !out_num_hits) return -1;
+        if (total_chars <= 0 || num_words <= 0 || period <= 0 || max_hits <= 0) return -1;
 
         struct WordMeta { uint32_t offset; uint32_t length; };
-        struct WordMeta *metas = (struct WordMeta*)malloc(num_words * sizeof(struct WordMeta));
+        struct WordMeta *metas = (struct WordMeta*)malloc((size_t)num_words * sizeof(struct WordMeta));
+        if (!metas) return -2;
         for (int i = 0; i < num_words; ++i) {
             metas[i].offset = offsets[i];
             metas[i].length = lengths[i];
         }
 
-        id<MTLBuffer> bufTable = [g_device newBufferWithBytes:t_table length:period * 29 * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufChars = [g_device newBufferWithBytes:words_chars length:total_chars * sizeof(unsigned char) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufMetas = [g_device newBufferWithBytes:metas length:num_words * sizeof(struct WordMeta) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufTable = [g_device newBufferWithBytes:t_table length:(NSUInteger)period * 29 * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufChars = [g_device newBufferWithBytes:words_chars length:(NSUInteger)total_chars * sizeof(unsigned char) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufMetas = [g_device newBufferWithBytes:metas length:(NSUInteger)num_words * sizeof(struct WordMeta) options:MTLResourceStorageModeShared];
 
-        uint32_t u_num_words = num_words;
-        uint32_t u_period = period;
+        uint32_t u_num_words = (uint32_t)num_words;
+        uint32_t u_period = (uint32_t)period;
         float f_thresh = threshold;
-        uint32_t u_max_hits = max_hits;
+        uint32_t u_max_hits = (uint32_t)max_hits;
         uint32_t zero = 0;
 
         id<MTLBuffer> bufNumWords = [g_device newBufferWithBytes:&u_num_words length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
@@ -365,11 +393,16 @@ int metal_sweep_2words(
         id<MTLBuffer> bufMaxHits = [g_device newBufferWithBytes:&u_max_hits length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufCount = [g_device newBufferWithBytes:&zero length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
 
-        id<MTLBuffer> bufPairs = [g_device newBufferWithLength:max_hits * 2 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufScores = [g_device newBufferWithLength:max_hits * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufPairs = [g_device newBufferWithLength:(NSUInteger)max_hits * 2 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufScores = [g_device newBufferWithLength:(NSUInteger)max_hits * sizeof(float) options:MTLResourceStorageModeShared];
+        if (!bufTable || !bufChars || !bufMetas || !bufNumWords || !bufPeriod || !bufThresh || !bufMaxHits || !bufCount || !bufPairs || !bufScores) {
+            free(metas);
+            return -2;
+        }
 
         id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!cmd || !enc) { free(metas); return -3; }
         [enc setComputePipelineState:g_pipe_sweep_2words];
         [enc setBuffer:bufTable offset:0 atIndex:0];
         [enc setBuffer:bufChars offset:0 atIndex:1];
@@ -383,20 +416,22 @@ int metal_sweep_2words(
         [enc setBuffer:bufScores offset:0 atIndex:9];
 
         uint64_t total_pairs = (uint64_t)num_words * (uint64_t)num_words;
-        MTLSize grid = MTLSizeMake(total_pairs, 1, 1);
+        MTLSize grid = MTLSizeMake((NSUInteger)total_pairs, 1, 1);
         NSUInteger maxThreads = g_pipe_sweep_2words.maxTotalThreadsPerThreadgroup;
-        if (maxThreads > total_pairs) maxThreads = total_pairs;
+        if (maxThreads > total_pairs) maxThreads = (NSUInteger)total_pairs;
         MTLSize tg = MTLSizeMake(maxThreads, 1, 1);
 
         [enc dispatchThreads:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
 
-        [cmd commit];
-        [cmd waitUntilCompleted];
+        if (metal_commit_and_check(cmd) != 0) {
+            free(metas);
+            return -3;
+        }
 
         uint32_t actual_hits = *(uint32_t*)[bufCount contents];
-        if (actual_hits > (uint32_t)max_hits) actual_hits = max_hits;
-        *out_num_hits = actual_hits;
+        if (actual_hits > (uint32_t)max_hits) actual_hits = (uint32_t)max_hits;
+        *out_num_hits = (int)actual_hits;
 
         uint32_t *pairs_ptr = (uint32_t*)[bufPairs contents];
         float *scores_ptr = (float*)[bufScores contents];
@@ -433,22 +468,25 @@ int metal_sweep_3words(
     @autoreleasepool {
         int rc = metal_init();
         if (rc != 0) return rc;
+        if (!t_table || !words_chars || !offsets || !lengths || !out_i || !out_j || !out_l || !out_scores || !out_num_hits) return -1;
+        if (total_chars <= 0 || num_words <= 0 || period <= 0 || max_hits <= 0) return -1;
 
         struct WordMeta { uint32_t offset; uint32_t length; };
-        struct WordMeta *metas = (struct WordMeta*)malloc(num_words * sizeof(struct WordMeta));
+        struct WordMeta *metas = (struct WordMeta*)malloc((size_t)num_words * sizeof(struct WordMeta));
+        if (!metas) return -2;
         for (int i = 0; i < num_words; ++i) {
             metas[i].offset = offsets[i];
             metas[i].length = lengths[i];
         }
 
-        id<MTLBuffer> bufTable = [g_device newBufferWithBytes:t_table length:period * 29 * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufChars = [g_device newBufferWithBytes:words_chars length:total_chars * sizeof(unsigned char) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufMetas = [g_device newBufferWithBytes:metas length:num_words * sizeof(struct WordMeta) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufTable = [g_device newBufferWithBytes:t_table length:(NSUInteger)period * 29 * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufChars = [g_device newBufferWithBytes:words_chars length:(NSUInteger)total_chars * sizeof(unsigned char) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufMetas = [g_device newBufferWithBytes:metas length:(NSUInteger)num_words * sizeof(struct WordMeta) options:MTLResourceStorageModeShared];
 
-        uint32_t u_num_words = num_words;
-        uint32_t u_period = period;
+        uint32_t u_num_words = (uint32_t)num_words;
+        uint32_t u_period = (uint32_t)period;
         float f_thresh = threshold;
-        uint32_t u_max_hits = max_hits;
+        uint32_t u_max_hits = (uint32_t)max_hits;
         uint32_t zero = 0;
 
         id<MTLBuffer> bufNumWords = [g_device newBufferWithBytes:&u_num_words length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
@@ -457,11 +495,16 @@ int metal_sweep_3words(
         id<MTLBuffer> bufMaxHits = [g_device newBufferWithBytes:&u_max_hits length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufCount = [g_device newBufferWithBytes:&zero length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
 
-        id<MTLBuffer> bufTriplets = [g_device newBufferWithLength:max_hits * 3 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufScores = [g_device newBufferWithLength:max_hits * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufTriplets = [g_device newBufferWithLength:(NSUInteger)max_hits * 3 * sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufScores = [g_device newBufferWithLength:(NSUInteger)max_hits * sizeof(float) options:MTLResourceStorageModeShared];
+        if (!bufTable || !bufChars || !bufMetas || !bufNumWords || !bufPeriod || !bufThresh || !bufMaxHits || !bufCount || !bufTriplets || !bufScores) {
+            free(metas);
+            return -2;
+        }
 
         id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!cmd || !enc) { free(metas); return -3; }
         [enc setComputePipelineState:g_pipe_sweep_3words];
         [enc setBuffer:bufTable offset:0 atIndex:0];
         [enc setBuffer:bufChars offset:0 atIndex:1];
@@ -475,20 +518,22 @@ int metal_sweep_3words(
         [enc setBuffer:bufScores offset:0 atIndex:9];
 
         uint64_t total_triplets = (uint64_t)num_words * (uint64_t)num_words * (uint64_t)num_words;
-        MTLSize grid = MTLSizeMake(total_triplets, 1, 1);
+        MTLSize grid = MTLSizeMake((NSUInteger)total_triplets, 1, 1);
         NSUInteger maxThreads = g_pipe_sweep_3words.maxTotalThreadsPerThreadgroup;
-        if (maxThreads > total_triplets) maxThreads = total_triplets;
+        if (maxThreads > total_triplets) maxThreads = (NSUInteger)total_triplets;
         MTLSize tg = MTLSizeMake(maxThreads, 1, 1);
 
         [enc dispatchThreads:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
 
-        [cmd commit];
-        [cmd waitUntilCompleted];
+        if (metal_commit_and_check(cmd) != 0) {
+            free(metas);
+            return -3;
+        }
 
         uint32_t actual_hits = *(uint32_t*)[bufCount contents];
-        if (actual_hits > (uint32_t)max_hits) actual_hits = max_hits;
-        *out_num_hits = actual_hits;
+        if (actual_hits > (uint32_t)max_hits) actual_hits = (uint32_t)max_hits;
+        *out_num_hits = (int)actual_hits;
 
         uint32_t *trip_ptr = (uint32_t*)[bufTriplets contents];
         float *scores_ptr = (float*)[bufScores contents];
@@ -519,23 +564,26 @@ int metal_surrogate_shuffles(
     @autoreleasepool {
         int rc = metal_init();
         if (rc != 0) return rc;
+        if (!ciphertext || !unigram_logp || !out_scores || n <= 0 || period <= 0 || num_trials <= 0) return -1;
 
-        id<MTLBuffer> bufCipher = [g_device newBufferWithBytes:ciphertext length:n * sizeof(unsigned char) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufCipher = [g_device newBufferWithBytes:ciphertext length:(NSUInteger)n * sizeof(unsigned char) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufLogP = [g_device newBufferWithBytes:unigram_logp length:29 * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufScores = [g_device newBufferWithLength:num_trials * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufScores = [g_device newBufferWithLength:(NSUInteger)num_trials * sizeof(float) options:MTLResourceStorageModeShared];
 
-        uint32_t u_n = n;
-        uint32_t u_period = period;
-        uint32_t u_trials = num_trials;
+        uint32_t u_n = (uint32_t)n;
+        uint32_t u_period = (uint32_t)period;
+        uint32_t u_trials = (uint32_t)num_trials;
         uint32_t u_seed = base_seed;
 
         id<MTLBuffer> bufN = [g_device newBufferWithBytes:&u_n length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufP = [g_device newBufferWithBytes:&u_period length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufTr = [g_device newBufferWithBytes:&u_trials length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufSd = [g_device newBufferWithBytes:&u_seed length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        if (!bufCipher || !bufLogP || !bufScores || !bufN || !bufP || !bufTr || !bufSd) return -2;
 
         id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!cmd || !enc) return -3;
         [enc setComputePipelineState:g_pipe_surrogate];
         [enc setBuffer:bufCipher offset:0 atIndex:0];
         [enc setBuffer:bufLogP offset:0 atIndex:1];
@@ -545,18 +593,17 @@ int metal_surrogate_shuffles(
         [enc setBuffer:bufSd offset:0 atIndex:5];
         [enc setBuffer:bufScores offset:0 atIndex:6];
 
-        MTLSize grid = MTLSizeMake(num_trials, 1, 1);
+        MTLSize grid = MTLSizeMake((NSUInteger)num_trials, 1, 1);
         NSUInteger maxThreads = g_pipe_surrogate.maxTotalThreadsPerThreadgroup;
-        if (maxThreads > (NSUInteger)num_trials) maxThreads = num_trials;
+        if (maxThreads > (NSUInteger)num_trials) maxThreads = (NSUInteger)num_trials;
         MTLSize tg = MTLSizeMake(maxThreads, 1, 1);
 
         [enc dispatchThreads:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
 
-        [cmd commit];
-        [cmd waitUntilCompleted];
+        if (metal_commit_and_check(cmd) != 0) return -3;
 
-        memcpy(out_scores, [bufScores contents], num_trials * sizeof(float));
+        memcpy(out_scores, [bufScores contents], (NSUInteger)num_trials * sizeof(float));
         return 0;
     }
 }
@@ -580,22 +627,27 @@ int metal_scan_running_key_chunk(
     @autoreleasepool {
         int rc = metal_init();
         if (rc != 0) return rc;
-        if (num_offsets == 0 || cipher_len == 0 || key_len < cipher_len || step == 0) return -1;
+        if (!cipher_indices || !key_stream || !unigram_table || !bigram_table || !out_scores) return -1;
+        if (num_offsets == 0 || cipher_len == 0 || key_len < cipher_len || step == 0 || mode > 2) return -1;
+        if (start_offset > key_len - cipher_len) return -1;
+        if ((uint64_t)(num_offsets - 1) > (uint64_t)(key_len - cipher_len - start_offset) / (uint64_t)step) return -1;
 
-        id<MTLBuffer> bufCipher = [g_device newBufferWithBytes:cipher_indices length:cipher_len * sizeof(unsigned char) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufKey = [g_device newBufferWithBytes:key_stream length:key_len * sizeof(unsigned char) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufCipher = [g_device newBufferWithBytes:cipher_indices length:(NSUInteger)cipher_len * sizeof(unsigned char) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufKey = [g_device newBufferWithBytes:key_stream length:(NSUInteger)key_len * sizeof(unsigned char) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufUni = [g_device newBufferWithBytes:unigram_table length:29 * sizeof(float) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufBi = [g_device newBufferWithBytes:bigram_table length:841 * sizeof(float) options:MTLResourceStorageModeShared];
-        id<MTLBuffer> bufScores = [g_device newBufferWithLength:num_offsets * sizeof(float) options:MTLResourceStorageModeShared];
+        id<MTLBuffer> bufScores = [g_device newBufferWithLength:(NSUInteger)num_offsets * sizeof(float) options:MTLResourceStorageModeShared];
 
         id<MTLBuffer> bufCLen = [g_device newBufferWithBytes:&cipher_len length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufStart = [g_device newBufferWithBytes:&start_offset length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufNum = [g_device newBufferWithBytes:&num_offsets length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufStep = [g_device newBufferWithBytes:&step length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
         id<MTLBuffer> bufMode = [g_device newBufferWithBytes:&mode length:sizeof(uint32_t) options:MTLResourceStorageModeShared];
+        if (!bufCipher || !bufKey || !bufUni || !bufBi || !bufScores || !bufCLen || !bufStart || !bufNum || !bufStep || !bufMode) return -2;
 
         id<MTLCommandBuffer> cmd = [g_queue commandBuffer];
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
+        if (!cmd || !enc) return -3;
         [enc setComputePipelineState:g_pipe_running_key];
         [enc setBuffer:bufCipher offset:0 atIndex:0];
         [enc setBuffer:bufKey offset:0 atIndex:1];
@@ -608,18 +660,17 @@ int metal_scan_running_key_chunk(
         [enc setBuffer:bufMode offset:0 atIndex:8];
         [enc setBuffer:bufScores offset:0 atIndex:9];
 
-        MTLSize grid = MTLSizeMake(num_offsets, 1, 1);
+        MTLSize grid = MTLSizeMake((NSUInteger)num_offsets, 1, 1);
         NSUInteger maxThreads = g_pipe_running_key.maxTotalThreadsPerThreadgroup;
-        if (maxThreads > (NSUInteger)num_offsets) maxThreads = num_offsets;
+        if (maxThreads > (NSUInteger)num_offsets) maxThreads = (NSUInteger)num_offsets;
         MTLSize tg = MTLSizeMake(maxThreads, 1, 1);
 
         [enc dispatchThreads:grid threadsPerThreadgroup:tg];
         [enc endEncoding];
 
-        [cmd commit];
-        [cmd waitUntilCompleted];
+        if (metal_commit_and_check(cmd) != 0) return -3;
 
-        memcpy(out_scores, [bufScores contents], num_offsets * sizeof(float));
+        memcpy(out_scores, [bufScores contents], (NSUInteger)num_offsets * sizeof(float));
         return 0;
     }
 }

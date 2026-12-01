@@ -1,7 +1,9 @@
-# Liber Primus — Page 73: An End (Solved)
-<!-- cicada:page=73 -->
+# Liber Primus — Page 71: An End (Solved)
+<!-- cicada:page=71 -->
+<!-- cicada:chunk_index=71 -->
+<!-- cicada:lp_image=56.jpg (LP 73.jpg) -->
 # Status: Solved
-# Cipher: Direct Futhorc Transliteration & Hash Verification
+# Cipher: Prime Totient Stream Cipher (phi(primes[i]) = primes[i] - 1)
 
 ## Rune Transcription
 ᚪᚾ᛫ᛖᚾᛞ

@@ -237,7 +237,11 @@ def classify_content(text: str, filename: str) -> Dict[str, Any]:
     }
 
 
-def find_and_remove_duplicates(remove: bool = False, corpus_dir: str = CORPUS_DIR) -> List[Tuple[str, str]]:
+def find_and_remove_duplicates(
+    remove: bool = False,
+    corpus_dir: str = CORPUS_DIR,
+    quiet: bool = False,
+) -> List[Tuple[str, str]]:
     """Scan corpus for identical files by normalized SHA-256 hash.
     Moves duplicates to corpus/_duplicates/ instead of deleting."""
     hashes = defaultdict(list)
@@ -263,25 +267,38 @@ def find_and_remove_duplicates(remove: bool = False, corpus_dir: str = CORPUS_DI
                 if remove:
                     try:
                         os.makedirs(dup_dir, exist_ok=True)
-                        dest = os.path.join(dup_dir, os.path.basename(dup))
+                        base_name = os.path.basename(dup)
+                        dest = os.path.join(dup_dir, base_name)
                         if os.path.exists(dest):
-                            os.remove(dest)
+                            stem, ext = os.path.splitext(base_name)
+                            suffix = 1
+                            dest = os.path.join(dup_dir, f"{stem}_{h[:8]}{ext}")
+                            while os.path.exists(dest):
+                                dest = os.path.join(dup_dir, f"{stem}_{h[:8]}_{suffix}{ext}")
+                                suffix += 1
                         os.rename(dup, dest)
-                        print(f"  [-] Moved duplicate: {os.path.basename(dup)} -> _duplicates/ (matches {os.path.basename(primary)})")
+                        if not quiet:
+                            print(f"  [-] Moved duplicate: {base_name} -> _duplicates/{os.path.basename(dest)} (matches {os.path.basename(primary)})")
                     except Exception as e:
-                        print(f"  [!] Error moving duplicate {dup}: {e}")
+                        if not quiet:
+                            print(f"  [!] Error moving duplicate {dup}: {e}")
     return duplicates
 
 
-def organize_corpus(auto_rename: bool = True, corpus_dir: str = CORPUS_DIR) -> Dict[str, Any]:
+def organize_corpus(
+    auto_rename: bool = True,
+    corpus_dir: str = CORPUS_DIR,
+    quiet: bool = False,
+) -> Dict[str, Any]:
     """Scan, classify, standardize and organize all files in corpus/."""
-    print("=== Porta: Organizing and Classifying Corpus ===")
+    if not quiet:
+        print("=== Porta: Organizing and Classifying Corpus ===")
     if not os.path.exists(corpus_dir):
         return {"total_files": 0, "organized": 0}
 
     # First deduplicate
-    dups = find_and_remove_duplicates(remove=True, corpus_dir=corpus_dir)
-    if dups:
+    dups = find_and_remove_duplicates(remove=True, corpus_dir=corpus_dir, quiet=quiet)
+    if dups and not quiet:
         print(f"[*] Relocated {len(dups)} duplicate file(s) to _duplicates/.")
 
     files = [f for f in os.listdir(corpus_dir) if os.path.isfile(os.path.join(corpus_dir, f)) and not f.startswith(".") and not f.startswith("_") and f not in SYSTEM_RESERVED_FILES]
@@ -296,10 +313,16 @@ def organize_corpus(auto_rename: bool = True, corpus_dir: str = CORPUS_DIR) -> D
             continue
 
         meta = classify_content(content, fname)
+        is_protected_name = bool(
+            re.match(r"^page_\d{2}_(runes|solved)\.md$", fname, re.IGNORECASE)
+            or fname.lower().startswith("harvest_")
+        )
 
         # Build standardized filename
         ext = os.path.splitext(fname)[1] or ".txt"
-        if meta["page"] and meta["title"]:
+        if is_protected_name:
+            target_name = fname
+        elif meta["page"] and meta["title"]:
             target_name = f"page_{meta['page']}_{meta['title']}{ext}"
         elif meta["has_runes"]:
             target_name = fname if (fname.startswith("runes_") or fname.startswith("page_")) else f"runes_{fname}"
@@ -309,12 +332,14 @@ def organize_corpus(auto_rename: bool = True, corpus_dir: str = CORPUS_DIR) -> D
         target_path = os.path.join(corpus_dir, target_name)
         if auto_rename and target_name != fname and not os.path.exists(target_path):
             os.rename(fpath, target_path)
-            print(f"  [>] Renamed: {fname} -> {target_name} (Classified as: {meta['category']})")
+            if not quiet:
+                print(f"  [>] Renamed: {fname} -> {target_name} (Classified as: {meta['category']})")
             organized_count += 1
-        else:
+        elif not quiet:
             print(f"  [*] Verified: {fname} (Category: {meta['category']}, Entropy: {meta['entropy']})")
 
-    print(f"[+] Organization complete. Processed {len(files)} file(s).")
+    if not quiet:
+        print(f"[+] Organization complete. Processed {len(files)} file(s).")
     return {"total_files": len(files), "organized": organized_count}
 
 

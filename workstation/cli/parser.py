@@ -5,7 +5,7 @@ Command-Line Interface argument parser and dispatcher for Trithemius.
 import os
 import sys
 import argparse
-from typing import Optional
+from typing import Optional, Sequence
 
 from workstation.ui.json_renderer import JsonRenderer
 
@@ -142,11 +142,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_crk.add_argument("--extended-dict", action="store_true", help="Score the 1.25M-word extended dictionary in Phases 5-6 T-table sweeps")
     p_crk.add_argument("--force-retest-cribs", action="store_true", help="Ignore prior ledger exclusions and re-test Phase 9 cribs")
     p_crk.add_argument("--unaligned-cribs", action="store_true", help="Disable word-boundary alignment in Phase 9 crib dragging")
+    p_crk.add_argument("--anti-repeat", action="store_true", help="Enable skip-aware anti-repeat beam and FST sweeps")
+    p_crk.add_argument("--hill-dim", type=_non_negative_int, default=0, help="Enable ciphertext-only Hill/Affine Hill F_29 sweep for dim d in {2,3,4}")
+    p_crk.add_argument("--sbox", action="store_true", help="Enable disjoint non-linear F_29 S-Box sweep (31,668 maps)")
+    p_crk.add_argument("--route-2d", action="store_true", help="Enable 2D and Largo split route transposition sweeps")
     p_crk.add_argument("--crib-limit", type=_non_negative_int, default=None, help="Cap the number of crib words dragged across the ciphertext in Stage 7 (0 skips Stage 7; lower = faster triage)")
     p_crk.add_argument("--top-k", type=_positive_int, default=5, help="Number of highest-scoring candidate decryptions to validate and display (default: 5)")
     p_crk.add_argument("--seed", type=int, default=None, help="Deterministic PRNG seed for randomized lexicon sampling and Monte Carlo surrogate tests")
     p_crk.add_argument("--no-metal", action="store_true", help="Force CPU execution instead of Apple Silicon Metal GPU shaders")
     p_crk.add_argument("--no-ane", action="store_true", help="Skip Apple Neural Engine (CoreML) semantic reranking; use pure statistical rune scoring")
+    p_crk.add_argument("--zlead", "--z-lead", dest="zlead", action="store_true", help="Sort leaderboard by Z-score descending (highest first)")
+    p_crk.add_argument("--betting-mc", action="store_true", help="Use binomial-mixture betting sequential Monte Carlo for early stopping")
+    p_crk.add_argument("--glm", action="store_true", help="Score shortlist candidates with 4-gram GLM Z_29 language model")
+    p_crk.add_argument("--fdr", action="store_true", help="Apply Donation e-LOND sequential FDR gating on significance")
     p_crk.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Format CLI output as machine-readable JSON")
 
     # triage subcommand
@@ -245,16 +253,91 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("explain", help="Inspect mathematical calculation trace from last operation")
     subparsers.add_parser("trace", help="Alias for 'explain'")
 
+    # hill subcommand
+    p_hill = subparsers.add_parser("hill", help="Ciphertext-only projective GL_d(F_29) Hill / Affine Hill solver")
+    p_hill.add_argument("text", type=str, help="Ciphertext runes, filepath, or corpus page")
+    p_hill.add_argument("--dim", type=_positive_int, default=2, help="Block dimension d in {2,3,4} (default: 2)")
+    p_hill.add_argument("--no-affine", action="store_true", help="Restrict to linear Hill matrices (v = 0)")
+    p_hill.add_argument("--phase-all", action="store_true", help="Evaluate all dim start phase offsets")
+    p_hill.add_argument("--top-k", type=_positive_int, default=5, help="Top candidates to retain (default: 5)")
+
+    # sbox subcommand
+    p_sbox = subparsers.add_parser("sbox", help="Disjoint non-linear F_29 S-Box sweep (inverse, power, Mobius)")
+    p_sbox.add_argument("text", type=str, help="Ciphertext runes, filepath, or corpus page")
+    p_sbox.add_argument("--top-k", type=_positive_int, default=10, help="Top candidates to retain (default: 10)")
+
+    # stego-dct subcommand
+    p_stego = subparsers.add_parser("stego-dct", help="Fridrich OutGuess 0.2 JPEG DCT & text whitespace steganalysis")
+    p_stego.add_argument("filepath", type=str, help="Path to JPEG or text file")
+    p_stego.add_argument("--no-native", action="store_true", help="Force pure-Python SOF0 codec without libjpeg bridge")
+    p_stego.add_argument("--incompat", action="store_true", help="Detect Fridrich incompatible 8x8 JPEG DCT blocks")
+
+    # nist-f29 subcommand
+    p_nf29 = subparsers.add_parser("nist-f29", help="Calibrated GF(29) matrix-rank binomial & AR(1) blue-noise FFT suite")
+    p_nf29.add_argument("text", type=str, help="Runes, filepath, or corpus page")
+    p_nf29.add_argument("--dim", type=_positive_int, default=4, help="Matrix block size d (default: 4)")
+    p_nf29.add_argument("--perm", type=_positive_int, default=200, help="Permutation count (default: 200)")
+
+    # oracle subcommand
+    p_ora = subparsers.add_parser("oracle", help="5-register runic statistical oracle (EN/Latin/Vowel-Dropped/Greek)")
+    p_ora.add_argument("text", type=str, help="Runes, Latin, filepath, or corpus page")
+    p_ora.add_argument("--surrogates", type=_positive_int, default=100, help="Surrogate shuffle count (default: 100)")
+    p_ora.add_argument("--calibrated-controls", action="store_true", help="Include calibrated control gap and split-half generalization gap")
+
     return parser
 
 
-def cli_dispatch(parsed_args: argparse.Namespace, ws: "TerminalWorkstation", parser: Optional[argparse.ArgumentParser] = None):
-    tui_mode = getattr(parsed_args, "tui", None)
-    if parsed_args.subcommand is not None and tui_mode is True:
-        sys.stderr.write("[!] Warning: --tui ignored for direct CLI subcommand. Executing headless.\n")
-    if getattr(parsed_args, "json", False) and tui_mode is True:
-        sys.stderr.write("[!] Warning: --tui ignored when --json is specified. Executing headless.\n")
+_CRYPTANALYSIS_COMMANDS = frozenset({
+    "gematria",
+    "atbash",
+    "vigenere",
+    "totient-stream",
+    "totient",
+    "solve",
+    "crack",
+    "triage",
+    "period",
+    "crib",
+    "opsec",
+    "layout",
+    "running-key",
+    "running-key-scan",
+    "key-sweep",
+    "keysweep",
+    "hill",
+    "sbox",
+    "stego-dct",
+    "nist-f29",
+    "oracle",
+})
 
+
+def _cli_target_and_params(parsed_args: argparse.Namespace) -> tuple[Optional[str], dict]:
+    """Extract target string and sanitized parameter dict for experiment logging."""
+    subcmd = parsed_args.subcommand
+    if subcmd in ("running-key", "running-key-scan"):
+        target = getattr(parsed_args, "page", None) or getattr(parsed_args, "pos_page", None)
+    else:
+        target = (
+            getattr(parsed_args, "target", None)
+            or getattr(parsed_args, "text", None)
+            or getattr(parsed_args, "filepath", None)
+        )
+    params = {
+        k: v
+        for k, v in vars(parsed_args).items()
+        if k not in ("subcommand", "tui", "json") and v is not None
+    }
+    return target, params
+
+
+def _dispatch_cli_subcommand(
+    parsed_args: argparse.Namespace,
+    ws: "TerminalWorkstation",
+    parser: Optional[argparse.ArgumentParser] = None,
+):
+    """Execute the parsed CLI subcommand and return any structured result."""
+    tui_mode = getattr(parsed_args, "tui", None)
     if parsed_args.subcommand is None:
         if getattr(parsed_args, "json", False):
             ws.ui.print_json({"status": "ready"})
@@ -264,17 +347,21 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: "TerminalWorkstation", par
     elif parsed_args.subcommand == "help":
         ws.print_help(parsed_args.command)
     elif parsed_args.subcommand == "bench":
-        ws.run_bench(
+        res = ws.run_bench(
             profile=parsed_args.profile,
             compare=parsed_args.compare,
             save_baseline=parsed_args.save_baseline,
         )
+        if getattr(parsed_args, "json", False):
+            ws.ui.print_json(res)
     elif parsed_args.subcommand == "gematria":
         res = ws.run_gematria(parsed_args.text)
         ws.print_gematria(res)
+        return res
     elif parsed_args.subcommand == "atbash":
         res = ws.run_atbash(parsed_args.text, shift=parsed_args.shift)
         ws.print_atbash(res)
+        return res
     elif parsed_args.subcommand == "vigenere":
         skips = _parse_skip_indices(parsed_args.skip_indices, parser=parser)
         res = ws.run_vigenere(
@@ -282,6 +369,7 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: "TerminalWorkstation", par
             f_skip=parsed_args.f_skip, skip_indices=skips
         )
         ws.print_vigenere(res)
+        return res
     elif parsed_args.subcommand in ("totient-stream", "totient"):
         skips = _parse_skip_indices(parsed_args.skip_indices, parser=parser)
         res = ws.run_totient_stream(
@@ -291,9 +379,11 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: "TerminalWorkstation", par
             skip_indices=skips
         )
         ws.print_totient_stream(res)
+        return res
     elif parsed_args.subcommand == "solve":
         res = ws.run_solve(parsed_args.target)
         ws.print_solve(res)
+        return res
     elif parsed_args.subcommand == "crack":
         res = ws.run_crack(
             parsed_args.text,
@@ -305,31 +395,48 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: "TerminalWorkstation", par
             extended_dict=parsed_args.extended_dict,
             force_retest_cribs=parsed_args.force_retest_cribs,
             aligned_cribs=not parsed_args.unaligned_cribs,
+            anti_repeat=parsed_args.anti_repeat,
+            hill_dim=parsed_args.hill_dim,
+            sbox=parsed_args.sbox,
+            route_2d=parsed_args.route_2d,
             crib_limit=parsed_args.crib_limit,
             top_k=parsed_args.top_k,
             seed=parsed_args.seed,
             use_metal=not parsed_args.no_metal,
             use_ane=not parsed_args.no_ane,
+            zlead=parsed_args.zlead,
+            mc_mode="betting" if parsed_args.betting_mc else "besag_clifford",
+            use_glm=parsed_args.glm,
+            use_donation_fdr=parsed_args.fdr,
         )
         ws.print_crack(res)
+        return res
     elif parsed_args.subcommand == "triage":
         res = ws.run_triage(parsed_args.text)
         ws.print_triage(res)
+        return res
     elif parsed_args.subcommand == "period":
         res = ws.run_period(parsed_args.text, max_period=parsed_args.max_period)
         ws.print_period(res)
+        return res
     elif parsed_args.subcommand == "crib":
         res = ws.run_crib(parsed_args.text, parsed_args.crib)
         ws.print_crib(res)
+        return res
     elif parsed_args.subcommand == "opsec":
         res = ws.run_opsec(parsed_args.target)
         ws.print_opsec(res)
+        return res
     elif parsed_args.subcommand == "layout":
-        ws.run_layout(parsed_args.target)
+        return ws.run_layout(parsed_args.target)
     elif parsed_args.subcommand == "organize":
-        ws.run_organize()
+        res = ws.run_organize()
+        if getattr(parsed_args, "json", False):
+            ws.ui.print_json(res)
     elif parsed_args.subcommand == "page":
-        ws.run_page(parsed_args.page_num)
+        res = ws.run_page(parsed_args.page_num)
+        if getattr(parsed_args, "json", False):
+            ws.ui.print_json(res)
     elif parsed_args.subcommand == "status":
         ws.run_status()
     elif parsed_args.subcommand == "running-key":
@@ -345,6 +452,7 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: "TerminalWorkstation", par
             offset=parsed_args.offset,
         )
         ws.print_running_key(res)
+        return res
     elif parsed_args.subcommand == "running-key-scan":
         page_val = parsed_args.page or parsed_args.pos_page
         if not page_val:
@@ -359,6 +467,7 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: "TerminalWorkstation", par
             f_skip=parsed_args.f_skip,
         )
         ws.print_running_key_scan(res)
+        return res
     elif parsed_args.subcommand in ("key-sweep", "keysweep"):
         res = ws.run_key_sweep(
             page_target=parsed_args.text,
@@ -373,6 +482,7 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: "TerminalWorkstation", par
             use_metal=not parsed_args.no_metal,
         )
         ws.print_key_sweep(res)
+        return res
     elif parsed_args.subcommand == "lexicon":
         res = ws.run_lexicon(
             action=parsed_args.action,
@@ -395,6 +505,75 @@ def cli_dispatch(parsed_args: argparse.Namespace, ws: "TerminalWorkstation", par
             ws.ui.print_json({"calc_steps": steps})
         else:
             ws.print_explain(steps)
+    elif parsed_args.subcommand == "hill":
+        res = ws.run_hill(
+            parsed_args.text,
+            dim=parsed_args.dim,
+            allow_affine=not parsed_args.no_affine,
+            phase_all=parsed_args.phase_all,
+            top_k=parsed_args.top_k,
+        )
+        ws.print_hill(res)
+        return res
+    elif parsed_args.subcommand == "sbox":
+        res = ws.run_sbox(parsed_args.text, top_k=parsed_args.top_k)
+        ws.print_sbox(res)
+        return res
+    elif parsed_args.subcommand == "stego-dct":
+        res = ws.run_stego_dct(
+            parsed_args.filepath,
+            prefer_native=not parsed_args.no_native,
+            include_incompat=parsed_args.incompat,
+        )
+        ws.print_stego_dct(res)
+        return res
+    elif parsed_args.subcommand == "nist-f29":
+        res = ws.run_nist_f29(parsed_args.text, dim=parsed_args.dim, n_perm=parsed_args.perm)
+        ws.print_nist_f29(res)
+        return res
+    elif parsed_args.subcommand == "oracle":
+        res = ws.run_oracle(
+            parsed_args.text,
+            n_surrogates=parsed_args.surrogates,
+            calibrated_controls=parsed_args.calibrated_controls,
+        )
+        ws.print_oracle(res)
+        return res
+    return None
+
+
+def cli_dispatch(
+    parsed_args: argparse.Namespace,
+    ws: "TerminalWorkstation",
+    parser: Optional[argparse.ArgumentParser] = None,
+    cli_argv: Optional[Sequence[str]] = None,
+):
+    tui_mode = getattr(parsed_args, "tui", None)
+    if parsed_args.subcommand is not None and tui_mode is True:
+        sys.stderr.write("[!] Warning: --tui ignored for direct CLI subcommand. Executing headless.\n")
+    if getattr(parsed_args, "json", False) and tui_mode is True:
+        sys.stderr.write("[!] Warning: --tui ignored when --json is specified. Executing headless.\n")
+
+    if parsed_args.subcommand in _CRYPTANALYSIS_COMMANDS:
+        from agents.experiment_journal import record_experiment_run, sanitize_command
+
+        target, params = _cli_target_and_params(parsed_args)
+        if cli_argv is not None:
+            argv = ["trithemius.py", *[str(a) for a in cli_argv]]
+        else:
+            argv = sys.argv if sys.argv else ["trithemius.py", str(parsed_args.subcommand)]
+        with record_experiment_run(
+            entry_point="cli",
+            method=parsed_args.subcommand,
+            command=sanitize_command(argv),
+            parameters=params,
+            target=target,
+        ) as recorder:
+            res = _dispatch_cli_subcommand(parsed_args, ws, parser=parser)
+            recorder.finalize_from_result(res)
+        return None
+
+    return _dispatch_cli_subcommand(parsed_args, ws, parser=parser)
 
 
 def main(args=None):
@@ -407,7 +586,7 @@ def main(args=None):
         low_spec=parsed_args.low_spec,
         renderer=renderer,
     )
-    return cli_dispatch(parsed_args, ws, parser=parser)
+    return cli_dispatch(parsed_args, ws, parser=parser, cli_argv=args)
 
 
 if __name__ == "__main__":

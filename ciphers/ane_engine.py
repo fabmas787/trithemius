@@ -8,10 +8,11 @@ Strictly offline and local — uses pre-existing cached models with zero network
 
 from __future__ import annotations
 
+import logging
 import os
 import sys
-import logging
-from typing import List, Tuple, Dict, Any, Optional, Sequence
+import threading
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 try:
     import numpy as np
@@ -26,6 +27,7 @@ _ANE_SESSION = None
 _TOKENIZER = None
 _ANE_INITIALIZED = False
 _ANE_AVAILABLE = False
+_ANE_LOCK = threading.Lock()
 
 
 def _get_local_model_paths() -> Tuple[Optional[str], Optional[str]]:
@@ -49,41 +51,45 @@ def _init_ane_session():
     if _ANE_INITIALIZED:
         return
 
-    _ANE_INITIALIZED = True
-    try:
-        import onnxruntime as ort
-        from tokenizers import Tokenizer
-
-        m_path, t_path = _get_local_model_paths()
-        if not m_path or not t_path:
-            logger.info("Local ONNX model not found in offline cache. ANE neural evaluation disabled.")
-            _ANE_AVAILABLE = False
+    with _ANE_LOCK:
+        if _ANE_INITIALIZED:
             return
+        try:
+            import onnxruntime as ort
+            from tokenizers import Tokenizer
 
-        available_providers = ort.get_available_providers()
-        providers = []
-        if "CoreMLExecutionProvider" in available_providers:
-            providers.append("CoreMLExecutionProvider")
-        providers.append("CPUExecutionProvider")
+            m_path, t_path = _get_local_model_paths()
+            if not m_path or not t_path:
+                logger.info("Local ONNX model not found in offline cache. ANE neural evaluation disabled.")
+                _ANE_AVAILABLE = False
+                return
 
-        so = ort.SessionOptions()
-        so.log_severity_level = 3
-        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            available_providers = ort.get_available_providers()
+            providers = []
+            if "CoreMLExecutionProvider" in available_providers:
+                providers.append("CoreMLExecutionProvider")
+            providers.append("CPUExecutionProvider")
 
-        _ANE_SESSION = ort.InferenceSession(m_path, sess_options=so, providers=providers)
-        
-        tok = Tokenizer.from_file(t_path)
-        tok.enable_truncation(max_length=128)
-        tok.enable_padding(pad_id=0, pad_token="[PAD]")
-        _TOKENIZER = tok
+            so = ort.SessionOptions()
+            so.log_severity_level = 3
+            so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-        # Verify CoreML provider active
-        active_providers = _ANE_SESSION.get_providers()
-        _ANE_AVAILABLE = "CoreMLExecutionProvider" in active_providers or "CPUExecutionProvider" in active_providers
-        logger.info(f"ANE/CoreML session initialized with providers: {active_providers}")
-    except Exception as e:
-        logger.warning(f"Could not initialize ANE session: {e}")
-        _ANE_AVAILABLE = False
+            _ANE_SESSION = ort.InferenceSession(m_path, sess_options=so, providers=providers)
+
+            tok = Tokenizer.from_file(t_path)
+            tok.enable_truncation(max_length=128)
+            tok.enable_padding(pad_id=0, pad_token="[PAD]")
+            _TOKENIZER = tok
+
+            # Verify CoreML provider active
+            active_providers = _ANE_SESSION.get_providers()
+            _ANE_AVAILABLE = "CoreMLExecutionProvider" in active_providers or "CPUExecutionProvider" in active_providers
+            logger.info(f"ANE/CoreML session initialized with providers: {active_providers}")
+        except Exception as e:
+            logger.warning(f"Could not initialize ANE session: {e}")
+            _ANE_AVAILABLE = False
+        finally:
+            _ANE_INITIALIZED = True
 
 
 def is_ane_available() -> bool:
@@ -210,10 +216,59 @@ def score_candidate_naturalness_neural(
             scores.append(round(1.0 - abs(ratio - 0.38) * 2.5, 4))
         return scores
 
-    if _CANONICAL_REF_EMBEDDING is None:
-        ref_text = reference_anchor or _CANONICAL_REF_TEXT
-        _CANONICAL_REF_EMBEDDING = compute_ane_embeddings([ref_text])[0]
+    if reference_anchor is None:
+        with _ANE_LOCK:
+            if _CANONICAL_REF_EMBEDDING is None:
+                _CANONICAL_REF_EMBEDDING = compute_ane_embeddings([_CANONICAL_REF_TEXT])[0]
+            ref_emb = _CANONICAL_REF_EMBEDDING
+    else:
+        ref_emb = compute_ane_embeddings([reference_anchor])[0]
 
     cand_embs = compute_ane_embeddings(candidate_texts)
-    sims = np.dot(cand_embs, _CANONICAL_REF_EMBEDDING)
+    sims = np.dot(cand_embs, ref_emb)
     return [round(float(s), 4) for s in sims]
+
+
+_ALICE_SESSION = None
+
+
+def load_alice_bijective_model(model_path: Optional[str] = None) -> Optional[Any]:
+    """
+    Lazily load ~/.cache/trithemius/onnx_models/alice_z29.onnx if present.
+    Returns None cleanly when absent; zero import-time I/O.
+    """
+    global _ALICE_SESSION
+    path = os.path.expanduser(model_path or "~/.cache/trithemius/onnx_models/alice_z29.onnx")
+    if not os.path.exists(path):
+        return None
+    if _ALICE_SESSION is not None and model_path is None:
+        return _ALICE_SESSION
+    try:
+        import onnxruntime as ort
+
+        so = ort.SessionOptions()
+        so.log_severity_level = 3
+        sess = ort.InferenceSession(path, sess_options=so, providers=["CPUExecutionProvider"])
+        if model_path is None:
+            _ALICE_SESSION = sess
+        return sess
+    except Exception as exc:
+        logger.warning(f"Failed to load Alice ONNX model at {path}: {exc}")
+        return None
+
+
+def predict_alice_affinity(
+    cipher_indices: Sequence[int],
+    model_path: Optional[str] = None,
+) -> Optional[Any]:
+    """
+    Run Alice bijective Z_29 affinity model if cached locally; returns None when absent.
+    """
+    if not HAS_NUMPY:
+        return None
+    sess = load_alice_bijective_model(model_path=model_path)
+    if sess is None:
+        return None
+    inp_name = sess.get_inputs()[0].name
+    arr = np.asarray([list(cipher_indices)], dtype=np.int64)
+    return sess.run(None, {inp_name: arr})[0]

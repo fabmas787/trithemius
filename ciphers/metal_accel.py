@@ -7,12 +7,13 @@ and parallel Monte Carlo surrogate shuffles.
 
 from __future__ import annotations
 
+import ctypes
+import logging
 import math
 import os
-import sys
-import ctypes
 import subprocess
-import logging
+import sys
+import threading
 from typing import List, Tuple, Dict, Any, Optional, Sequence
 
 try:
@@ -30,6 +31,8 @@ SOURCE_PATH = os.path.join(CURRENT_DIR, "metal_engine.m")
 
 _LIB: Optional[ctypes.CDLL] = None
 _METAL_AVAILABLE: Optional[bool] = None
+_LOAD_LOCK = threading.Lock()
+_EXPECTED_ABI_VERSION = 2
 
 
 def compile_metal_dylib() -> bool:
@@ -40,14 +43,13 @@ def compile_metal_dylib() -> bool:
         logger.warning(f"Metal engine source file not found at {SOURCE_PATH}")
         return False
 
-    tmp_dylib = os.path.join(CURRENT_DIR, f".metal_engine_{os.getpid()}.dylib")
+    tmp_dylib = os.path.join(CURRENT_DIR, f".metal_engine_{os.getpid()}.{threading.get_ident()}.dylib")
     cmd = [
         "clang",
         "-shared",
         "-fPIC",
         "-framework", "Metal",
         "-framework", "Foundation",
-        "-framework", "Accelerate",
         "-O3",
         "-o", tmp_dylib,
         SOURCE_PATH
@@ -76,117 +78,141 @@ def _load_metal_lib() -> Optional[ctypes.CDLL]:
     if _LIB is not None:
         return _LIB
 
-    needs_compile = not os.path.exists(DYLIB_PATH)
-    if not needs_compile and os.path.exists(SOURCE_PATH):
-        if os.path.getmtime(SOURCE_PATH) > os.path.getmtime(DYLIB_PATH):
-            needs_compile = True
+    with _LOAD_LOCK:
+        if _LIB is not None:
+            return _LIB
+        needs_compile = not os.path.exists(DYLIB_PATH)
+        if not needs_compile and os.path.exists(SOURCE_PATH):
+            if os.path.getmtime(SOURCE_PATH) > os.path.getmtime(DYLIB_PATH):
+                needs_compile = True
 
-    if needs_compile:
-        if not compile_metal_dylib():
+        if needs_compile:
+            if not compile_metal_dylib():
+                _METAL_AVAILABLE = False
+                return None
+
+        try:
+            lib = ctypes.CDLL(DYLIB_PATH)
+            abi_fn = getattr(lib, "metal_engine_abi_version", None)
+            abi_ok = False
+            if abi_fn is not None:
+                abi_fn.argtypes = []
+                abi_fn.restype = ctypes.c_int
+                abi_ok = abi_fn() == _EXPECTED_ABI_VERSION
+            if not abi_ok:
+                if not compile_metal_dylib():
+                    _METAL_AVAILABLE = False
+                    return None
+                lib = ctypes.CDLL(DYLIB_PATH)
+                abi_fn = getattr(lib, "metal_engine_abi_version", None)
+                if abi_fn is None:
+                    _METAL_AVAILABLE = False
+                    return None
+                abi_fn.argtypes = []
+                abi_fn.restype = ctypes.c_int
+                if abi_fn() != _EXPECTED_ABI_VERSION:
+                    _METAL_AVAILABLE = False
+                    return None
+            # Configure function prototypes
+            lib.metal_init.restype = ctypes.c_int
+            lib.metal_init.argtypes = []
+
+            lib.metal_get_device_name.restype = ctypes.c_char_p
+            lib.metal_get_device_name.argtypes = []
+
+            lib.metal_get_max_buffer_size.restype = ctypes.c_uint64
+            lib.metal_get_max_buffer_size.argtypes = []
+
+            lib.metal_score_keys_batch.restype = ctypes.c_int
+            lib.metal_score_keys_batch.argtypes = [
+                ctypes.POINTER(ctypes.c_float),          # t_table
+                ctypes.POINTER(ctypes.c_uint8),          # keys
+                ctypes.c_int,                            # num_keys
+                ctypes.c_int,                            # period
+                ctypes.POINTER(ctypes.c_float),          # out_scores
+            ]
+
+            lib.metal_sweep_2words.restype = ctypes.c_int
+            lib.metal_sweep_2words.argtypes = [
+                ctypes.POINTER(ctypes.c_float),          # t_table
+                ctypes.POINTER(ctypes.c_uint8),          # words_chars
+                ctypes.c_int,                            # total_chars
+                ctypes.POINTER(ctypes.c_uint32),         # offsets
+                ctypes.POINTER(ctypes.c_uint32),         # lengths
+                ctypes.c_int,                            # num_words
+                ctypes.c_int,                            # period
+                ctypes.c_float,                          # threshold
+                ctypes.c_int,                            # max_hits
+                ctypes.POINTER(ctypes.c_uint32),         # out_i
+                ctypes.POINTER(ctypes.c_uint32),         # out_j
+                ctypes.POINTER(ctypes.c_float),          # out_scores
+                ctypes.POINTER(ctypes.c_int),            # out_num_hits
+            ]
+
+            lib.metal_sweep_3words.restype = ctypes.c_int
+            lib.metal_sweep_3words.argtypes = [
+                ctypes.POINTER(ctypes.c_float),          # t_table
+                ctypes.POINTER(ctypes.c_uint8),          # words_chars
+                ctypes.c_int,                            # total_chars
+                ctypes.POINTER(ctypes.c_uint32),         # offsets
+                ctypes.POINTER(ctypes.c_uint32),         # lengths
+                ctypes.c_int,                            # num_words
+                ctypes.c_int,                            # period
+                ctypes.c_float,                          # threshold
+                ctypes.c_int,                            # max_hits
+                ctypes.POINTER(ctypes.c_uint32),         # out_i
+                ctypes.POINTER(ctypes.c_uint32),         # out_j
+                ctypes.POINTER(ctypes.c_uint32),         # out_l
+                ctypes.POINTER(ctypes.c_float),          # out_scores
+                ctypes.POINTER(ctypes.c_int),            # out_num_hits
+            ]
+
+            lib.metal_surrogate_shuffles.restype = ctypes.c_int
+            lib.metal_surrogate_shuffles.argtypes = [
+                ctypes.POINTER(ctypes.c_uint8),          # ciphertext
+                ctypes.c_int,                            # n
+                ctypes.POINTER(ctypes.c_float),          # unigram_logp
+                ctypes.c_int,                            # period
+                ctypes.c_int,                            # num_trials
+                ctypes.c_uint32,                         # base_seed
+                ctypes.POINTER(ctypes.c_float),          # out_scores
+            ]
+
+            lib.metal_scan_running_key_chunk.restype = ctypes.c_int
+            lib.metal_scan_running_key_chunk.argtypes = [
+                ctypes.POINTER(ctypes.c_uint8),          # cipher_indices
+                ctypes.c_uint32,                         # cipher_len
+                ctypes.POINTER(ctypes.c_uint8),          # key_stream
+                ctypes.c_uint32,                         # key_len
+                ctypes.POINTER(ctypes.c_float),          # unigram_table
+                ctypes.POINTER(ctypes.c_float),          # bigram_table
+                ctypes.c_uint32,                         # start_offset
+                ctypes.c_uint32,                         # num_offsets
+                ctypes.c_uint32,                         # step
+                ctypes.c_uint32,                         # mode
+                ctypes.POINTER(ctypes.c_float),          # out_scores
+            ]
+
+            init_res = lib.metal_init()
+            if init_res != 0:
+                logger.warning(f"metal_init returned non-zero code: {init_res}")
+                _METAL_AVAILABLE = False
+                return None
+
+            _LIB = lib
+            _METAL_AVAILABLE = True
+            return _LIB
+        except Exception as e:
+            logger.warning(f"Failed to load Metal library: {e}")
             _METAL_AVAILABLE = False
             return None
-
-    try:
-        lib = ctypes.CDLL(DYLIB_PATH)
-        
-        # Configure function prototypes
-        lib.metal_init.restype = ctypes.c_int
-        lib.metal_init.argtypes = []
-
-        lib.metal_get_device_name.restype = ctypes.c_char_p
-        lib.metal_get_device_name.argtypes = []
-
-        lib.metal_get_max_buffer_size.restype = ctypes.c_uint64
-        lib.metal_get_max_buffer_size.argtypes = []
-
-        lib.metal_score_keys_batch.restype = ctypes.c_int
-        lib.metal_score_keys_batch.argtypes = [
-            ctypes.POINTER(ctypes.c_float),          # t_table
-            ctypes.POINTER(ctypes.c_uint8),          # keys
-            ctypes.c_int,                            # num_keys
-            ctypes.c_int,                            # period
-            ctypes.POINTER(ctypes.c_float),          # out_scores
-        ]
-
-        lib.metal_sweep_2words.restype = ctypes.c_int
-        lib.metal_sweep_2words.argtypes = [
-            ctypes.POINTER(ctypes.c_float),          # t_table
-            ctypes.POINTER(ctypes.c_uint8),          # words_chars
-            ctypes.c_int,                            # total_chars
-            ctypes.POINTER(ctypes.c_uint32),         # offsets
-            ctypes.POINTER(ctypes.c_uint32),         # lengths
-            ctypes.c_int,                            # num_words
-            ctypes.c_int,                            # period
-            ctypes.c_float,                          # threshold
-            ctypes.c_int,                            # max_hits
-            ctypes.POINTER(ctypes.c_uint32),         # out_i
-            ctypes.POINTER(ctypes.c_uint32),         # out_j
-            ctypes.POINTER(ctypes.c_float),          # out_scores
-            ctypes.POINTER(ctypes.c_int),            # out_num_hits
-        ]
-
-        lib.metal_sweep_3words.restype = ctypes.c_int
-        lib.metal_sweep_3words.argtypes = [
-            ctypes.POINTER(ctypes.c_float),          # t_table
-            ctypes.POINTER(ctypes.c_uint8),          # words_chars
-            ctypes.c_int,                            # total_chars
-            ctypes.POINTER(ctypes.c_uint32),         # offsets
-            ctypes.POINTER(ctypes.c_uint32),         # lengths
-            ctypes.c_int,                            # num_words
-            ctypes.c_int,                            # period
-            ctypes.c_float,                          # threshold
-            ctypes.c_int,                            # max_hits
-            ctypes.POINTER(ctypes.c_uint32),         # out_i
-            ctypes.POINTER(ctypes.c_uint32),         # out_j
-            ctypes.POINTER(ctypes.c_uint32),         # out_l
-            ctypes.POINTER(ctypes.c_float),          # out_scores
-            ctypes.POINTER(ctypes.c_int),            # out_num_hits
-        ]
-
-        lib.metal_surrogate_shuffles.restype = ctypes.c_int
-        lib.metal_surrogate_shuffles.argtypes = [
-            ctypes.POINTER(ctypes.c_uint8),          # ciphertext
-            ctypes.c_int,                            # n
-            ctypes.POINTER(ctypes.c_float),          # unigram_logp
-            ctypes.c_int,                            # period
-            ctypes.c_int,                            # num_trials
-            ctypes.c_uint32,                         # base_seed
-            ctypes.POINTER(ctypes.c_float),          # out_scores
-        ]
-
-        lib.metal_scan_running_key_chunk.restype = ctypes.c_int
-        lib.metal_scan_running_key_chunk.argtypes = [
-            ctypes.POINTER(ctypes.c_uint8),          # cipher_indices
-            ctypes.c_uint32,                         # cipher_len
-            ctypes.POINTER(ctypes.c_uint8),          # key_stream
-            ctypes.c_uint32,                         # key_len
-            ctypes.POINTER(ctypes.c_float),          # unigram_table
-            ctypes.POINTER(ctypes.c_float),          # bigram_table
-            ctypes.c_uint32,                         # start_offset
-            ctypes.c_uint32,                         # num_offsets
-            ctypes.c_uint32,                         # step
-            ctypes.c_uint32,                         # mode
-            ctypes.POINTER(ctypes.c_float),          # out_scores
-        ]
-
-        init_res = lib.metal_init()
-        if init_res != 0:
-            logger.warning(f"metal_init returned non-zero code: {init_res}")
-            _METAL_AVAILABLE = False
-            return None
-
-        _LIB = lib
-        _METAL_AVAILABLE = True
-        return _LIB
-    except Exception as e:
-        logger.warning(f"Failed to load Metal library: {e}")
-        _METAL_AVAILABLE = False
-        return None
 
 
 def is_metal_available() -> bool:
     """Return True if Apple Metal GPU compute acceleration is operational."""
     global _METAL_AVAILABLE
+    if os.environ.get("TRITHEMIUS_NO_METAL", "") in ("1", "true", "TRUE"):
+        return False
     if not HAS_NUMPY:
         return False
     if _METAL_AVAILABLE is None:
@@ -235,6 +261,12 @@ def metal_score_keys_batch(
     num_keys = len(keys)
     if num_keys == 0:
         return []
+    if period <= 0:
+        return [0.0] * num_keys
+
+    empty_indices = [i for i, k in enumerate(keys) if len(k) == 0]
+    if len(empty_indices) == num_keys:
+        return [0.0] * num_keys
 
     lib = _load_metal_lib()
     if lib and is_metal_available():
@@ -259,7 +291,10 @@ def metal_score_keys_batch(
 
             rc = lib.metal_score_keys_batch(t_ptr, k_ptr, num_keys, period, s_ptr)
             if rc == 0:
-                return [round(float(s), 4) for s in out_scores]
+                res = [round(float(s), 4) for s in out_scores]
+                for idx in empty_indices:
+                    res[idx] = 0.0
+                return res
         except Exception as e:
             logger.warning(f"Metal scoring failed, using CPU fallback: {e}")
 
@@ -659,7 +694,6 @@ def metal_scan_running_key(
     b_np = np.asarray(bigram_flat, dtype=np.float32)
 
     c_ptr = c_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
-    k_ptr = k_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
     u_ptr = u_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
     b_ptr = b_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
 
@@ -673,14 +707,17 @@ def metal_scan_running_key(
             break
         n_chunk = min(chunk_size, total_offsets - idx_start)
         start_off = idx_start * step
+        last_off = start_off + (n_chunk - 1) * step
+        k_win = np.ascontiguousarray(k_np[start_off : last_off + c_len])
+        k_win_ptr = k_win.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
         rc = lib.metal_scan_running_key_chunk(
             c_ptr,
             ctypes.c_uint32(c_len),
-            k_ptr,
-            ctypes.c_uint32(k_len),
+            k_win_ptr,
+            ctypes.c_uint32(len(k_win)),
             u_ptr,
             b_ptr,
-            ctypes.c_uint32(start_off),
+            ctypes.c_uint32(0),
             ctypes.c_uint32(n_chunk),
             ctypes.c_uint32(step),
             ctypes.c_uint32(mode_code),

@@ -3,7 +3,7 @@ rc=0
 
 +--- [TRITHEMIUS SYSTEM TELEMETRY] ---------------------------------------
 | Hardware Profile:STANDARD
-| Corpus Files:    102 files in corpus/
+| Corpus Files:    101 files in corpus/
 | Official PGP:    7A35090F (6D854CD7933322A601C...)
 +--------------------------------------------------------------------------
 

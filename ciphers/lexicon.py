@@ -16,6 +16,7 @@ import re
 import sys
 import hashlib
 import random
+import threading
 import unicodedata
 from functools import lru_cache
 from pathlib import Path
@@ -50,7 +51,7 @@ except ImportError:
 # 1. Curated Sacred, Mathematical & Philosophical Vocabulary
 # =============================================================================
 
-SACRED_CANONICAL_WORDS: List[str] = [
+_BUILTIN_SACRED_WORDS: List[str] = [
     # Solved Keys & Canonical Cicada Lore
     "WELCOME", "PILGRIM", "PILGRIMS", "PILGRIMAGE", "JOURNEY", "SACRED",
     "PRIME", "PRIMES", "TOTIENT", "TOTIENTS", "WISDOM", "TRUTH", "KNOWLEDGE",
@@ -160,19 +161,27 @@ def _load_sacred_wordlist(path: Path = _SACRED_LEXICON_PATH) -> List[str]:
     return tokens
 
 
-def _merge_sacred_words() -> List[str]:
-    """Merge built-in sacred words with wordlists/00_sacred_lexicon.txt, preserving WELCOME first."""
+@lru_cache(maxsize=1)
+def get_sacred_canonical_words() -> Tuple[str, ...]:
+    """Merge built-in sacred words with wordlists/00_sacred_lexicon.txt lazily."""
     seen: Set[str] = set()
     merged: List[str] = []
-    for w in SACRED_CANONICAL_WORDS + _load_sacred_wordlist():
+    for w in _BUILTIN_SACRED_WORDS + _load_sacred_wordlist():
         up = w.upper()
         if up and up not in seen:
             seen.add(up)
             merged.append(up)
-    return merged
+    return tuple(merged)
 
 
-SACRED_CANONICAL_WORDS = _merge_sacred_words()
+def __getattr__(name: str) -> Any:
+    if name == "SACRED_CANONICAL_WORDS":
+        return list(get_sacred_canonical_words())
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> List[str]:
+    return sorted(list(globals().keys()) + ["SACRED_CANONICAL_WORDS"])
 
 
 # =============================================================================
@@ -554,7 +563,8 @@ def get_master_dictionary(
             result.append(up)
 
     # 1. Add curated sacred words first
-    for w in SACRED_CANONICAL_WORDS:
+    sacred = get_sacred_canonical_words()
+    for w in sacred:
         _add_word(w)
 
     # 2. Add philosophical phrases
@@ -564,7 +574,7 @@ def get_master_dictionary(
 
     # 2b. Add dictionary-validated morphological inflections of sacred roots
     if include_morphology:
-        for mw in _expand_sacred_morphology(SACRED_CANONICAL_WORDS, _get_english_dictionary_set()):
+        for mw in _expand_sacred_morphology(sacred, _get_english_dictionary_set()):
             _add_word(mw)
 
     # 3. Add dynamically harvested reference text vocabulary
@@ -955,7 +965,7 @@ def get_rotated_crib_plan(
     """
     master_words = get_master_dictionary(min_len=min_len, max_len=max_len)
     if not master_words:
-        master_words = list(SACRED_CANONICAL_WORDS) if SACRED_CANONICAL_WORDS else []
+        master_words = list(get_sacred_canonical_words())
 
     tested_by_mode: Dict[str, Set[str]] = {m: set() for m in modes}
     if filter_tested and page_id:
@@ -1111,29 +1121,56 @@ class FastLexiconIndex:
     """O(1) prefix and word membership checker across full master vocabulary."""
 
     def __init__(self, words: Optional[List[str]] = None):
-        self.words = words or get_master_dictionary()
-        self.rune_words: frozenset[str] = frozenset()
-        self.rune_prefixes: frozenset[str] = frozenset()
-        self._build_index()
+        self._words_arg = words
+        self._lock = threading.Lock()
+        self._built = False
+        self._words: Optional[List[str]] = words
+        self._rune_words: frozenset[str] = frozenset()
+        self._rune_prefixes: frozenset[str] = frozenset()
 
-    def _build_index(self):
-        rune_words = set()
-        rune_prefixes = set()
-        for w in self.words:
-            rw = "".join(c for c in latin_to_rune(w) if c in INDEX_BY_RUNE)
-            if rw and len(rw) >= 3:
-                rune_words.add(rw)
-                for k in range(3, len(rw) + 1):
-                    rune_prefixes.add(rw[:k])
-        self.rune_words = frozenset(rune_words)
-        self.rune_prefixes = frozenset(rune_prefixes)
+    def _ensure_built(self) -> None:
+        if self._built:
+            return
+        with self._lock:
+            if self._built:
+                return
+            words = self._words_arg if self._words_arg is not None else get_master_dictionary()
+            rune_words = set()
+            rune_prefixes = set()
+            for w in words:
+                rw = "".join(c for c in latin_to_rune(w) if c in INDEX_BY_RUNE)
+                if rw and len(rw) >= 3:
+                    rune_words.add(rw)
+                    for k in range(3, len(rw) + 1):
+                        rune_prefixes.add(rw[:k])
+            self._words = words
+            self._rune_words = frozenset(rune_words)
+            self._rune_prefixes = frozenset(rune_prefixes)
+            self._built = True
+
+    @property
+    def words(self) -> List[str]:
+        self._ensure_built()
+        return self._words if self._words is not None else []
+
+    @property
+    def rune_words(self) -> frozenset[str]:
+        self._ensure_built()
+        return self._rune_words
+
+    @property
+    def rune_prefixes(self) -> frozenset[str]:
+        self._ensure_built()
+        return self._rune_prefixes
 
     def is_word(self, rune_str: str) -> bool:
-        return rune_str in self.rune_words
+        self._ensure_built()
+        return rune_str in self._rune_words
 
     def is_prefix(self, rune_str: str) -> bool:
-        return rune_str in self.rune_prefixes
+        self._ensure_built()
+        return rune_str in self._rune_prefixes
 
 
-# Global singleton instance for high-performance crib dragging
+# Global singleton instance for high-performance crib dragging (lazily built on first lookup)
 LEXICON_INDEX = FastLexiconIndex()

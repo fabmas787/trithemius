@@ -22,7 +22,7 @@ from ciphers.kasiski import (
 )
 from ciphers.interrupter import (
     rune_vigenere_decode_f_skip, rune_vigenere_encode_f_skip,
-    WELCOME_F_SKIP_POSITIONS, KOAN2_F_SKIP_POSITIONS,
+    resolve_canonical_f_skip_positions,
 )
 from ciphers.al_kindi import is_plausible_english
 from ciphers.opsec import inspect_pgp_text, inspect_file_headers
@@ -55,6 +55,14 @@ from workstation.core.results import (
     KeySweepResult,
     LexiconResult,
     OpsecResult,
+    SkipBeamResult,
+    HillResult,
+    SboxResult,
+    SpectralMascResult,
+    OracleEvalResult,
+    StegoDctResult,
+    NistF29Result,
+    Transposition2DResult,
 )
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -107,11 +115,8 @@ def _decode_key_sweep_indices(
 
     skip_positions: Optional[Set[int]] = None
     if mode_norm == "sub" and canonical_key_label:
-        prefix_4 = "".join(index_to_rune(c) for c in cipher_indices[:4]) if n_ciph >= 4 else ""
-        if canonical_key_label == "DIVINITY" and (n_ciph == 545 or prefix_4 == "ᚢᛠᛝᛋ" or n_ciph >= 515):
-            skip_positions = WELCOME_F_SKIP_POSITIONS
-        elif canonical_key_label == "FIRFUMFERENFE" and (n_ciph == 135 or prefix_4 == "ᚪᛋᚹᚪ" or n_ciph >= 59):
-            skip_positions = KOAN2_F_SKIP_POSITIONS
+        clean_runes = [index_to_rune(c) for c in cipher_indices]
+        skip_positions = resolve_canonical_f_skip_positions(clean_runes, canonical_key_label)
 
     dec: List[int] = []
     key_ptr = 0
@@ -255,7 +260,7 @@ class CipherService:
             m_range = re.match(r"^(?:pages?[:_ ]?)?(\d+)\s*-\s*(\d+)$", stripped, flags=re.IGNORECASE)
             if m_range:
                 a, b = int(m_range.group(1)), int(m_range.group(2))
-                if 0 <= a <= b <= 58:
+                if 0 <= a <= b <= 73:
                     return self._resolve_multi_page_input(
                         list(range(a, b + 1)),
                         f"pages_{a:02d}_{b:02d}",
@@ -381,11 +386,9 @@ class CipherService:
             effective_skips = sorted(skip_indices) if skip_indices else None
             if is_dec and f_skip and effective_skips is None:
                 clean_r = [c for c in runes if c in INDEX_BY_RUNE]
-                norm_k = key.upper().strip() if isinstance(key, str) else ""
-                if norm_k in ("DIVINITY", "ᛞᛁᚢᛁᚾᛁᛏᚣ") and (len(clean_r) == 545 or len(clean_r) >= 515):
-                    effective_skips = sorted(WELCOME_F_SKIP_POSITIONS)
-                elif norm_k in ("FIRFUMFERENFE", "ᚠᛁᚱᚠᚢᛗᚠᛖᚱᛖᚾᚠᛖ") and (len(clean_r) == 135 or len(clean_r) >= 59):
-                    effective_skips = sorted(KOAN2_F_SKIP_POSITIONS)
+                canonical_skips = resolve_canonical_f_skip_positions(clean_r, key)
+                if canonical_skips is not None:
+                    effective_skips = sorted(canonical_skips)
                 else:
                     effective_skips = sorted([i for i, c in enumerate(clean_r) if c == "ᚠ"])
         else:
@@ -495,8 +498,16 @@ class CipherService:
         extended_dict: bool = False,
         force_retest_cribs: bool = False,
         aligned_cribs: bool = True,
+        anti_repeat: bool = False,
+        hill_dim: int = 0,
+        sbox: bool = False,
+        route_2d: bool = False,
         use_metal: bool = True,
         use_ane: bool = True,
+        zlead: bool = False,
+        mc_mode: str = "besag_clifford",
+        use_glm: bool = False,
+        use_donation_fdr: bool = False,
         progress_callback: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
     ) -> CrackResult:
@@ -522,12 +533,27 @@ class CipherService:
             extended_dict=extended_dict,
             force_retest_cribs=force_retest_cribs,
             aligned_cribs=aligned_cribs,
+            anti_repeat=anti_repeat,
+            hill_dim=hill_dim,
+            sbox=sbox,
+            route_2d=route_2d,
             use_metal=use_metal,
             use_ane=use_ane,
+            mc_mode=mc_mode,
+            use_glm=use_glm,
+            use_donation_fdr=use_donation_fdr,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
         )
         res["target_input"] = target
+        res["zlead"] = bool(zlead)
+        if zlead and isinstance(res.get("top_candidates"), list):
+            def _cand_z(c: Dict[str, Any]) -> tuple:
+                z = c.get("z_score")
+                if z is None and isinstance(c.get("significance"), dict):
+                    z = c["significance"].get("z_score")
+                return (z is not None, float(z) if z is not None else float("-inf"), float(c.get("score", 0.0)))
+            res["top_candidates"] = sorted(res["top_candidates"], key=_cand_z, reverse=True)
         if file_meta:
             res.update(file_meta)
         return CrackResult(res)
@@ -1042,3 +1068,239 @@ class CipherService:
             if self.ws and hasattr(self.ws, "print_layout_page"):
                 self.ws.print_layout_page(data)
             return data
+
+    def _target_indices(self, target: str) -> Tuple[List[int], Optional[dict], str]:
+        payload, file_meta = self._resolve_cipher_input(target)
+        has_runes = any(c in INDEX_BY_RUNE for c in payload)
+        runes = payload if has_runes else latin_to_rune(payload)
+        indices = [INDEX_BY_RUNE[c] for c in runes if c in INDEX_BY_RUNE]
+        return indices, file_meta, payload
+
+    def run_skip_beam(
+        self,
+        target: str,
+        key: str,
+        mode: str = "sub",
+        skip_model: str = "strict_rejection",
+        beam_width: int = 128,
+        cancel_event: Optional[Any] = None,
+    ) -> SkipBeamResult:
+        from ciphers.skip_beam import decode_skip_aware_beam, unified_fst_sweep
+
+        indices, file_meta, _ = self._target_indices(target)
+        k_runes = key if any(c in INDEX_BY_RUNE for c in key) else latin_to_rune(key)
+        k_idx = [INDEX_BY_RUNE[c] for c in k_runes if c in INDEX_BY_RUNE]
+        beam_res = decode_skip_aware_beam(
+            indices, k_idx, beam_width=beam_width, mode=mode, skip_model=skip_model, cancel_event=cancel_event
+        )
+        beam_res["plaintext_latin"] = decode_runes("".join(index_to_rune(i) for i in beam_res.get("dec_indices", [])))
+        fst_res = unified_fst_sweep(indices, k_idx, mode=mode, cancel_event=cancel_event)
+        out: Dict[str, Any] = {
+            "target_input": target,
+            "beam": beam_res,
+            "candidates": [beam_res] + fst_res.get("candidates", [])[:4],
+        }
+        if file_meta:
+            out.update(file_meta)
+        return SkipBeamResult(out)
+
+    def run_hill(
+        self,
+        target: str,
+        dim: int = 2,
+        allow_affine: bool = True,
+        phase_all: bool = False,
+        top_k: int = 5,
+        cancel_event: Optional[Any] = None,
+        progress_callback: Optional[Callable[[Any], None]] = None,
+    ) -> HillResult:
+        from ciphers.hill29 import sweep_hill_ciphertext_only
+
+        indices, file_meta, _ = self._target_indices(target)
+        phases = range(dim) if phase_all else (0,)
+        res = sweep_hill_ciphertext_only(
+            indices,
+            dim=dim,
+            allow_affine=allow_affine,
+            phase_offsets=phases,
+            top_k=top_k,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+        )
+        for cand in res.get("candidates", []):
+            cand["plaintext_latin"] = decode_runes("".join(index_to_rune(i) for i in cand.get("dec_indices", [])))
+        res["target_input"] = target
+        if file_meta:
+            res.update(file_meta)
+        return HillResult(res)
+
+    def run_sbox(
+        self,
+        target: str,
+        families: Optional[Tuple[str, ...]] = None,
+        top_k: int = 10,
+        cancel_event: Optional[Any] = None,
+        progress_callback: Optional[Callable[[Any], None]] = None,
+    ) -> SboxResult:
+        from ciphers.spectral_sbox import sweep_nonlinear_z29
+
+        indices, file_meta, _ = self._target_indices(target)
+        fams = families if families else ("affine_inverse", "power_affine", "mobius")
+        res = sweep_nonlinear_z29(
+            indices,
+            families=fams,
+            top_k=top_k,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+        )
+        for cand in res.get("candidates", []):
+            cand["plaintext_latin"] = decode_runes("".join(index_to_rune(i) for i in cand.get("dec_indices", [])))
+        res["target_input"] = target
+        if file_meta:
+            res.update(file_meta)
+        return SboxResult(res)
+
+    def run_spectral_masc(
+        self,
+        target: str,
+        beam_width: int = 240,
+        cancel_event: Optional[Any] = None,
+        progress_callback: Optional[Callable[[Any], None]] = None,
+    ) -> SpectralMascResult:
+        from ciphers.spectral_masc import solve_masc_beam_search
+
+        indices, file_meta, _ = self._target_indices(target)
+        res = solve_masc_beam_search(
+            indices, beam_width=beam_width, cancel_event=cancel_event, progress_callback=progress_callback
+        )
+        res["plaintext_latin"] = decode_runes("".join(index_to_rune(i) for i in res.get("dec_indices", [])))
+        res["target_input"] = target
+        if file_meta:
+            res.update(file_meta)
+        return SpectralMascResult(res)
+
+    def run_oracle(
+        self,
+        target: str,
+        n_surrogates: int = 100,
+        seed: int = 3301,
+        calibrated_controls: bool = False,
+    ) -> OracleEvalResult:
+        from ciphers.oracle_eval import (
+            calibrated_control_gap,
+            evaluate_multiregister_oracle,
+            split_half_table_generalization_gap,
+        )
+
+        indices, file_meta, _ = self._target_indices(target)
+        res = evaluate_multiregister_oracle(indices, n_surrogates=n_surrogates, seed=seed)
+        if calibrated_controls:
+            def _oracle_solver_fn(seq: List[int], budget: int) -> float:
+                return float(evaluate_multiregister_oracle(seq, n_surrogates=max(5, min(20, budget)), seed=seed)["best_z_score"])
+            res["calibrated_controls"] = {
+                "control_gap": calibrated_control_gap(indices, _oracle_solver_fn, budget=max(10, min(25, n_surrogates)), seed=seed),
+                "split_half": split_half_table_generalization_gap(indices, seed=seed),
+            }
+        res["target_input"] = target
+        if file_meta:
+            res.update(file_meta)
+        return OracleEvalResult(res)
+
+    def run_stego_dct(
+        self,
+        filepath: str,
+        prefer_native: bool = True,
+        include_incompat: bool = False,
+    ) -> StegoDctResult:
+        from ciphers.stego_dct import (
+            UnsupportedJpegModeError,
+            detect_incompatible_jpeg_blocks,
+            extract_text_stego_channels,
+            fridrich_outguess02_blockiness,
+            jpeg_f5_shrinkage_test,
+            jpeg_pov_chi2_jsteg,
+        )
+
+        if not os.path.isfile(filepath):
+            return StegoDctResult({"target": filepath, "error": f"File not found: {filepath}"})
+
+        with open(filepath, "rb") as fh:
+            raw = fh.read()
+
+        if raw[:2] == b"\xFF\xD8":
+            try:
+                og = fridrich_outguess02_blockiness(raw, prefer_native=prefer_native)
+                pov = jpeg_pov_chi2_jsteg(raw, prefer_native=prefer_native)
+                f5 = jpeg_f5_shrinkage_test(raw, prefer_native=prefer_native)
+                payload = {
+                    "target": filepath,
+                    "is_jpeg": True,
+                    "outguess02": og,
+                    "pov_jsteg": pov,
+                    "f5_shrinkage": f5,
+                    "text_channels": None,
+                }
+                if include_incompat:
+                    payload["incompat_blocks"] = detect_incompatible_jpeg_blocks(raw, prefer_native=prefer_native)
+                return StegoDctResult(payload)
+            except UnsupportedJpegModeError as exc:
+                return StegoDctResult({"target": filepath, "is_jpeg": True, "error": str(exc)})
+
+        return StegoDctResult(
+            {
+                "target": filepath,
+                "is_jpeg": False,
+                "outguess02": None,
+                "pov_jsteg": None,
+                "f5_shrinkage": None,
+                "text_channels": extract_text_stego_channels(raw),
+            }
+        )
+
+    def run_nist_f29(
+        self,
+        target: str,
+        dim: int = 4,
+        n_perm: int = 200,
+        seed: int = 3301,
+        cancel_event: Optional[Any] = None,
+    ) -> NistF29Result:
+        from ciphers.nist_f29 import f29_matrix_rank_exact_binomial, f29_spectral_blue_noise_test
+
+        indices, file_meta, _ = self._target_indices(target)
+        res = {
+            "target_input": target,
+            "matrix_rank": f29_matrix_rank_exact_binomial(indices, dim=dim),
+            "spectral_blue_noise": f29_spectral_blue_noise_test(
+                indices, n_perm=n_perm, seed=seed, cancel_event=cancel_event
+            ),
+        }
+        if file_meta:
+            res.update(file_meta)
+        return NistF29Result(res)
+
+    def run_transposition_2d(
+        self,
+        target: str,
+        downstream_caesar: bool = False,
+        top_k: int = 10,
+        cancel_event: Optional[Any] = None,
+        progress_callback: Optional[Callable[[Any], None]] = None,
+    ) -> Transposition2DResult:
+        from ciphers.transposition_2d import sweep_2d_routes_z29
+
+        payload, file_meta = self._resolve_cipher_input(target)
+        res = sweep_2d_routes_z29(
+            payload,
+            include_splits=True,
+            downstream_caesar=downstream_caesar,
+            top_k=top_k,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+        )
+        for cand in res.get("candidates", []):
+            cand["plaintext_latin"] = decode_runes("".join(index_to_rune(i) for i in cand.get("dec_indices", [])))
+        res["target_input"] = target
+        if file_meta:
+            res.update(file_meta)
+        return Transposition2DResult(res)

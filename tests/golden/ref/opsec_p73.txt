@@ -2,13 +2,13 @@ rc=0
 --stdout--
 
 +--- [OPSEC & SIGNAL TELEMETRY] -------------------------------------------
-| File:            corpus/page_73_solved.md (816 bytes)
+| File:            corpus/page_71_solved.md (901 bytes)
 | Detected Type:   Unknown / Plain Text
 | Steg Target?     False
 | PGP Verdict:     [NO_PGP_BLOCK]
 | Authentic 3301:  False (Official Key: 7A35090F)
-| Shannon Entropy: 5.7546 bits/char (High Entropy? True)
-| Index of Coinc:  0.0468
+| Shannon Entropy: 5.8516 bits/char (High Entropy? True)
+| Index of Coinc:  0.0469
 | Signal Class:    [MIXED_SIGNAL]
 +--------------------------------------------------------------------------
 

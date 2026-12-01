@@ -6,7 +6,36 @@ clause/word reset Vigenère decoders, and scoring integration.
 
 import os
 import sys
+import tempfile
 import unittest
+
+_ISO_TMPDIR = None
+_SAVED_ENV = {}
+
+
+def setUpModule():
+    global _ISO_TMPDIR, _SAVED_ENV
+    _ISO_TMPDIR = tempfile.TemporaryDirectory()
+    _SAVED_ENV = {
+        "TRITHEMIUS_LEDGER_DB": os.environ.get("TRITHEMIUS_LEDGER_DB"),
+        "TRITHEMIUS_BENCH_DIR": os.environ.get("TRITHEMIUS_BENCH_DIR"),
+        "TRITHEMIUS_VAULT_DIR": os.environ.get("TRITHEMIUS_VAULT_DIR"),
+    }
+    os.environ["TRITHEMIUS_LEDGER_DB"] = os.path.join(_ISO_TMPDIR.name, "ledger.sqlite3")
+    os.environ["TRITHEMIUS_BENCH_DIR"] = os.path.join(_ISO_TMPDIR.name, "bench")
+    os.environ["TRITHEMIUS_VAULT_DIR"] = os.path.join(_ISO_TMPDIR.name, "vault")
+
+
+def tearDownModule():
+    global _ISO_TMPDIR
+    for key, val in _SAVED_ENV.items():
+        if val is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = val
+    if _ISO_TMPDIR is not None:
+        _ISO_TMPDIR.cleanup()
+        _ISO_TMPDIR = None
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:

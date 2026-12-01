@@ -218,3 +218,65 @@ class StatusResult(TypedResult):
     corpus_files: int
     pgp_key_id: str
     pgp_fingerprint: str
+
+
+class SkipBeamResult(TypedResult):
+    """Result of anti-repeat skip-aware beam decryption or Plant-and-Recover run."""
+    target_input: str
+    candidates: List[Dict[str, Any]]
+
+
+class HillResult(TypedResult):
+    """Result of GF(29) ciphertext-only Hill/Affine Hill solver."""
+    target_input: str
+    dim: int
+    n_tested_hypotheses: int
+    candidates: List[Dict[str, Any]]
+
+
+class SboxResult(TypedResult):
+    """Result of GF(29) disjoint non-linear S-Box sweep."""
+    target_input: str
+    n_tested_hypotheses: int
+    z_crit: float
+    candidates: List[Dict[str, Any]]
+
+
+class SpectralMascResult(TypedResult):
+    """Result of spectral V-C partition and 5/6-gram Nuhn-Ney beam MASC solver."""
+    target_input: str
+    dec_indices: List[int]
+    score: float
+
+
+class OracleEvalResult(TypedResult):
+    """Result of 5-register statistical oracle evaluation."""
+    target_input: str
+    best_register: Optional[str]
+    best_z_score: float
+    z_crit: float
+    passes_any: bool
+    registers: Dict[str, Any]
+
+
+class StegoDctResult(TypedResult):
+    """Result of JPEG DCT Fridrich OutGuess 0.2, PoV, F5, or text steganalysis."""
+    target: str
+    outguess02: Optional[Dict[str, Any]]
+    pov_jsteg: Optional[Dict[str, Any]]
+    f5_shrinkage: Optional[Dict[str, Any]]
+    text_channels: Optional[Dict[str, Any]]
+
+
+class NistF29Result(TypedResult):
+    """Result of GF(29) matrix rank exact binomial and AR(1) blue-noise spectral suite."""
+    target_input: str
+    matrix_rank: Dict[str, Any]
+    spectral_blue_noise: Dict[str, Any]
+
+
+class Transposition2DResult(TypedResult):
+    """Result of 2D/split route transposition scan."""
+    target_input: str
+    n_tested_hypotheses: int
+    candidates: List[Dict[str, Any]]

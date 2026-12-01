@@ -11,7 +11,36 @@ Tests for Phase 2 (Statistical Rigor) and Phase 3 (Exact Bigram Solver):
 import os
 import sys
 import random
+import tempfile
 import unittest
+
+_ISO_TMPDIR = None
+_SAVED_ENV = {}
+
+
+def setUpModule():
+    global _ISO_TMPDIR, _SAVED_ENV
+    _ISO_TMPDIR = tempfile.TemporaryDirectory()
+    _SAVED_ENV = {
+        "TRITHEMIUS_LEDGER_DB": os.environ.get("TRITHEMIUS_LEDGER_DB"),
+        "TRITHEMIUS_BENCH_DIR": os.environ.get("TRITHEMIUS_BENCH_DIR"),
+        "TRITHEMIUS_VAULT_DIR": os.environ.get("TRITHEMIUS_VAULT_DIR"),
+    }
+    os.environ["TRITHEMIUS_LEDGER_DB"] = os.path.join(_ISO_TMPDIR.name, "ledger.sqlite3")
+    os.environ["TRITHEMIUS_BENCH_DIR"] = os.path.join(_ISO_TMPDIR.name, "bench")
+    os.environ["TRITHEMIUS_VAULT_DIR"] = os.path.join(_ISO_TMPDIR.name, "vault")
+
+
+def tearDownModule():
+    global _ISO_TMPDIR
+    for key, val in _SAVED_ENV.items():
+        if val is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = val
+    if _ISO_TMPDIR is not None:
+        _ISO_TMPDIR.cleanup()
+        _ISO_TMPDIR = None
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
@@ -253,6 +282,25 @@ class TestStatisticalRigor(unittest.TestCase):
         kas_without = taxonomy.kasiski_weighted_gcd(indices, max_period=8, lag_spectrum=None)
         self.assertIsInstance(kas_with, dict)
         self.assertIsInstance(kas_without, dict)
+
+    def test_solvers_ext_lazy_imports_taxonomy_and_counter_step_streams(self):
+        import sys
+        import ciphers.solvers_ext as solvers_ext
+
+        saved_tax = sys.modules.pop("ciphers.taxonomy", None)
+        try:
+            L1, L2, _ = solvers_ext._get_logp_arrays()
+            self.assertEqual(len(L1), 29)
+            self.assertEqual(len(L2), 29)
+        finally:
+            if saved_tax is not None:
+                sys.modules["ciphers.taxonomy"] = saved_tax
+
+        streams = taxonomy._get_deterministic_streams(20)
+        for step in range(1, 6):
+            key = f"COUNTER_STEP_{step}"
+            self.assertIn(key, streams)
+            self.assertEqual(streams[key][:4], [0, step % 29, (2 * step) % 29, (3 * step) % 29])
 
 
 if __name__ == "__main__":

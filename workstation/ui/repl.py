@@ -6,7 +6,7 @@ import importlib.util
 import os
 import sys
 import shlex
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from workstation.core.workstation import CORPUS_DIR
 
@@ -145,11 +145,19 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
     extended_dict = False
     force_retest_cribs = False
     aligned_cribs = True
+    anti_repeat = False
+    hill_dim = 0
+    sbox = False
+    route_2d = False
     crib_limit = None
     top_k = 5
     seed = None
     use_metal = True
     use_ane = True
+    zlead = False
+    mc_mode = "besag_clifford"
+    use_glm = False
+    use_donation_fdr = False
     clean_args: List[str] = []
     i = 0
     while i < len(args):
@@ -175,8 +183,20 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
                 )
                 if err:
                     return None, err
+            elif norm_flag in ("hill-dim", "hilldim"):
+                hill_dim, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=0, desc="a non-negative integer"
+                )
+                if err:
+                    return None, err
             elif has_inline:
                 return None, f"--{norm_flag} does not take a value"
+            elif norm_flag in ("anti-repeat", "antirepeat"):
+                anti_repeat = True
+            elif norm_flag in ("sbox",):
+                sbox = True
+            elif norm_flag in ("route-2d", "route2d"):
+                route_2d = True
             elif norm_flag in ("deep", "d"):
                 deep = True
             elif norm_flag in ("compound", "comp", "c"):
@@ -201,6 +221,14 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
                 use_metal = True
             elif norm_flag in ("ane",):
                 use_ane = True
+            elif norm_flag in ("zlead", "z-lead"):
+                zlead = True
+            elif norm_flag in ("betting-mc",):
+                mc_mode = "betting"
+            elif norm_flag in ("glm",):
+                use_glm = True
+            elif norm_flag in ("fdr",):
+                use_donation_fdr = True
             else:
                 return None, f"unknown option '--{norm_flag}'"
         else:
@@ -217,11 +245,19 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
         "extended_dict": extended_dict,
         "force_retest_cribs": force_retest_cribs,
         "aligned_cribs": aligned_cribs,
+        "anti_repeat": anti_repeat,
+        "hill_dim": hill_dim,
+        "sbox": sbox,
+        "route_2d": route_2d,
         "crib_limit": crib_limit,
         "top_k": top_k,
         "seed": seed,
         "use_metal": use_metal,
         "use_ane": use_ane,
+        "zlead": zlead,
+        "mc_mode": mc_mode,
+        "use_glm": use_glm,
+        "use_donation_fdr": use_donation_fdr,
     }, None
 
 
@@ -273,6 +309,8 @@ def _parse_running_key_scan_args(args: List[str]) -> tuple[Optional[dict], Optio
             pos_page = a
         else:
             return None, f"unexpected positional argument {a!r}"
+    if flag_page is not None and pos_page is not None and flag_page != pos_page:
+        return None, f"conflicting page arguments: {pos_page!r} and --page {flag_page!r}"
     page = flag_page or pos_page
     if not page:
         return None, "missing target page number"
@@ -360,6 +398,110 @@ def _parse_key_sweep_args(args: List[str]) -> tuple[Optional[dict], Optional[str
     }, None
 
 
+def _parse_hill_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
+    if not args:
+        return None, "missing input text or page"
+    dim = 2
+    allow_affine = True
+    phase_all = False
+    top_k = 5
+    clean: List[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("-"):
+            norm_flag, has_inline, inline_val = a.lstrip("-").lower().partition("=")
+            if norm_flag == "dim":
+                dim, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=1, desc="a positive integer"
+                )
+                if err:
+                    return None, err
+            elif norm_flag == "top-k":
+                top_k, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=1, desc="a positive integer"
+                )
+                if err:
+                    return None, err
+            elif norm_flag == "no-affine" and not has_inline:
+                allow_affine = False
+            elif norm_flag == "phase-all" and not has_inline:
+                phase_all = True
+            else:
+                return None, f"unknown option '{a}'"
+        else:
+            clean.append(a)
+    if not clean:
+        return None, "missing input text or page"
+    return {
+        "text": " ".join(clean),
+        "dim": dim,
+        "allow_affine": allow_affine,
+        "phase_all": phase_all,
+        "top_k": top_k,
+    }, None
+
+
+def _parse_sbox_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
+    if not args:
+        return None, "missing input text or page"
+    top_k = 5
+    clean: List[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("-"):
+            norm_flag, has_inline, inline_val = a.lstrip("-").lower().partition("=")
+            if norm_flag == "top-k":
+                top_k, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=1, desc="a positive integer"
+                )
+                if err:
+                    return None, err
+            else:
+                return None, f"unknown option '{a}'"
+        else:
+            clean.append(a)
+    if not clean:
+        return None, "missing input text or page"
+    return {"text": " ".join(clean), "top_k": top_k}, None
+
+
+def _parse_nist_f29_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
+    if not args:
+        return None, "missing input text or page"
+    dim = 4
+    n_perm = 250
+    clean: List[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("-"):
+            norm_flag, has_inline, inline_val = a.lstrip("-").lower().partition("=")
+            if norm_flag == "dim":
+                dim, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=1, desc="a positive integer"
+                )
+                if err:
+                    return None, err
+            elif norm_flag == "perm":
+                n_perm, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=1, desc="a positive integer"
+                )
+                if err:
+                    return None, err
+            else:
+                return None, f"unknown option '{a}'"
+        else:
+            clean.append(a)
+    if not clean:
+        return None, "missing input text or page"
+    return {"text": " ".join(clean), "dim": dim, "n_perm": n_perm}, None
+
+
 def validate_solver_command(command: str) -> Optional[str]:
     """Validate syntax/flags of solver commands before switching TUI tabs. Returns None if valid."""
     try:
@@ -379,7 +521,43 @@ def validate_solver_command(command: str) -> Optional[str]:
     if cmd in ("/key-sweep", "/keysweep"):
         _, err = _parse_key_sweep_args(args)
         return err
+    if cmd == "/hill":
+        _, err = _parse_hill_args(args)
+        return err
+    if cmd == "/sbox":
+        _, err = _parse_sbox_args(args)
+        return err
+    if cmd == "/nist-f29":
+        _, err = _parse_nist_f29_args(args)
+        return err
     return None
+
+
+def _run_recorded_repl(
+    cmd: str,
+    method: str,
+    raw: str,
+    run_fn,
+    print_fn=None,
+    *,
+    target: Optional[str] = None,
+    parameters: Optional[Dict[str, Any]] = None,
+):
+    """Execute a validated REPL cryptanalysis command inside an experiment journal run."""
+    from agents.experiment_journal import record_experiment_run
+
+    with record_experiment_run(
+        entry_point=f"repl:{cmd}",
+        method=method,
+        command=raw.strip(),
+        parameters=parameters,
+        target=target,
+    ) as recorder:
+        res = run_fn()
+        if print_fn is not None:
+            print_fn(res)
+        recorder.finalize_from_result(res)
+        return res
 
 
 def dispatch_repl_command(
@@ -442,8 +620,15 @@ def dispatch_repl_command(
             if not args:
                 print("Usage: /gematria <runes_or_latin_text>")
             else:
-                res = self.run_gematria(" ".join(args))
-                self.print_gematria(res)
+                target = " ".join(args)
+                _run_recorded_repl(
+                    cmd,
+                    "gematria",
+                    raw,
+                    lambda: self.run_gematria(target),
+                    self.print_gematria,
+                    target=target,
+                )
 
         elif cmd == "/atbash":
             usage = "Usage: /atbash <text_or_page> [--shift N]\n"
@@ -476,8 +661,15 @@ def dispatch_repl_command(
                 if not explicit_shift and len(clean_args) == 2 and clean_args[0].isdigit() and clean_args[1].isdigit():
                     shift = int(clean_args.pop())
                 target = " ".join(clean_args)
-                res = self.run_atbash(target, shift=shift)
-                self.print_atbash(res)
+                _run_recorded_repl(
+                    cmd,
+                    "atbash",
+                    raw,
+                    lambda: self.run_atbash(target, shift=shift),
+                    self.print_atbash,
+                    target=target,
+                    parameters={"shift": shift},
+                )
 
         elif cmd == "/vigenere":
             usage = "Usage: /vigenere <enc|dec> <text> <key> [--f-skip] [--skip-indices ...]\n"
@@ -518,8 +710,20 @@ def dispatch_repl_command(
                 if parse_err:
                     print(f"[!] {parse_err}\n{usage}")
                     return None
-                res = self.run_vigenere(mode, text, key, f_skip=f_skip, skip_indices=skips)
-                self.print_vigenere(res)
+                _run_recorded_repl(
+                    cmd,
+                    "vigenere",
+                    raw,
+                    lambda: self.run_vigenere(mode, text, key, f_skip=f_skip, skip_indices=skips),
+                    self.print_vigenere,
+                    target=text,
+                    parameters={
+                        "mode": mode,
+                        "key": key,
+                        "f_skip": f_skip,
+                        "skip_indices": sorted(skips) if skips else None,
+                    },
+                )
 
         elif cmd in ("/totient-stream", "/totient"):
             usage = "Usage: /totient-stream <enc|dec> <text_or_page> [--offset N] [--f-skip] [--skip-indices ...]\n"
@@ -575,16 +779,34 @@ def dispatch_repl_command(
                 if not explicit_offset and len(clean_args) == 2 and clean_args[0].isdigit() and clean_args[1].isdigit():
                     offset = int(clean_args.pop())
                 target = " ".join(clean_args)
-                res = self.run_totient_stream(mode, target, offset=offset, f_skip=f_skip, skip_indices=skips)
-                self.print_totient_stream(res)
+                _run_recorded_repl(
+                    cmd,
+                    cmd.lstrip("/"),
+                    raw,
+                    lambda: self.run_totient_stream(mode, target, offset=offset, f_skip=f_skip, skip_indices=skips),
+                    self.print_totient_stream,
+                    target=target,
+                    parameters={
+                        "mode": mode,
+                        "offset": offset,
+                        "f_skip": f_skip,
+                        "skip_indices": sorted(skips) if skips else None,
+                    },
+                )
 
         elif cmd == "/solve":
             target = args[0] if args else "all"
-            res = self.run_solve(target)
-            self.print_solve(res)
+            _run_recorded_repl(
+                cmd,
+                "solve",
+                raw,
+                lambda: self.run_solve(target),
+                self.print_solve,
+                target=target,
+            )
 
         elif cmd == "/crack":
-            usage = "Usage: /crack <text_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane]\n"
+            usage = "Usage: /crack <text_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane] [--zlead]\n"
             if not args:
                 print(usage)
                 return None
@@ -593,26 +815,40 @@ def dispatch_repl_command(
                 if parse_err:
                     print(f"[!] {parse_err}\n{usage}")
                     return None
-                res = self.run_crack(
-                    parsed["target"],
-                    deep=parsed["deep"],
-                    compound=parsed["compound"],
-                    randomize=parsed["randomize"],
-                    include_rotations=parsed["include_rotations"],
-                    f_skip=parsed["f_skip"],
-                    extended_dict=parsed["extended_dict"],
-                    force_retest_cribs=parsed["force_retest_cribs"],
-                    aligned_cribs=parsed["aligned_cribs"],
-                    crib_limit=parsed["crib_limit"],
-                    top_k=parsed["top_k"],
-                    seed=parsed["seed"],
-                    use_metal=parsed["use_metal"],
-                    use_ane=parsed["use_ane"],
-                    progress_callback=progress_callback,
-                    cancel_event=cancel_event,
+                return _run_recorded_repl(
+                    cmd,
+                    "crack",
+                    raw,
+                    lambda: self.run_crack(
+                        parsed["target"],
+                        deep=parsed["deep"],
+                        compound=parsed["compound"],
+                        randomize=parsed["randomize"],
+                        include_rotations=parsed["include_rotations"],
+                        f_skip=parsed["f_skip"],
+                        extended_dict=parsed["extended_dict"],
+                        force_retest_cribs=parsed["force_retest_cribs"],
+                        aligned_cribs=parsed["aligned_cribs"],
+                        anti_repeat=parsed["anti_repeat"],
+                        hill_dim=parsed["hill_dim"],
+                        sbox=parsed["sbox"],
+                        route_2d=parsed["route_2d"],
+                        crib_limit=parsed["crib_limit"],
+                        top_k=parsed["top_k"],
+                        seed=parsed["seed"],
+                        use_metal=parsed["use_metal"],
+                        use_ane=parsed["use_ane"],
+                        zlead=parsed["zlead"],
+                        mc_mode=parsed["mc_mode"],
+                        use_glm=parsed["use_glm"],
+                        use_donation_fdr=parsed["use_donation_fdr"],
+                        progress_callback=progress_callback,
+                        cancel_event=cancel_event,
+                    ),
+                    self.print_crack,
+                    target=parsed["target"],
+                    parameters={k: v for k, v in parsed.items() if k != "target"},
                 )
-                self.print_crack(res)
-                return res
 
         elif cmd in ("/hardware", "/gpu", "/metal", "/ane"):
             res = self.run_hardware()
@@ -627,8 +863,15 @@ def dispatch_repl_command(
             if not args:
                 print("Usage: /triage <text_or_page>\n")
             else:
-                res = self.run_triage(" ".join(args))
-                self.print_triage(res)
+                target = " ".join(args)
+                _run_recorded_repl(
+                    cmd,
+                    "triage",
+                    raw,
+                    lambda: self.run_triage(target),
+                    self.print_triage,
+                    target=target,
+                )
 
         elif cmd == "/period":
             usage = "Usage: /period <text_or_page> [max_period]\n"
@@ -645,28 +888,55 @@ def dispatch_repl_command(
                 except ValueError:
                     print(f"[!] max_period must be a positive integer (got {args[1]!r})\n{usage}")
                     return None
-            res = self.run_period(target, max_period=max_p)
-            self.print_period(res)
+            _run_recorded_repl(
+                cmd,
+                "period",
+                raw,
+                lambda: self.run_period(target, max_period=max_p),
+                self.print_period,
+                target=target,
+                parameters={"max_period": max_p},
+            )
 
         elif cmd == "/crib":
             if len(args) < 2:
                 print("Usage: /crib <text_or_page> <crib_word>\n")
                 return None
             else:
-                res = self.run_crib(args[0], args[1])
-                self.print_crib(res)
+                _run_recorded_repl(
+                    cmd,
+                    "crib",
+                    raw,
+                    lambda: self.run_crib(args[0], args[1]),
+                    self.print_crib,
+                    target=args[0],
+                    parameters={"crib": args[1]},
+                )
 
         elif cmd == "/opsec":
             if not args:
                 print("Usage: /opsec <text_or_filepath>")
                 return None
             else:
-                res = self.run_opsec(" ".join(args))
-                self.print_opsec(res)
+                target = " ".join(args)
+                _run_recorded_repl(
+                    cmd,
+                    "opsec",
+                    raw,
+                    lambda: self.run_opsec(target),
+                    self.print_opsec,
+                    target=target,
+                )
 
         elif cmd == "/layout":
             target = args[0] if args else "all"
-            self.run_layout(target)
+            _run_recorded_repl(
+                cmd,
+                "layout",
+                raw,
+                lambda: self.run_layout(target),
+                target=target,
+            )
 
         elif cmd == "/organize":
             self.run_organize()
@@ -716,8 +986,15 @@ def dispatch_repl_command(
             if parse_err:
                 print(f"[!] {parse_err}\n{usage}")
                 return None
-            res = self.run_running_key(page, text_file, mode=mode, f_skip=f_skip, offset=offset)
-            self.print_running_key(res)
+            _run_recorded_repl(
+                cmd,
+                "running-key",
+                raw,
+                lambda: self.run_running_key(page, text_file, mode=mode, f_skip=f_skip, offset=offset),
+                self.print_running_key,
+                target=page,
+                parameters={"text_file": text_file, "mode": mode, "f_skip": f_skip, "offset": offset},
+            )
 
         elif cmd == "/running-key-scan":
             usage = "Usage: /running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N] [--force] [--f-skip]\n"
@@ -728,18 +1005,24 @@ def dispatch_repl_command(
             if parse_err:
                 print(f"[!] {parse_err}\n{usage}")
                 return None
-            res = self.run_running_key_scan(
-                parsed["page"],
-                ref_dir=parsed["ref_dir"],
-                step=parsed["step"],
-                top_k=parsed["top_k"],
-                force=parsed["force"],
-                f_skip=parsed["f_skip"],
-                progress_callback=progress_callback,
-                cancel_event=cancel_event,
+            return _run_recorded_repl(
+                cmd,
+                "running-key-scan",
+                raw,
+                lambda: self.run_running_key_scan(
+                    parsed["page"],
+                    ref_dir=parsed["ref_dir"],
+                    step=parsed["step"],
+                    top_k=parsed["top_k"],
+                    force=parsed["force"],
+                    f_skip=parsed["f_skip"],
+                    progress_callback=progress_callback,
+                    cancel_event=cancel_event,
+                ),
+                self.print_running_key_scan,
+                target=parsed["page"],
+                parameters={k: v for k, v in parsed.items() if k != "page"},
             )
-            self.print_running_key_scan(res)
-            return res
 
         elif cmd in ("/key-sweep", "/keysweep"):
             usage = "Usage: /key-sweep <page_or_file> [--wordlist FILE] [--mode sub|add|beaufort] [--period N] [--f-skip] [--rotations] [--variants] [--top-k N] [--force] [--no-metal]\n"
@@ -750,20 +1033,26 @@ def dispatch_repl_command(
             if parse_err:
                 print(f"[!] {parse_err}\n{usage}")
                 return None
-            res = self.run_key_sweep(
-                parsed["target"],
-                wordlist_path=parsed["wordlist_path"],
-                mode=parsed["mode"],
-                period=parsed["period"],
-                f_skip=parsed["f_skip"],
-                include_rotations=parsed["include_rotations"],
-                include_variants=parsed["include_variants"],
-                top_k=parsed["top_k"],
-                force=parsed["force"],
-                use_metal=parsed["use_metal"],
+            return _run_recorded_repl(
+                cmd,
+                cmd.lstrip("/"),
+                raw,
+                lambda: self.run_key_sweep(
+                    parsed["target"],
+                    wordlist_path=parsed["wordlist_path"],
+                    mode=parsed["mode"],
+                    period=parsed["period"],
+                    f_skip=parsed["f_skip"],
+                    include_rotations=parsed["include_rotations"],
+                    include_variants=parsed["include_variants"],
+                    top_k=parsed["top_k"],
+                    force=parsed["force"],
+                    use_metal=parsed["use_metal"],
+                ),
+                self.print_key_sweep,
+                target=parsed["target"],
+                parameters={k: v for k, v in parsed.items() if k != "target"},
             )
-            self.print_key_sweep(res)
-            return res
 
         elif cmd == "/lexicon":
             usage = "Usage: /lexicon [phrases|words|extended|all] [--limit N]\n"
@@ -816,6 +1105,137 @@ def dispatch_repl_command(
 
         elif cmd == "/profile":
             self.run_profile(args[0] if args else None)
+
+        elif cmd == "/hill":
+            usage = "Usage: /hill <text_or_page> [--dim N] [--no-affine] [--phase-all] [--top-k N]\n"
+            parsed_hill, err = _parse_hill_args(args)
+            if err:
+                print(f"[!] {err}\n{usage}")
+                return None
+            _run_recorded_repl(
+                cmd,
+                "hill",
+                raw,
+                lambda: self.run_hill(
+                    parsed_hill["text"],
+                    dim=parsed_hill["dim"],
+                    allow_affine=parsed_hill["allow_affine"],
+                    phase_all=parsed_hill["phase_all"],
+                    top_k=parsed_hill["top_k"],
+                ),
+                self.print_hill,
+                target=parsed_hill["text"],
+                parameters={k: v for k, v in parsed_hill.items() if k != "text"},
+            )
+
+        elif cmd == "/sbox":
+            usage = "Usage: /sbox <text_or_page> [--top-k N]\n"
+            parsed_sbox, err = _parse_sbox_args(args)
+            if err:
+                print(f"[!] {err}\n{usage}")
+                return None
+            _run_recorded_repl(
+                cmd,
+                "sbox",
+                raw,
+                lambda: self.run_sbox(parsed_sbox["text"], top_k=parsed_sbox["top_k"]),
+                self.print_sbox,
+                target=parsed_sbox["text"],
+                parameters={"top_k": parsed_sbox["top_k"]},
+            )
+
+        elif cmd == "/stego-dct":
+            if not args:
+                print("Usage: /stego-dct <filepath> [--no-native] [--incompat]\n")
+                return None
+            prefer_native = True
+            include_incompat = False
+            clean_stego = []
+            for a in args:
+                if a == "--no-native":
+                    prefer_native = False
+                elif a == "--incompat":
+                    include_incompat = True
+                elif a.startswith("-"):
+                    print(f"[!] unknown option '{a}'\nUsage: /stego-dct <filepath> [--no-native] [--incompat]\n")
+                    return None
+                else:
+                    clean_stego.append(a)
+            target_p = clean_stego[0] if clean_stego else ""
+            _run_recorded_repl(
+                cmd,
+                "stego-dct",
+                raw,
+                lambda: self.run_stego_dct(target_p, prefer_native=prefer_native, include_incompat=include_incompat),
+                self.print_stego_dct,
+                target=target_p,
+                parameters={"prefer_native": prefer_native, "include_incompat": include_incompat},
+            )
+
+        elif cmd == "/nist-f29":
+            usage = "Usage: /nist-f29 <text_or_page> [--dim N] [--perm N]\n"
+            parsed_nist, err = _parse_nist_f29_args(args)
+            if err:
+                print(f"[!] {err}\n{usage}")
+                return None
+            _run_recorded_repl(
+                cmd,
+                "nist-f29",
+                raw,
+                lambda: self.run_nist_f29(
+                    parsed_nist["text"],
+                    dim=parsed_nist["dim"],
+                    n_perm=parsed_nist["n_perm"],
+                ),
+                self.print_nist_f29,
+                target=parsed_nist["text"],
+                parameters={"dim": parsed_nist["dim"], "n_perm": parsed_nist["n_perm"]},
+            )
+
+        elif cmd == "/oracle":
+            usage = "Usage: /oracle <text_or_page> [--surrogates N] [--calibrated-controls]\n"
+            if not args:
+                print(usage)
+                return None
+            n_surrogates = 100
+            calibrated_controls = False
+            clean_ora = []
+            i = 0
+            while i < len(args):
+                a = args[i]
+                i += 1
+                if a.startswith("-"):
+                    norm_flag, has_inline, inline_val = a.lstrip("-").lower().partition("=")
+                    if norm_flag == "surrogates":
+                        n_surrogates, i, err = _parse_int_option(
+                            args, i, norm_flag, has_inline, inline_val, min_val=1, desc="a positive integer"
+                        )
+                        if err:
+                            print(f"[!] {err}\n{usage}")
+                            return None
+                    elif has_inline:
+                        print(f"[!] --{norm_flag} does not take a value\n{usage}")
+                        return None
+                    elif norm_flag == "calibrated-controls":
+                        calibrated_controls = True
+                    else:
+                        print(f"[!] unknown option '{a}'\n{usage}")
+                        return None
+                else:
+                    clean_ora.append(a)
+            if not clean_ora:
+                print(usage)
+                return None
+            target = " ".join(clean_ora)
+            _run_recorded_repl(
+                cmd,
+                "oracle",
+                raw,
+                lambda: self.run_oracle(target, n_surrogates=n_surrogates, calibrated_controls=calibrated_controls),
+                self.print_oracle,
+                target=target,
+                parameters={"n_surrogates": n_surrogates, "calibrated_controls": calibrated_controls},
+            )
 
         else:
             print(f"[!] Unknown command '{cmd}'. Type '/help' for command list.")

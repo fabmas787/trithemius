@@ -54,26 +54,37 @@ class SystemService:
         except Exception as e:
             return LedgerResult(error=str(e), page=target)
 
-    def run_profile(self, mode: Optional[str] = None) -> bool:
+    def _is_json_ui(self) -> bool:
+        from workstation.ui.json_renderer import JsonRenderer
+
+        return bool(self.ws and isinstance(getattr(self.ws, "ui", None), JsonRenderer))
+
+    def run_profile(self, mode: Optional[str] = None, quiet: Optional[bool] = None) -> bool:
         """Display or toggle hardware memory profile."""
+        if quiet is None:
+            quiet = self._is_json_ui()
         settings = current_settings()
         low_spec = self.ws.low_spec if self.ws else settings.low_spec
         if not mode:
-            prof = "LOW-SPEC" if low_spec else "STANDARD"
-            print(f"[*] Current Profile: {prof}")
-            print("Usage: /profile <standard|low-spec>")
+            if not quiet:
+                prof = "LOW-SPEC" if low_spec else "STANDARD"
+                print(f"[*] Current Profile: {prof}")
+                print("Usage: /profile <standard|low-spec>")
             return low_spec
         choice = mode.lower().strip()
         if choice in ("low", "low-spec", "lowspec"):
             low_spec = True
             settings.low_spec = True
-            print("[+] Hardware Profile: LOW-SPEC enabled (reduced memory footprint).\n")
+            if not quiet:
+                print("[+] Hardware Profile: LOW-SPEC enabled (reduced memory footprint).\n")
         elif choice in ("standard", "std", "high"):
             low_spec = False
             settings.low_spec = False
-            print("[+] Hardware Profile: STANDARD enabled.\n")
+            if not quiet:
+                print("[+] Hardware Profile: STANDARD enabled.\n")
         else:
-            print("[!] Valid options: /profile standard | /profile low-spec")
+            if not quiet:
+                print("[!] Valid options: /profile standard | /profile low-spec")
         if self.ws:
             self.ws.low_spec = low_spec
         return low_spec
@@ -99,9 +110,13 @@ class SystemService:
         profile: bool = False,
         compare: str = None,
         save_baseline: str = None,
-    ) -> None:
+        quiet: Optional[bool] = None,
+    ) -> dict:
         """Execute microsecond latency benchmark suite and profiling directly from workstation."""
         import scripts.benchmark as bench_module
+
+        if quiet is None:
+            quiet = self._is_json_ui()
         if profile:
             import cProfile, pstats
             pstats_path = bench_module.get_profile_pstats()
@@ -113,10 +128,12 @@ class SystemService:
             bench_module.run_benchmark()
             pr.disable()
             pr.dump_stats(pstats_path)
-            print(f"[+] Saved cProfile stats to: {pstats_path}")
-            print("\n=== Top 20 Hotspots by Cumulative Time ===")
-            ps = pstats.Stats(pr).sort_stats(pstats.SortKey.CUMULATIVE)
-            ps.print_stats(20)
+            if not quiet:
+                print(f"[+] Saved cProfile stats to: {pstats_path}")
+                print("\n=== Top 20 Hotspots by Cumulative Time ===")
+                ps = pstats.Stats(pr).sort_stats(pstats.SortKey.CUMULATIVE)
+                ps.print_stats(20)
+            return {"profiled": True, "profile_pstats": pstats_path}
         else:
             res = bench_module.run_benchmark()
             bench_module.save_history_entry(res)
@@ -125,9 +142,17 @@ class SystemService:
                 baselines = bench_module.load_baselines()
                 if compare in baselines:
                     baseline_data = baselines[compare]["results"]
-                else:
+                elif not quiet:
                     print(f"[!] Warning: baseline '{compare}' not found.")
-            bench_module.print_telemetry_table(res, baseline_results=baseline_data, baseline_name=compare)
+            if not quiet:
+                bench_module.print_telemetry_table(res, baseline_results=baseline_data, baseline_name=compare)
             if save_baseline:
                 bench_module.save_baseline(save_baseline, res)
-                print(f"[+] Saved baseline '{save_baseline}'.")
+                if not quiet:
+                    print(f"[+] Saved baseline '{save_baseline}'.")
+            return {
+                "results": res,
+                "compare": compare,
+                "baseline_found": baseline_data is not None if compare else None,
+                "save_baseline": save_baseline,
+            }

@@ -35,6 +35,14 @@ from workstation.core.results import (
     LexiconResult,
     OpsecResult,
     StatusResult,
+    SkipBeamResult,
+    HillResult,
+    SboxResult,
+    SpectralMascResult,
+    OracleEvalResult,
+    StegoDctResult,
+    NistF29Result,
+    Transposition2DResult,
 )
 from workstation.services.corpus_service import CorpusService
 from workstation.services.system_service import SystemService
@@ -142,8 +150,16 @@ class TerminalWorkstation:
         extended_dict: bool = False,
         force_retest_cribs: bool = False,
         aligned_cribs: bool = True,
+        anti_repeat: bool = False,
+        hill_dim: int = 0,
+        sbox: bool = False,
+        route_2d: bool = False,
         use_metal: bool = True,
         use_ane: bool = True,
+        zlead: bool = False,
+        mc_mode: str = "besag_clifford",
+        use_glm: bool = False,
+        use_donation_fdr: bool = False,
         progress_callback: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
     ) -> CrackResult:
@@ -160,8 +176,16 @@ class TerminalWorkstation:
             extended_dict=extended_dict,
             force_retest_cribs=force_retest_cribs,
             aligned_cribs=aligned_cribs,
+            anti_repeat=anti_repeat,
+            hill_dim=hill_dim,
+            sbox=sbox,
+            route_2d=route_2d,
             use_metal=use_metal,
             use_ane=use_ane,
+            zlead=zlead,
+            mc_mode=mc_mode,
+            use_glm=use_glm,
+            use_donation_fdr=use_donation_fdr,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
         )
@@ -251,6 +275,30 @@ class TerminalWorkstation:
 
     def run_layout(self, target: str = "all") -> Dict[str, Any]:
         return self.ciphers.run_layout(target)
+
+    def run_skip_beam(self, *args: Any, **kwargs: Any) -> SkipBeamResult:
+        return self.ciphers.run_skip_beam(*args, **kwargs)
+
+    def run_hill(self, *args: Any, **kwargs: Any) -> HillResult:
+        return self.ciphers.run_hill(*args, **kwargs)
+
+    def run_sbox(self, *args: Any, **kwargs: Any) -> SboxResult:
+        return self.ciphers.run_sbox(*args, **kwargs)
+
+    def run_spectral_masc(self, *args: Any, **kwargs: Any) -> SpectralMascResult:
+        return self.ciphers.run_spectral_masc(*args, **kwargs)
+
+    def run_oracle(self, *args: Any, **kwargs: Any) -> OracleEvalResult:
+        return self.ciphers.run_oracle(*args, **kwargs)
+
+    def run_stego_dct(self, *args: Any, **kwargs: Any) -> StegoDctResult:
+        return self.ciphers.run_stego_dct(*args, **kwargs)
+
+    def run_nist_f29(self, *args: Any, **kwargs: Any) -> NistF29Result:
+        return self.ciphers.run_nist_f29(*args, **kwargs)
+
+    def run_transposition_2d(self, *args: Any, **kwargs: Any) -> Transposition2DResult:
+        return self.ciphers.run_transposition_2d(*args, **kwargs)
 
     # -------------------------------------------------------------------------
     # Corpus & Document Operations (Delegated to CorpusService)

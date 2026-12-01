@@ -414,9 +414,9 @@ def scan_keystream(
     except Exception:
         miller_madow_entropy = None
     try:
-        from ciphers.al_kindi import kl_divergence_from_english
+        from ciphers.al_kindi import kl_divergence_english
     except Exception:
-        kl_divergence_from_english = None
+        kl_divergence_english = None
 
     # Stage 2 & Stage 3: Multi-metric rescoring & confirmation on Stage-1 survivors only
     rescored: List[Tuple[float, Dict[str, Any]]] = []
@@ -465,7 +465,8 @@ def scan_keystream(
             verdict = "BORDERLINE"
 
         h_mm = round(miller_madow_entropy(rune_str, alphabet_size=M), 4) if miller_madow_entropy else None
-        d_kl = round(kl_divergence_from_english(rune_str), 4) if kl_divergence_from_english else None
+        kl_val = kl_divergence_english(latin_str) if (kl_divergence_english and latin_str) else None
+        d_kl = round(kl_val, 4) if (kl_val is not None and math.isfinite(kl_val)) else None
 
         cand_id = hashlib.sha256(
             f"{source_file}:{mode_norm}:{f_skip}:{offset}:{n_c}".encode("utf-8")

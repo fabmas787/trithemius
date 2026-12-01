@@ -23,6 +23,32 @@ if BASE_DIR not in sys.path:
 
 import agents.ledger as ledger
 
+_ISO_TMPDIR = None
+_SAVED_ENV = {}
+
+
+def setUpModule():
+    global _ISO_TMPDIR, _SAVED_ENV
+    _ISO_TMPDIR = tempfile.TemporaryDirectory()
+    _SAVED_ENV = {
+        "TRITHEMIUS_LEDGER_DB": os.environ.get("TRITHEMIUS_LEDGER_DB"),
+        "TRITHEMIUS_BENCH_DIR": os.environ.get("TRITHEMIUS_BENCH_DIR"),
+    }
+    os.environ["TRITHEMIUS_LEDGER_DB"] = os.path.join(_ISO_TMPDIR.name, "ledger.sqlite3")
+    os.environ["TRITHEMIUS_BENCH_DIR"] = os.path.join(_ISO_TMPDIR.name, "bench")
+
+
+def tearDownModule():
+    global _ISO_TMPDIR
+    for key, val in _SAVED_ENV.items():
+        if val is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = val
+    if _ISO_TMPDIR is not None:
+        _ISO_TMPDIR.cleanup()
+        _ISO_TMPDIR = None
+
 from ciphers.telemetry import (
     CalcStepEvent,
     CandidateEvent,
@@ -156,9 +182,46 @@ class TestSolverTelemetryAndCancellation(unittest.TestCase):
         self.assertTrue(any(p.name.startswith("Triage") for p in phases))
         self.assertTrue(any(p.name.startswith("Canonical Solved") for p in phases))
 
-        # Check calculation steps recorded
+        # Check calculation steps recorded across phases (1, 2, 3, 4, 5, 6, 8, 9, 10)
         calc_steps = [e for e in events if isinstance(e, CalcStepEvent)]
         self.assertGreaterEqual(len(calc_steps), 1)
+        stages = {cs.stage for cs in calc_steps}
+        for prefix in (
+            "Phase 1:",
+            "Phase 2:",
+            "Phase 3:",
+            "Phase 4:",
+            "Phase 5:",
+            "Phase 6:",
+            "Phase 8:",
+            "Phase 9:",
+            "Phase 10:",
+        ):
+            self.assertTrue(any(s.startswith(prefix) for s in stages), f"Missing CalcStepEvent for {prefix}")
+
+    def test_crack_crib_limit_above_100_telemetry(self):
+        events = []
+        # Use a longer aperiodic target so Phase 3 does not early-exit
+        target = "ᛠᛁᚪ᛫ᛋᚣᛗᛞᚣᛋ᛫ᛒᛞᛄᛞ᛫ᛗᛠᛚᛟᚹ᛫ᚱᚫᛞᚳ᛫ᚠᚢᚦᚩᚱᚳ᛫ᚷᚹᚻᚾᛁ"
+        res = crack_liber_primus(
+            target,
+            page_id="test_crib_150",
+            deep=False,
+            crib_limit=150,
+            use_metal=False,
+            use_ane=False,
+            progress_callback=events.append,
+        )
+        self.assertIsInstance(res, dict)
+        p9_calcs = [e for e in events if isinstance(e, CalcStepEvent) and e.stage.startswith("Phase 9:")]
+        self.assertEqual(len(p9_calcs), 1)
+        self.assertEqual(p9_calcs[0].inputs.get("batch"), 150)
+        self.assertIn("Cribs=150", p9_calcs[0].result)
+        p9_progress = [
+            e for e in events
+            if isinstance(e, PhaseEvent) and e.phase_id == 9 and e.status == PhaseStatus.PROGRESS
+        ]
+        self.assertLess(len(p9_progress), 150)
 
         # Check candidate events have calibrated z_score
         cands = [e for e in events if isinstance(e, CandidateEvent)]
@@ -361,6 +424,62 @@ class TestTextualAppHeadless(unittest.IsolatedAsyncioTestCase):
 
             rendered = "\n".join(line.text for line in console.lines)
             self.assertIn("[!]", rendered)
+
+    async def test_zlead_sorts_leaderboard_by_z_score_highest_first(self) -> None:
+        from textual.widgets import DataTable
+        from workstation.core.workstation import TerminalWorkstation
+        from workstation.ui.repl import validate_solver_command
+        from workstation.ui.tui_dashboard import TrithemiusApp
+
+        self.assertIsNone(validate_solver_command("/crack 56 --zlead"))
+
+        ws = TerminalWorkstation()
+        app = TrithemiusApp(workstation=ws)
+
+        async with app.run_test(size=(140, 40)) as pilot:
+            leaderboard = app.query_one("#leaderboard", DataTable)
+
+            # 1. Live streaming in --zlead mode
+            app.leaderboard_sort_by_z = True
+            app._apply_telemetry_event(
+                CandidateEvent("c1", "M1", "K1", -2.10, -3.38, "AAA", z_score=1.50)
+            )
+            app._apply_telemetry_event(
+                CandidateEvent("c2", "M2", "K2", -2.40, -3.38, "BBB", z_score=4.20)
+            )
+            app._apply_telemetry_event(
+                CandidateEvent("c3", "M3", "K3", -1.90, -3.38, "CCC", z_score=None)
+            )
+            # Update c1 to become highest Z-score
+            app._apply_telemetry_event(
+                CandidateUpdateEvent("c1", z_score=6.10, is_significant=True)
+            )
+            await pilot.pause()
+
+            keys_live = [leaderboard.get_row_at(r)[2] for r in range(leaderboard.row_count)]
+            self.assertEqual(keys_live, ["M1", "M2", "M3"])
+
+            # 2. Final summary in --zlead mode vs normal mode
+            summary_payload = {
+                "winner": {"method": "M_SCORE", "key_latin": "KS", "score": -1.5, "plaintext_latin": "WIN"},
+                "zlead": True,
+                "top_candidates": [
+                    {"candidate_id": "a", "method": "M_SCORE", "key_latin": "KS", "score": -1.5, "plaintext_latin": "WIN", "z_score": 1.2},
+                    {"candidate_id": "b", "method": "M_ZHIGH", "key_latin": "KZ", "score": -2.8, "plaintext_latin": "ZWIN", "z_score": 5.4},
+                ],
+            }
+            app._display_crack_summary(summary_payload)
+            await pilot.pause()
+            self.assertEqual(leaderboard.get_row_at(0)[2], "M_ZHIGH")
+            self.assertEqual(leaderboard.get_row_at(1)[2], "M_SCORE")
+
+            # Normal mode preserves original order (fitness score order)
+            app.leaderboard_sort_by_z = False
+            summary_payload["zlead"] = False
+            app._display_crack_summary(summary_payload)
+            await pilot.pause()
+            self.assertEqual(leaderboard.get_row_at(0)[2], "M_SCORE")
+            self.assertEqual(leaderboard.get_row_at(1)[2], "M_ZHIGH")
 
 
 if __name__ == "__main__":

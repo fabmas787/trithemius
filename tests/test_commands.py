@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,34 @@ from workstation.core.workstation import TerminalWorkstation
 from workstation.cli.parser import build_parser
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+_ISO_TMPDIR = None
+_SAVED_ENV = {}
+
+
+def setUpModule():
+    global _ISO_TMPDIR, _SAVED_ENV
+    _ISO_TMPDIR = tempfile.TemporaryDirectory()
+    _SAVED_ENV = {
+        "TRITHEMIUS_LEDGER_DB": os.environ.get("TRITHEMIUS_LEDGER_DB"),
+        "TRITHEMIUS_BENCH_DIR": os.environ.get("TRITHEMIUS_BENCH_DIR"),
+        "TRITHEMIUS_VAULT_DIR": os.environ.get("TRITHEMIUS_VAULT_DIR"),
+    }
+    os.environ["TRITHEMIUS_LEDGER_DB"] = os.path.join(_ISO_TMPDIR.name, "ledger.sqlite3")
+    os.environ["TRITHEMIUS_BENCH_DIR"] = os.path.join(_ISO_TMPDIR.name, "bench")
+    os.environ["TRITHEMIUS_VAULT_DIR"] = os.path.join(_ISO_TMPDIR.name, "vault")
+
+
+def tearDownModule():
+    global _ISO_TMPDIR
+    for key, val in _SAVED_ENV.items():
+        if val is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = val
+    if _ISO_TMPDIR is not None:
+        _ISO_TMPDIR.cleanup()
+        _ISO_TMPDIR = None
 
 
 class TestCommandSpecParity(unittest.TestCase):
@@ -107,6 +136,13 @@ class TestCommandSpecParity(unittest.TestCase):
         self.assertEqual(call.kwargs["top_k"], 3)
         self.assertTrue(call.kwargs["randomize"])
         self.assertTrue(call.kwargs["include_rotations"])
+        self.assertFalse(call.kwargs["zlead"])
+
+        with patch.object(self.ws, "run_crack", return_value={}) as run_crack, \
+                patch.object(self.ws, "print_crack"):
+            dispatch_repl_command(self.ws, "/crack 56 --zlead")
+        self.assertTrue(run_crack.call_args.kwargs["zlead"])
+        self.assertTrue(self.parser.parse_args(["crack", "56", "--zlead"]).zlead)
 
         for bad in ("/crack 56 --top-k 0", "/crack 56 --crib-limit abc", "/crack 56 --top-k",
                     "/crack 56 --crib-limit= 200", "/crack 56 --randomize=false"):
@@ -301,6 +337,14 @@ class TestCommandSpecParity(unittest.TestCase):
             "/running-key-scan 56 --step 0",
             "/crack 56 --bogus-flag",
             "/key-sweep 56 --bogus-flag",
+            "/hill 56 --dim 0",
+            "/hill 56 --top-k 0",
+            "/hill 56 --bogus-flag",
+            "/sbox 56 --top-k 0",
+            "/sbox 56 --bogus-flag",
+            "/nist-f29 56 --dim 0",
+            "/nist-f29 56 --perm 0",
+            "/nist-f29 56 --bogus-flag",
         ]
         for cmd in invalid_repl_cmds:
             with redirect_stdout(io.StringIO()):
@@ -308,7 +352,13 @@ class TestCommandSpecParity(unittest.TestCase):
 
         self.assertIsNotNone(validate_solver_command("/key-sweep 56 --bogus-flag"))
         self.assertIsNotNone(validate_solver_command("/crack 56 --bogus-flag"))
+        self.assertIsNotNone(validate_solver_command("/hill 56 --dim 0"))
+        self.assertIsNotNone(validate_solver_command("/sbox 56 --bogus-flag"))
+        self.assertIsNotNone(validate_solver_command("/nist-f29 56 --perm 0"))
         self.assertIsNone(validate_solver_command("/key-sweep 56 --period 14"))
+        self.assertIsNone(validate_solver_command("/hill 56 --dim 2 --top-k 3 --no-affine"))
+        self.assertIsNone(validate_solver_command("/sbox 56 --top-k 3"))
+        self.assertIsNone(validate_solver_command("/nist-f29 56 --dim 3 --perm 10"))
 
         with tempfile.TemporaryDirectory() as tmp:
             nested_db = os.path.join(tmp, "fresh_nested", "sub", "ledger.sqlite3")

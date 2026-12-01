@@ -147,6 +147,28 @@ class TestPortaNormalization(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(dup_dir, "harvest_copy.md")))
             self.assertTrue(os.path.exists(f1))
 
+    def test_porta_duplicate_collision_and_canonical_skip(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dup_dir = os.path.join(tmpdir, "_duplicates")
+            os.makedirs(dup_dir, exist_ok=True)
+            # Pre-existing file in _duplicates with same basename
+            existing_dup = os.path.join(dup_dir, "harvest_copy.md")
+            with open(existing_dup, "w", encoding="utf-8") as f:
+                f.write("PRIOR BACKUP")
+
+            p_canon = os.path.join(tmpdir, "page_00_runes.md")
+            p_dup = os.path.join(tmpdir, "harvest_copy.md")
+            for p in (p_canon, p_dup):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("WELCOME PILGRIMS ᚹᛖᛚᚳᚩᛗᛖ\n")
+
+            res = porta.organize_corpus(auto_rename=True, corpus_dir=tmpdir, quiet=True)
+            self.assertEqual(res["organized"], 0)
+            self.assertTrue(os.path.exists(p_canon))
+            with open(existing_dup, "r", encoding="utf-8") as f:
+                self.assertEqual(f.read(), "PRIOR BACKUP")
+            self.assertGreaterEqual(len(os.listdir(dup_dir)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

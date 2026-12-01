@@ -73,9 +73,8 @@ CORE_WORDS = {
 _CLEAN_CORPUS_PROSE_FILES: Tuple[str, ...] = (
     "page_00_solved.md",
     "harvest_fandom_page_06.md",
-    "page_56_solved.md",
-    "page_57_solved.md",
-    "page_73_solved.md",
+    "page_71_solved.md",
+    "page_72_solved.md",
     "harvest_wikipedia_Cicada_3301.md",
     "harvest_wikipedia_Steganography.md",
     "harvest_fandom_Liber_Primus.md",
@@ -121,9 +120,27 @@ def _load_clean_lexicon_words() -> Set[str]:
     return words
 
 
-CORE_WORDS_FROZEN: FrozenSet[str] = frozenset(_load_clean_lexicon_words())
-_WORD_LENGTHS: List[int] = sorted({len(w) for w in CORE_WORDS_FROZEN if len(w) >= 3})
-_WORD_LENGTHS_DESC: List[int] = sorted(_WORD_LENGTHS, reverse=True)
+@functools.lru_cache(maxsize=1)
+def _get_core_words() -> Tuple[FrozenSet[str], Tuple[int, ...], Tuple[int, ...]]:
+    core = frozenset(_load_clean_lexicon_words())
+    lengths = tuple(sorted({len(w) for w in core if len(w) >= 3}))
+    return core, lengths, tuple(reversed(lengths))
+
+
+def __getattr__(name: str) -> Any:
+    if name == "CORE_WORDS_FROZEN":
+        return _get_core_words()[0]
+    if name == "_WORD_LENGTHS":
+        return list(_get_core_words()[1])
+    if name == "_WORD_LENGTHS_DESC":
+        return list(_get_core_words()[2])
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> List[str]:
+    return sorted(list(globals().keys()) + ["CORE_WORDS_FROZEN", "_WORD_LENGTHS", "_WORD_LENGTHS_DESC"])
+
+
 _FUTHORC_SEPARATORS: FrozenSet[str] = frozenset({"•", "᛫", "᛬", "᛭"})
 _DIGRAPHS_2CHAR: FrozenSet[str] = frozenset({"TH", "EO", "OE", "AE", "IA", "EA"})
 
@@ -189,8 +206,9 @@ def english_word_ratio(text: str, min_word_len: int = 3) -> float:
     has_spaces = len(raw_tokens) > 1
     tokens = [t for t in raw_tokens if len(t) >= min_word_len]
 
+    core_words, word_lengths, _ = _get_core_words()
     if has_spaces and tokens:
-        hits = sum(1 for t in tokens if t in CORE_WORDS_FROZEN)
+        hits = sum(1 for t in tokens if t in core_words)
         return max(0.0, min(1.0, round(hits / len(tokens), 3)))
 
     # Substring search if unspaced (or all space-separated fragments < min_word_len)
@@ -199,13 +217,13 @@ def english_word_ratio(text: str, min_word_len: int = 3) -> float:
     if not n_clean or n_clean < max(1, min_word_len):
         return 0.0
     covered = bytearray(n_clean)
-    for w_len in _WORD_LENGTHS:
+    for w_len in word_lengths:
         if w_len < min_word_len:
             continue
         if w_len > n_clean:
             break
         for idx in range(n_clean - w_len + 1):
-            if cleaned[idx:idx + w_len] in CORE_WORDS_FROZEN:
+            if cleaned[idx:idx + w_len] in core_words:
                 covered[idx:idx + w_len] = b"\x01" * w_len
     return max(0.0, min(1.0, round(covered.count(1) / n_clean, 3)))
 
@@ -386,7 +404,8 @@ def _normalize_futhorc_token(token: str) -> Set[str]:
 
 def _is_recognized_futhorc_token(token: str) -> bool:
     """Return True if any Futhorc-normalized spelling variant exists in CORE_WORDS_FROZEN."""
-    return bool(_normalized_futhorc_forms(token) & CORE_WORDS_FROZEN)
+    core_words = _get_core_words()[0]
+    return bool(_normalized_futhorc_forms(token) & core_words)
 
 
 def _extract_runic_word_segments(runic_text: str, index_by_rune: Dict[str, int]) -> List[str]:
@@ -474,10 +493,11 @@ def _align_unspaced_latin_to_rune_lengths(
 
 def _extract_non_overlapping_long_words(cleaned: str) -> List[str]:
     """Extract greedy longest-first non-overlapping recognized words (len >= 4) from unspaced text."""
+    core_words, _, word_lengths_desc = _get_core_words()
     n = len(cleaned)
     used = bytearray(n)
     found: List[str] = []
-    for w_len in _WORD_LENGTHS_DESC:
+    for w_len in word_lengths_desc:
         if w_len < 4:
             break
         if w_len > n:
@@ -486,7 +506,7 @@ def _extract_non_overlapping_long_words(cleaned: str) -> List[str]:
             if any(used[idx:idx + w_len]):
                 continue
             sub = cleaned[idx:idx + w_len]
-            if sub in CORE_WORDS_FROZEN:
+            if sub in core_words:
                 used[idx:idx + w_len] = b"\x01" * w_len
                 found.append(sub)
     return found

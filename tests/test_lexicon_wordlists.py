@@ -82,6 +82,22 @@ class TestLexiconWordlists(unittest.TestCase):
         deduped = dedupe_words_by_runes(["TRUTH", "TRVTH", "QUESTION", "CWESTIAN", "SACRED", "ZACRED"])
         self.assertEqual(deduped, ["TRUTH", "QUESTION", "SACRED"])
 
+    def test_import_al_kindi_does_not_build_lexicon_eagerly(self):
+        import subprocess
+        import sys
+        import os
+
+        repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        code = (
+            "import ciphers.lexicon as lx, ciphers.al_kindi as ak; "
+            "assert not lx.LEXICON_INDEX._built, 'FastLexiconIndex built eagerly at import!'; "
+            "assert ak.kl_divergence_english('THE QUICK BROWN FOX') >= 0.0; "
+            "print('OK')"
+        )
+        proc = subprocess.run([sys.executable, "-c", code], cwd=repo_root, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("OK", proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
