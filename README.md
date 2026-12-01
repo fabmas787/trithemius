@@ -38,7 +38,7 @@ Each core module is named after a historical cryptographer, philosopher, or scho
 > **100% Offline & Deterministic Pipeline**: Corpus indexing, cryptanalysis, hardware acceleration, and hypothesis tracking operate completely offline with zero external network dependencies, zero LLM runtime overhead, and deterministic reproducible outputs.
 
 ### Key Components
-1. **`trithemius.py` & `workstation/`** — Unified terminal cryptanalytic workstation featuring an interactive **Textual TUI Dashboard** (`--tui`), a readline **REPL**, direct **CLI subcommands**, and machine-readable **`--json`** output across 27 registered commands (`workstation/commands.py`).
+1. **`trithemius.py` & `workstation/`** — Unified terminal cryptanalytic workstation featuring an interactive **Textual TUI Dashboard** (`--tui`), a readline **REPL**, direct **CLI subcommands**, and machine-readable **`--json`** output across 32 registered commands (`workstation/commands.py`).
 2. **`corpus/`** — Curated Liber Primus rune transcripts (`page_XX_runes.md`), solved page references (`page_XX_solved.md`), page metadata index (`pages_index.json`), and philosophical reference literature (`reference_texts/`).
 3. **`wordlists/`** — Deduplicated uppercase English wordlists (`00_sacred_lexicon.txt`, `01_english_dictionary.txt`, `02_english_ngrams_extra.txt`) totaling **1,248,755** words via `get_extended_dictionary()` for `/key-sweep` and T-table sweeps.
 4. **`scripts/split_master_transcript.py`** — Partitions the master Liber Primus runic transcription into standardized per-page rune files while preserving delimiters.
@@ -48,12 +48,14 @@ Each core module is named after a historical cryptographer, philosopher, or scho
 8. **`scripts/totient_stream.py`** — Standalone encoder/decoder for the Prime Totient Stream Cipher ($\phi(p) = p - 1 \pmod{29}$) with cleartext Fehu pause (`--f-skip`) support.
 9. **`scripts/cryptanalyze_page56.py`** — Exhaustive cascade solver for Page 56 / 73 (offset Euler totients, Pisano orbits in $\mathbb{F}_{29}$, syntactic interrupter Vigenère, and SQLite ledger logging).
 10. **`scripts/benchmark.py`** — Microsecond-precision latency benchmarking, baseline comparison, and `cProfile` hotspot profiling.
-11. **`ciphers/` (27 modules)** — Complete $\text{GF}(29)$ cryptanalysis suite:
+11. **`scripts/export_experiments.py`** — Exports SQLite ledger experiment summaries to the `Trithemius-Knowledge/` Obsidian vault.
+12. **`ciphers/` (39 modules)** — Complete $\text{GF}(29)$ cryptanalysis suite:
     - `agrippa.py`, `kasiski.py`, `al_kindi.py`, `solved_pages.py`, `entropy.py`, `opsec.py`, `zimmermann.py`, `provenance.py`
     - `taxonomy.py` (10-stage automated cascade solver), `solvers_ext.py` (selective Fehu-skip DP, autokey, columnar transposition, rail-fence, MASC simulated annealing, Trithemius progressive/word-reset sweeps)
-    - `unicity.py`, `sprt.py`, `difference.py`, `lagcoinc.py`, `interrupter.py`, `running_key.py`, `affine.py`, `fingerprint.py`, `container.py`, `layout.py`, `lexicon.py`, `keymap.py`, `hash_hunt.py`, `telemetry.py`
+    - `unicity.py`, `sprt.py`, `eprocess.py`, `difference.py`, `lagcoinc.py`, `interrupter.py`, `running_key.py`, `affine.py`, `fingerprint.py`, `container.py`, `layout.py`, `lexicon.py`, `keymap.py`, `hash_hunt.py`, `telemetry.py`
+    - `hill29.py` ($\text{GL}_d(\mathbb{F}_{29})$ Hill/Affine Hill), `spectral_sbox.py`, `spectral_masc.py`, `book_xor.py`, `lattice29.py`, `nist_f29.py`, `oracle_eval.py`, `segmentation.py`, `skip_beam.py`, `transposition_2d.py`, `stego_dct.py` (`stego_dct_native.c`, OutGuess 0.2 / JSteg / F5 JPEG DCT & whitespace steganalysis)
     - **Hardware Acceleration**: `metal_accel.py` (`metal_engine.m`, Apple Silicon Metal GPU), `ane_engine.py` (Apple Neural Engine via CoreML), and `native_accel.py` (`native_engine.c`, Tier-2 C99/clang GIL-free kernels), all with transparent pure-Python/NumPy CPU fallbacks.
-12. **`agents/`** — Bayesian epistemic evidence ledger (`evidence.py`) and persistent SQLite deduplication ledger with compressed `TestedKeySet` bitsets (`ledger.py`).
+13. **`agents/`** — Bayesian epistemic evidence ledger (`evidence.py`), persistent SQLite deduplication ledger with compressed `TestedKeySet` bitsets (`ledger.py`), and Obsidian experiment journal sync (`experiment_journal.py`).
 
 ---
 
@@ -143,7 +145,7 @@ python3 trithemius.py --no-tui       # Launch classic text REPL
 python3 trithemius.py status --json  # Direct CLI with JSON output
 ```
 
-### Workstation Commands (27 Registered Commands)
+### Workstation Commands (32 Registered Commands)
 
 - **Corpus Navigation**:
   - `/page <page_num>`: Inspect metadata, raw Futhorc runes, and English transcription preview for a page (e.g. `/page 56`, `/page 00`, `/page 73`).
@@ -166,6 +168,11 @@ python3 trithemius.py status --json  # Direct CLI with JSON output
   - `/running-key <page> <text_file> [--mode sub|add|beaufort] [--f-skip] [--offset N]`: $\text{GF}(29)$ running-key decryption against reference literature.
   - `/running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N] [--force] [--f-skip]`: Sliding-window scan across all works in `corpus/reference_texts/` with $O(1)$ `batch_digest` deduplication.
   - `/lexicon [phrases|words|extended|all] [--limit N]`: Inspect curated philosophical phrases, master vocabulary, and the extended dictionary.
+  - `/hill <text_filepath_or_page> [--dim N] [--no-affine] [--phase-all] [--top-k N]`: Ciphertext-only projective $\text{GL}_d(\mathbb{F}_{29})$ Hill and Affine Hill solver.
+  - `/sbox <text_filepath_or_page> [--top-k N]`: Disjoint non-linear $\mathbb{F}_{29}$ S-Box sweep (inverse, power, Möbius).
+  - `/stego-dct <filepath> [--no-native]`: Fridrich OutGuess 0.2 JPEG DCT and text whitespace steganalysis.
+  - `/nist-f29 <text_filepath_or_page> [--dim 4] [--perm 200]`: Calibrated $\text{GF}(29)$ matrix-rank binomial and AR(1) blue-noise FFT suite.
+  - `/oracle <text_filepath_or_page> [--surrogates 100]`: 5-register runic statistical oracle (Modern/Archaic English, Latin, Vowel-Dropped, Greek).
 
 - **OpSec, Epistemic Ledger & Telemetry**:
   - `/opsec <target>`: Authenticate Cicada 3301 PGP signature (`7A35090F`), inspect container headers, and compute alphabet-aware Shannon entropy $H(X)$.
@@ -260,7 +267,7 @@ python3 trithemius.py totient-stream dec 71 --f-skip
 
 ## Verification & Regression Test Suite
 
-Run the full unit and integration test suite (**379 tests across 40 test modules**, Python $\ge 3.10$):
+Run the full unit and integration test suite (**494 tests across 59 test modules**, Python $\ge 3.10$):
 ```bash
 python3 -m unittest discover -s tests
 ```
