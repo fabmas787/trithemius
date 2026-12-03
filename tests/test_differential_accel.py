@@ -4,6 +4,7 @@ deduplication fingerprint, and CLI cold-start tests.
 """
 
 import array
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -450,6 +451,308 @@ class TestDifferentialAccel(unittest.TestCase):
             m_res = list(pool.map(lambda _: _load_metal_lib(), range(6)))
         self.assertEqual(len({id(x) for x in n_res if x is not None}), 1 if any(n_res) else 0)
         self.assertEqual(len({id(x) for x in m_res if x is not None}), 1 if any(m_res) else 0)
+
+    def test_native_score_trigram_batch_and_ac_parity(self):
+        from ciphers.native_accel import native_score_trigram_batch
+        from ciphers.taxonomy import (
+            CANONICAL_RUNE_WORDS,
+            INDEX_BY_RUNE,
+            _get_ac_automaton,
+            _get_trigram_flat,
+            score_ngram_and_bonus,
+            score_ngram_raw,
+        )
+
+        rng = random.Random(3301)
+        t_flat = _get_trigram_flat()
+        ac = _get_ac_automaton()
+        long_word = next(w for w in sorted(CANONICAL_RUNE_WORDS) if len(w) >= 5)
+        word_idx = [INDEX_BY_RUNE[c] for c in long_word]
+
+        for seq_len in (1, 2, 3, 17, 62):
+            seqs = [[rng.randint(0, 28) for _ in range(seq_len)] for _ in range(4)]
+            if seq_len == 62:
+                # Repeat the same canonical rune word twice to verify deduplicated lexical bonus
+                rep = list(word_idx) + [0, 1] + list(word_idx)
+                seqs.append((rep + [rng.randint(0, 28) for _ in range(seq_len - len(rep))])[:seq_len])
+                single = list(word_idx) + [0, 1] + [2] * len(word_idx)
+                single_full = (single + seqs[-1][len(single):])[:seq_len]
+                _, bonus_rep, _ = score_ngram_and_bonus(seqs[-1])
+                _, bonus_single, _ = score_ngram_and_bonus(single_full)
+                self.assertGreater(bonus_single, 0.0)
+                self.assertLessEqual(bonus_rep, 0.85)
+
+            flat_bytes = bytes(x for s in seqs for x in s)
+            ac_native = None
+            if is_native_available():
+                raw_native = native_score_trigram_batch(
+                    flat_bytes, seq_len, len(seqs), self.u_flat, self.b_flat, t_flat
+                )
+                self.assertIsNotNone(raw_native)
+                for s, ns in zip(seqs, raw_native):
+                    self.assertAlmostEqual(ns, score_ngram_raw(s), delta=1e-9)
+
+                ac_native = native_score_trigram_batch(
+                    flat_bytes,
+                    seq_len,
+                    len(seqs),
+                    self.u_flat,
+                    self.b_flat,
+                    t_flat,
+                    ac_next=ac["ac_next_py"],
+                    ac_out_off=ac["ac_out_off_py"],
+                    ac_out_words=ac["ac_out_words_py"],
+                    word_weights=ac["word_weights_py"],
+                    num_words=ac["num_words"],
+                )
+                self.assertIsNotNone(ac_native)
+                for s, ns in zip(seqs, ac_native):
+                    _, _, combined = score_ngram_and_bonus(s)
+                    self.assertEqual(round(ns, 4), combined)
+
+            with _env_override(TRITHEMIUS_NO_NATIVE="0"):
+                py_native_scores = [score_ngram_and_bonus(s) for s in seqs]
+            with _env_override(TRITHEMIUS_NO_NATIVE="1"):
+                for idx, s in enumerate(seqs):
+                    tup = score_ngram_and_bonus(s)
+                    self.assertEqual(tup, py_native_scores[idx])
+                    if ac_native is not None:
+                        self.assertEqual(tup[2], round(ac_native[idx], 4))
+
+    def test_masc_sa_delta_fuzz_and_native_parity(self):
+        import numpy as np
+        from ciphers.native_accel import native_masc_sa_kernel
+        from ciphers.solvers_ext import _get_logp_arrays, _masc_sa_delta, solve_masc_z29
+        from ciphers.taxonomy import RUNIC_TRIGRAM_LOGP
+
+        rng = np.random.default_rng(42)
+        c_list = [int(x) for x in rng.integers(0, 29, size=120)]
+        for k in range(0, 24, 2):
+            c_list[k + 1] = c_list[k]
+        c_np = np.asarray(c_list, dtype=np.uint8)
+        n = len(c_np)
+
+        u_arr, b_arr, t_arr = _get_logp_arrays(RUNIC_UNIGRAM_LOGP, RUNIC_BIGRAM_LOGP, RUNIC_TRIGRAM_LOGP)
+        c_uni = np.bincount(c_np, minlength=29).astype(np.float64) / n
+        c_bi = np.zeros((29, 29), dtype=np.float64)
+        np.add.at(c_bi, (c_np[:-1], c_np[1:]), 1.0)
+        c_bi /= max(1, n - 1)
+
+        tri_keys = c_np[:-2].astype(np.int32) * 841 + c_np[1:-1].astype(np.int32) * 29 + c_np[2:].astype(np.int32)
+        uniq_tri, tri_cnt = np.unique(tri_keys, return_counts=True)
+        tri_c1 = (uniq_tri // 841).astype(np.uint8)
+        tri_c2 = ((uniq_tri // 29) % 29).astype(np.uint8)
+        tri_c3 = (uniq_tri % 29).astype(np.uint8)
+        tri_w = tri_cnt.astype(np.float64) / (n - 2)
+        tri_adj_idx = [np.flatnonzero((tri_c1 == s) | (tri_c2 == s) | (tri_c3 == s)) for s in range(29)]
+        other_mask = np.ones(29, dtype=bool)
+
+        def _exact_obj(dmap, w_u, w_b, w_t, use_tri, entropy_reg=0.0, h_target=4.0):
+            val = w_u * float(np.dot(c_uni, u_arr[dmap]))
+            val += w_b * float(np.sum(c_bi * b_arr[dmap[:, None], dmap[None, :]]))
+            if use_tri:
+                val += w_t * float(np.dot(tri_w, t_arr[dmap[tri_c1], dmap[tri_c2], dmap[tri_c3]]))
+            if entropy_reg > 0.0:
+                p_emp = np.zeros(29, dtype=np.float64)
+                np.add.at(p_emp, dmap, c_uni)
+                nz = p_emp > 0.0
+                h_emp = -float(np.sum(p_emp[nz] * np.log2(p_emp[nz])))
+                val -= entropy_reg * max(0.0, h_target - h_emp)
+            return val
+
+        for use_tri in (False, True):
+            w_u, w_b, w_t = (0.25, 0.45, 0.30) if use_tri else (0.30, 0.70, 0.0)
+            cur_map = rng.permutation(29).astype(np.uint8)
+            cur_val = _exact_obj(cur_map, w_u, w_b, w_t, use_tri)
+            for step in range(1000):
+                a = 0 if step % 10 == 0 else int(rng.integers(0, 29))
+                b = int(rng.integers(0, 28))
+                if b >= a:
+                    b += 1
+                delta_inc = _masc_sa_delta(
+                    cur_map, a, b, c_uni, c_bi, u_arr, b_arr, w_u, w_b, w_t, other_mask,
+                    tri_c1 if use_tri else None,
+                    tri_c2 if use_tri else None,
+                    tri_c3 if use_tri else None,
+                    tri_w if use_tri else None,
+                    t_arr if use_tri else None,
+                    tri_adj_idx if use_tri else None,
+                )
+                swapped = cur_map.copy()
+                swapped[a], swapped[b] = swapped[b], swapped[a]
+                new_val = _exact_obj(swapped, w_u, w_b, w_t, use_tri)
+                self.assertLess(abs(delta_inc - (new_val - cur_val)), 1e-12)
+                if step % 3 == 0:
+                    cur_map = swapped
+                    cur_val = new_val
+
+        if is_native_available():
+            h_target = min(4.18, 4.18 - 28.0 / (2.0 * n * math.log(2.0)))
+            init_map = np.arange(29, dtype=np.uint8)
+            native_out = native_masc_sa_kernel(
+                c_uni, c_bi.ravel(), tri_c1, tri_c2, tri_c3, tri_w,
+                u_arr, b_arr.ravel(), t_arr.ravel(), 0.25, 0.45, 0.30,
+                0.15, h_target, init_map, 300, 0.15, 0.002, 3301,
+            )
+            self.assertIsNotNone(native_out)
+            best_val, best_map = native_out
+            self.assertEqual(sorted(best_map), list(range(29)))
+            exact_best = _exact_obj(np.asarray(best_map, dtype=np.uint8), 0.25, 0.45, 0.30, True, 0.15, h_target)
+            self.assertAlmostEqual(best_val, exact_best, delta=1e-9)
+
+        with _env_override(TRITHEMIUS_NO_NATIVE="0"):
+            res_native = solve_masc_z29(
+                c_list, ["DIVINITY"], RUNIC_UNIGRAM_LOGP, RUNIC_BIGRAM_LOGP, RUNIC_TRIGRAM_LOGP,
+                restarts=2, steps=150, seed=77,
+            )
+        with _env_override(TRITHEMIUS_NO_NATIVE="1"):
+            res_py = solve_masc_z29(
+                c_list, ["DIVINITY"], RUNIC_UNIGRAM_LOGP, RUNIC_BIGRAM_LOGP, RUNIC_TRIGRAM_LOGP,
+                restarts=2, steps=150, seed=77,
+            )
+        self.assertGreater(len(res_native), 0)
+        self.assertGreater(len(res_py), 0)
+        for r in res_native + res_py:
+            self.assertEqual(sorted(r["key_shifts"]), list(range(29)))
+
+    def test_metal_score_keys_batch_zero_copy_and_fallback(self):
+        import numpy as np
+        from ciphers.metal_accel import metal_score_keys_batch
+
+        rng = np.random.default_rng(7)
+        period = 12
+        t_table = rng.uniform(-5.0, -1.0, size=(period, 29)).astype(np.float32)
+
+        self.assertEqual(metal_score_keys_batch(t_table, [], period), [])
+        self.assertEqual(metal_score_keys_batch(t_table, np.empty((0, period), dtype=np.uint8), period), [])
+        self.assertEqual(metal_score_keys_batch(t_table, [[1, 2], [3, 4]], 0), [0.0, 0.0])
+        self.assertEqual(metal_score_keys_batch(t_table, [[1, 2], [3, 4]], -3), [0.0, 0.0])
+
+        base_mod = rng.integers(0, 29, size=(16, period), dtype=np.uint8)
+        base_unmod = base_mod + 29 * rng.integers(0, 4, size=(16, period), dtype=np.uint8)
+        short_keys = rng.integers(0, 29, size=(8, 5), dtype=np.uint8)
+        long_keys = rng.integers(0, 29, size=(8, 19), dtype=np.uint8)
+
+        cases = [
+            (base_mod, True),
+            (base_unmod, False),
+            (base_mod[::2], True),
+            (base_unmod[::2], False),
+            (base_mod[:, ::2], True),
+            (short_keys, True),
+            (long_keys, True),
+        ]
+        for keys_arr, mod29 in cases:
+            with _env_override(TRITHEMIUS_NO_METAL="1"):
+                cpu_scores = metal_score_keys_batch(t_table, keys_arr, period, already_mod29=mod29)
+            with _env_override(TRITHEMIUS_NO_METAL=None):
+                metal_scores = metal_score_keys_batch(t_table, keys_arr, period, already_mod29=mod29)
+            self.assertEqual(len(cpu_scores), len(keys_arr))
+            self.assertEqual(len(metal_scores), len(keys_arr))
+            for cs, ms in zip(cpu_scores, metal_scores):
+                self.assertAlmostEqual(cs, ms, delta=1e-3)
+
+    def test_surrogate_shuffle_test_batched_parity(self):
+        from ciphers.taxonomy import SurrogateTestResult, surrogate_shuffle_test
+
+        rng = random.Random(3301)
+        indices = [rng.randint(0, 28) for _ in range(40)]
+        ext_indices = [-1, -2, 256, 300] + indices[4:]
+        norm_indices = [x % 29 for x in ext_indices]
+
+        for seq_mode in (False, True):
+            with _env_override(TRITHEMIUS_NO_NATIVE="0"):
+                res_nat = surrogate_shuffle_test(
+                    indices, -4.5, n_shuffles=20, sequential=seq_mode, h=5, n_max=30,
+                    seed=123, mc_mode="besag_clifford",
+                )
+            with _env_override(TRITHEMIUS_NO_NATIVE="1"):
+                res_py = surrogate_shuffle_test(
+                    indices, -4.5, n_shuffles=20, sequential=seq_mode, h=5, n_max=30,
+                    seed=123, mc_mode="besag_clifford",
+                )
+            for res in (res_nat, res_py):
+                self.assertIsInstance(res, SurrogateTestResult)
+                self.assertTrue(math.isfinite(res.mean_null))
+                self.assertTrue(math.isfinite(res.std_null))
+                self.assertTrue(math.isfinite(res.z_score))
+                self.assertGreater(res.p_value, 0.0)
+                self.assertLessEqual(res.p_value, 1.0)
+                self.assertGreaterEqual(res.p_adj + 1e-6, res.p_value)
+                self.assertGreater(res.e_value, 0.0)
+                self.assertGreater(res.e_value_adj, 0.0)
+                self.assertGreaterEqual(res.z_crit, 4.0)
+                self.assertTrue(bool(res.stop_reason))
+                if seq_mode:
+                    self.assertLessEqual(res.trials, 30)
+                else:
+                    self.assertEqual(res.trials, 20)
+            self.assertAlmostEqual(res_nat.mean_null, res_py.mean_null, delta=0.25)
+
+        for flag in ("0", "1"):
+            with _env_override(TRITHEMIUS_NO_NATIVE=flag):
+                r_ext = surrogate_shuffle_test(ext_indices, -4.5, n_shuffles=12, seed=99)
+                r_norm = surrogate_shuffle_test(norm_indices, -4.5, n_shuffles=12, seed=99)
+                self.assertEqual(r_ext.trials, r_norm.trials)
+                self.assertAlmostEqual(r_ext.mean_null, r_norm.mean_null, delta=1e-9 if flag == "0" else 0.25)
+
+    def test_no_numpy_isolated_subprocess_fallback(self):
+        base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        script = (
+            "import sys; sys.modules['numpy'] = None; "
+            "from ciphers.metal_accel import metal_score_keys_batch; "
+            "from ciphers.native_accel import native_score_trigram_batch; "
+            "from ciphers.taxonomy import ("
+            "  RUNIC_UNIGRAM_LOGP, RUNIC_BIGRAM_LOGP, _get_trigram_flat, _get_ac_automaton, "
+            "  score_ngram_and_bonus, surrogate_shuffle_test, SurrogateTestResult"
+            "); "
+            "t_table = [[float((i + j) % 7) * -0.5 for j in range(29)] for i in range(6)]; "
+            "m_res = metal_score_keys_batch(t_table, [[0, 1, 2], [29, 30, 31], []], 6); "
+            "assert len(m_res) == 3 and m_res[0] == m_res[1] and m_res[2] == 0.0, m_res; "
+            "assert metal_score_keys_batch(t_table, [[0, 1]], 0) == [0.0]; "
+            "seq = [i % 29 for i in range(20)]; "
+            "raw_ng, lex_b, comb = score_ngram_and_bonus(seq); "
+            "assert abs(comb - (raw_ng + lex_b)) <= 1e-4; "
+            "u_f = list(RUNIC_UNIGRAM_LOGP); "
+            "b_f = [v for row in RUNIC_BIGRAM_LOGP for v in row]; "
+            "t_f = _get_trigram_flat(); ac = _get_ac_automaton(); "
+            "n_res = native_score_trigram_batch("
+            "  bytes(seq), 20, 1, u_f, b_f, t_f, "
+            "  ac_next=ac['ac_next_py'], ac_out_off=ac['ac_out_off_py'], "
+            "  ac_out_words=ac['ac_out_words_py'], word_weights=ac['word_weights_py'], "
+            "  num_words=ac['num_words']"
+            "); "
+            "assert n_res is None or round(n_res[0], 4) == comb, (n_res, comb); "
+            "sr1 = surrogate_shuffle_test(seq, -4.5, n_shuffles=8, seed=11); "
+            "sr2 = surrogate_shuffle_test(seq, -4.5, sequential=True, h=3, n_max=12, seed=11); "
+            "assert isinstance(sr1, SurrogateTestResult) and sr1.trials == 8; "
+            "assert isinstance(sr2, SurrogateTestResult) and sr2.trials <= 12;"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=base_dir,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+
+
+@contextmanager
+def _env_override(**overrides):
+    saved = {k: os.environ.get(k) for k in overrides}
+    try:
+        for k, v in overrides.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        yield
+    finally:
+        for k, old in saved.items():
+            if old is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = old
 
 
 if __name__ == "__main__":
