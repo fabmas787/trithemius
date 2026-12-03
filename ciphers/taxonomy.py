@@ -14,7 +14,8 @@ structure over the GF(29) linear channel:
 10. Automatic Deduplication & Ledger Persistence via agents/ledger.py
 """
 
-from collections import Counter
+from collections import Counter, deque
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -195,6 +196,7 @@ except ImportError:
 try:
     from ciphers.native_accel import (
         is_native_available,
+        native_score_trigram_batch,
         native_score_z29_batch,
         native_rk_scan_z29,
     )
@@ -202,11 +204,13 @@ except ImportError:
     try:
         from native_accel import (
             is_native_available,
+            native_score_trigram_batch,
             native_score_z29_batch,
             native_rk_scan_z29,
         )
     except ImportError:
         is_native_available = lambda: False
+        native_score_trigram_batch = None
         native_score_z29_batch = None
         native_rk_scan_z29 = None
 
@@ -523,7 +527,7 @@ def score_unigram(indices: List[int]) -> float:
     """Average unigram log-likelihood per rune under calibrated model."""
     if not indices:
         return -999.0
-    if RUNIC_UNIGRAM_NP is not None and len(indices) >= 16:
+    if np is not None and RUNIC_UNIGRAM_NP is not None and len(indices) >= 16:
         arr = np.asarray(indices, dtype=np.int64) % M
         return float(RUNIC_UNIGRAM_NP[arr].mean())
     return sum(RUNIC_UNIGRAM_LOGP[i % M] for i in indices) / len(indices)
@@ -534,7 +538,7 @@ def score_bigram(indices: List[int]) -> float:
     n = len(indices)
     if n < 2:
         return score_unigram(indices)
-    if RUNIC_BIGRAM_NP is not None and n >= 16:
+    if np is not None and RUNIC_BIGRAM_NP is not None and n >= 16:
         arr = np.asarray(indices, dtype=np.int64) % M
         return float(RUNIC_BIGRAM_NP[arr[:-1], arr[1:]].mean())
     total = sum(RUNIC_BIGRAM_LOGP[indices[i] % M][indices[i + 1] % M] for i in range(n - 1))
@@ -546,7 +550,7 @@ def score_trigram(indices: List[int]) -> float:
     n = len(indices)
     if n < 3:
         return score_bigram(indices)
-    if RUNIC_TRIGRAM_NP is not None and n >= 16:
+    if np is not None and RUNIC_TRIGRAM_NP is not None and n >= 16:
         arr = np.asarray(indices, dtype=np.int64) % M
         return float(RUNIC_TRIGRAM_NP[arr[:-2], arr[1:-1], arr[2:]].mean())
     total = sum(
@@ -556,12 +560,161 @@ def score_trigram(indices: List[int]) -> float:
     return total / (n - 2)
 
 
+@lru_cache(maxsize=1)
+def _get_trigram_flat() -> Union[List[float], Any]:
+    """Lazily flatten the 29x29x29 trigram table for native batch scoring."""
+    if np is not None and RUNIC_TRIGRAM_NP is not None:
+        return np.ascontiguousarray(RUNIC_TRIGRAM_NP, dtype=np.float64).ravel()
+    return [v for plane in RUNIC_TRIGRAM_LOGP for row in plane for v in row]
+
+
+@lru_cache(maxsize=1)
+def _get_ac_automaton() -> Dict[str, Any]:
+    """Lazily build and cache the Aho-Corasick DFA over Z_29 for canonical rune words (len >= 3)."""
+    words = sorted(w for w in CANONICAL_RUNE_WORDS if len(w) >= 3)
+    num_words = len(words)
+    if num_words == 0:
+        return {
+            "num_words": 0,
+            "ac_next_py": (0,) * M,
+            "ac_out_off_py": (0, 0),
+            "ac_out_words_py": (),
+            "word_weights_py": (),
+            "ac_next_np": None,
+            "ac_out_off_np": None,
+            "ac_out_words_np": None,
+            "word_weights_np": None,
+        }
+
+    next_table: List[List[int]] = [[-1] * M]
+    out_lists: List[List[int]] = [[]]
+
+    for wid, w in enumerate(words):
+        state = 0
+        for ch in w:
+            sym = INDEX_BY_RUNE[ch]
+            nxt = next_table[state][sym]
+            if nxt == -1:
+                nxt = len(next_table)
+                next_table[state][sym] = nxt
+                next_table.append([-1] * M)
+                out_lists.append([])
+            state = nxt
+        out_lists[state].append(wid)
+
+    num_states = len(next_table)
+    fail = [0] * num_states
+    q: deque = deque()
+    for sym in range(M):
+        nxt = next_table[0][sym]
+        if nxt == -1:
+            next_table[0][sym] = 0
+        else:
+            fail[nxt] = 0
+            q.append(nxt)
+
+    while q:
+        u = q.popleft()
+        f = fail[u]
+        row_u = next_table[u]
+        row_f = next_table[f]
+        for sym in range(M):
+            v = row_u[sym]
+            if v != -1:
+                fv = row_f[sym]
+                fail[v] = fv
+                if out_lists[fv]:
+                    seen_out = set(out_lists[v])
+                    for wid in out_lists[fv]:
+                        if wid not in seen_out:
+                            out_lists[v].append(wid)
+                            seen_out.add(wid)
+                q.append(v)
+            else:
+                row_u[sym] = row_f[sym]
+
+    ac_next_py = tuple(v for row in next_table for v in row)
+    ac_out_off_list = [0]
+    ac_out_words_list: List[int] = []
+    for lst in out_lists:
+        ac_out_words_list.extend(lst)
+        ac_out_off_list.append(len(ac_out_words_list))
+
+    ac_out_off_py = tuple(ac_out_off_list)
+    ac_out_words_py = tuple(ac_out_words_list)
+    word_weights_py = tuple(float(len(w)) for w in words)
+
+    if np is not None:
+        ac_next_np = np.asarray(ac_next_py, dtype=np.int32)
+        ac_out_off_np = np.asarray(ac_out_off_py, dtype=np.int32)
+        ac_out_words_np = np.asarray(ac_out_words_py, dtype=np.int32)
+        word_weights_np = np.asarray(word_weights_py, dtype=np.float64)
+    else:
+        ac_next_np = None
+        ac_out_off_np = None
+        ac_out_words_np = None
+        word_weights_np = None
+
+    return {
+        "num_words": num_words,
+        "ac_next_py": ac_next_py,
+        "ac_out_off_py": ac_out_off_py,
+        "ac_out_words_py": ac_out_words_py,
+        "word_weights_py": word_weights_py,
+        "ac_next_np": ac_next_np,
+        "ac_out_off_np": ac_out_off_np,
+        "ac_out_words_np": ac_out_words_np,
+        "word_weights_np": word_weights_np,
+    }
+
+
+def _ac_scan_indices(indices: Sequence[int]) -> Tuple[int, float]:
+    """Scan an integer Z_29 index sequence with the cached Aho-Corasick DFA."""
+    ac = _get_ac_automaton()
+    num_words = ac["num_words"]
+    if num_words == 0 or not indices:
+        return 0, 0.0
+    ac_next = ac["ac_next_py"]
+    ac_out_off = ac["ac_out_off_py"]
+    ac_out_words = ac["ac_out_words_py"]
+    word_weights = ac["word_weights_py"]
+    seen = [False] * num_words
+    state = 0
+    matched_chars = 0
+    canon_bonus = 0.0
+    for raw_idx in indices:
+        state = ac_next[state * M + (raw_idx % M)]
+        o0 = ac_out_off[state]
+        o1 = ac_out_off[state + 1]
+        if o0 < o1:
+            for k in range(o0, o1):
+                wid = ac_out_words[k]
+                if not seen[wid]:
+                    seen[wid] = True
+                    wlen = word_weights[wid]
+                    matched_chars += int(wlen)
+                    canon_bonus += 0.15 * (wlen / 4.0)
+    return matched_chars, canon_bonus
+
+
 def score_ngram_raw(indices: Sequence[int]) -> float:
     """Pure statistical n-gram log-likelihood (0.25*u + 0.45*b + 0.30*t) without lexical bonus."""
     n = len(indices)
     if n == 0:
         return -999.0
-    idx_list = list(indices)
+    if (
+        np is not None
+        and n >= 16
+        and RUNIC_UNIGRAM_NP is not None
+        and RUNIC_BIGRAM_NP is not None
+        and RUNIC_TRIGRAM_NP is not None
+    ):
+        arr = np.asarray(indices, dtype=np.int64) % M
+        u_score = float(RUNIC_UNIGRAM_NP[arr].mean())
+        b_score = float(RUNIC_BIGRAM_NP[arr[:-1], arr[1:]].mean())
+        t_score = float(RUNIC_TRIGRAM_NP[arr[:-2], arr[1:-1], arr[2:]].mean())
+        return 0.25 * u_score + 0.45 * b_score + 0.30 * t_score
+    idx_list = indices if isinstance(indices, list) else list(indices)
     u_score = score_unigram(idx_list)
     if n < 2:
         return u_score
@@ -577,15 +730,8 @@ def score_ngram_and_bonus(indices: Sequence[int]) -> Tuple[float, float, float]:
     n = len(indices)
     if n == 0:
         return -999.0, 0.0, -999.0
-    idx_list = list(indices)
-    raw_ng = score_ngram_raw(idx_list)
-    rune_str = indices_to_runes(idx_list)
-    matched_chars = 0
-    canon_bonus = 0.0
-    for w in CANONICAL_RUNE_WORDS:
-        if len(w) >= 3 and w in rune_str:
-            matched_chars += len(w)
-            canon_bonus += 0.15 * (len(w) / 4.0)
+    raw_ng = score_ngram_raw(indices)
+    matched_chars, canon_bonus = _ac_scan_indices(indices)
     coverage_bonus = min(0.35, 0.5 * (matched_chars / max(1, n)))
     lex_bonus = min(0.85, coverage_bonus + min(0.65, canon_bonus))
     return round(raw_ng, 4), round(lex_bonus, 4), round(raw_ng + lex_bonus, 4)
@@ -1105,9 +1251,9 @@ def hill_climbing_coupled(
                 cand_vals = [v for v in range(M) if v != original_val]
                 k_mat = np.tile(np.asarray(current_key, dtype=np.int64), (len(cand_vals), 1))
                 k_mat[:, col] = cand_vals
-                dec_mat = ((idx_np[None, :] - k_mat[:, pos_mod]) % M).astype(np.uint8)
+                dec_mat = np.ascontiguousarray((idx_np[None, :] - k_mat[:, pos_mod]) % M, dtype=np.uint8)
                 batch_scores = native_score_z29_batch(
-                    dec_mat.tobytes(), n, len(cand_vals), _UNIGRAM_FLAT, _BIGRAM_FLAT
+                    dec_mat, n, len(cand_vals), _UNIGRAM_FLAT, _BIGRAM_FLAT
                 )
                 if batch_scores:
                     best_i = max(range(len(batch_scores)), key=lambda i: batch_scores[i])
@@ -1678,23 +1824,42 @@ def score_dictionary_keys_t_table(
     Supports both raw shift lists (List[int]) and rich key variant dictionaries.
     """
     m = len(t_table)
-    if m == 0 or not candidate_keys:
+    if m == 0 or len(candidate_keys) == 0:
         return []
     if np is not None and len(candidate_keys) >= 64:
         tbl_np = np.asarray(t_table, dtype=np.float64)
         ar_m = np.arange(m, dtype=np.int64)
-        valid_keys: List[Any] = []
-        mat_rows: List[List[int]] = []
-        for key in candidate_keys:
-            shifts = key["shifts"] if isinstance(key, dict) else key
-            k_len = len(shifts)
+        valid_keys: Any = None
+        mat: Any = None
+        if isinstance(candidate_keys, np.ndarray) and candidate_keys.ndim == 2:
+            k_len = candidate_keys.shape[1]
             if k_len == 0:
-                continue
-            valid_keys.append(key)
-            mat_rows.append([shifts[i % k_len] % M for i in range(m)])
-        if not valid_keys:
-            return []
-        mat = np.asarray(mat_rows, dtype=np.int64)
+                return []
+            valid_keys = candidate_keys
+            arr = np.asarray(candidate_keys, dtype=np.int64) % M
+            mat = arr if k_len == m else arr[:, ar_m % k_len]
+        elif not isinstance(candidate_keys[0], dict):
+            k0_len = len(candidate_keys[0])
+            if k0_len > 0 and all(len(k) == k0_len for k in candidate_keys):
+                valid_keys = candidate_keys
+                arr = np.asarray(candidate_keys, dtype=np.int64) % M
+                mat = arr if k0_len == m else arr[:, ar_m % k0_len]
+
+        if mat is None:
+            valid_keys_list: List[Any] = []
+            mat_rows: List[List[int]] = []
+            for key in candidate_keys:
+                shifts = key["shifts"] if isinstance(key, dict) else key
+                k_len = len(shifts)
+                if k_len == 0:
+                    continue
+                valid_keys_list.append(key)
+                mat_rows.append([shifts[i % k_len] % M for i in range(m)])
+            if not valid_keys_list:
+                return []
+            valid_keys = valid_keys_list
+            mat = np.asarray(mat_rows, dtype=np.int64)
+
         means = tbl_np[ar_m[None, :], mat].mean(axis=1)
         order = np.argsort(-means)
         return [(valid_keys[int(idx)], round(float(means[int(idx)]), 4)) for idx in order]
@@ -1850,7 +2015,7 @@ def _score_dictionary_natural_buckets(
                     and metal_score_keys_batch is not None
                     and is_metal_available()
                 ):
-                    sc_list = metal_score_keys_batch(norm_tbl, rolled.tolist(), L)
+                    sc_list = metal_score_keys_batch(norm_tbl, rolled, L, already_mod29=True)
                     sc = np.asarray(sc_list, dtype=np.float64)
                 else:
                     sc = tbl_np[ar_L[None, :], rolled.astype(np.int64)].mean(axis=1)
@@ -2665,6 +2830,70 @@ def surrogate_shuffle_test(
         null_scores.append(s)
         return s
 
+    use_native_batch = (
+        np is not None
+        and native_score_trigram_batch is not None
+        and is_native_available()
+    )
+    _batch_ctx: Optional[Tuple[Any, Any, Any, Any, Any, Any, int, Any, Any]] = None
+
+    def _draw_batch(batch_k: int) -> Optional[List[float]]:
+        nonlocal _batch_ctx
+        if not use_native_batch or batch_k <= 0:
+            return None
+        if _batch_ctx is None:
+            trigram_flat = _get_trigram_flat()
+            ac = _get_ac_automaton()
+            base_arr = np.asarray(indices, dtype=np.uint8) % M
+            np_rng = np.random.default_rng(seed if seed is not None else 3301)
+            _batch_ctx = (
+                trigram_flat,
+                ac["ac_next_np"],
+                ac["ac_out_off_np"],
+                ac["ac_out_words_np"],
+                ac["word_weights_np"],
+                ac["num_words"],
+                base_arr,
+                np_rng,
+            )
+        (
+            trigram_flat,
+            ac_next_np,
+            ac_out_off_np,
+            ac_out_words_np,
+            word_weights_np,
+            num_words,
+            base_arr,
+            np_rng,
+        ) = _batch_ctx
+        rows = np.ascontiguousarray(
+            np_rng.permuted(np.broadcast_to(base_arr, (batch_k, n)), axis=1),
+            dtype=np.uint8,
+        )
+        if preserve_doublets:
+            dbl_counts = np.sum(rows[:, :-1] == rows[:, 1:], axis=1)
+            bad_idx = np.nonzero(dbl_counts > max_allowed_doublets)[0]
+            for bi in bad_idx:
+                row_list = rows[int(bi)].tolist()
+                _repair_doublet_excess(row_list, max_allowed_doublets, rng)
+                rows[int(bi)] = row_list
+        raw_scores = native_score_trigram_batch(
+            rows,
+            n,
+            batch_k,
+            _UNIGRAM_FLAT,
+            _BIGRAM_FLAT,
+            trigram_flat,
+            ac_next=ac_next_np,
+            ac_out_off=ac_out_off_np,
+            ac_out_words=ac_out_words_np,
+            word_weights=word_weights_np,
+            num_words=num_words,
+        )
+        if raw_scores is None:
+            return None
+        return [round(float(s), 4) for s in raw_scores]
+
     anytime_p_val = 1.0
     stop_reason = "completed"
     if sequential and mc_mode == "betting":
@@ -2684,21 +2913,34 @@ def surrogate_shuffle_test(
     elif sequential:
         exceedances = 0
         total_trials = 0
-        for l in range(1, n_max + 1):
+        while total_trials < n_max and exceedances < h:
             if cancel_event is not None and cancel_event.is_set():
                 break
-            total_trials = l
+            chunk = min(n_max - total_trials, max(1, h - exceedances))
+            batch_scores = _draw_batch(chunk)
+            if batch_scores is not None:
+                null_scores.extend(batch_scores)
+                total_trials += chunk
+                exceedances += sum(1 for s in batch_scores if s >= candidate_score)
+                continue
             t_null = draw_shuffle()
+            total_trials += 1
             if t_null >= candidate_score:
                 exceedances += 1
-                if exceedances >= h:
-                    break
         p_val = round((exceedances + 1.0) / (max(1, total_trials) + 1.0), 5)
     else:
-        for _ in range(n_shuffles):
+        remaining = n_shuffles
+        while remaining > 0:
             if cancel_event is not None and cancel_event.is_set():
                 break
+            chunk = min(64, remaining)
+            batch_scores = _draw_batch(chunk)
+            if batch_scores is not None:
+                null_scores.extend(batch_scores)
+                remaining -= chunk
+                continue
             draw_shuffle()
+            remaining -= 1
         exceedances = sum(1 for s in null_scores if s >= candidate_score)
         total_trials = len(null_scores)
         p_val = (exceedances + 1.0) / (max(1, total_trials) + 1.0)
