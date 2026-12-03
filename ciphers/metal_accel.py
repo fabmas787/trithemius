@@ -274,9 +274,11 @@ def metal_score_keys_batch(
     Score a batch of candidate keys against a T-table on the Metal GPU in parallel.
     Falls back to vectorized CPU scoring if Metal is unavailable.
     """
-    if len(keys) == 0 or period <= 0:
-        return []
     num_keys = len(keys)
+    if num_keys == 0:
+        return []
+    if period <= 0:
+        return [0.0] * num_keys
 
     is_np_2d = np is not None and isinstance(keys, np.ndarray) and keys.ndim == 2
     if is_np_2d:
