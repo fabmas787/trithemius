@@ -1840,7 +1840,7 @@ def score_dictionary_keys_t_table(
             mat = arr if k_len == m else arr[:, ar_m % k_len]
         elif not isinstance(candidate_keys[0], dict):
             k0_len = len(candidate_keys[0])
-            if k0_len > 0 and all(len(k) == k0_len for k in candidate_keys):
+            if k0_len > 0 and all(not isinstance(k, dict) and len(k) == k0_len for k in candidate_keys):
                 valid_keys = candidate_keys
                 arr = np.asarray(candidate_keys, dtype=np.int64) % M
                 mat = arr if k0_len == m else arr[:, ar_m % k0_len]
@@ -2844,7 +2844,7 @@ def surrogate_shuffle_test(
         if _batch_ctx is None:
             trigram_flat = _get_trigram_flat()
             ac = _get_ac_automaton()
-            base_arr = np.asarray(indices, dtype=np.uint8) % M
+            base_arr = (np.asarray(indices, dtype=np.int64) % M).astype(np.uint8)
             np_rng = np.random.default_rng(seed if seed is not None else 3301)
             _batch_ctx = (
                 trigram_flat,
