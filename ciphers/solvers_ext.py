@@ -22,7 +22,11 @@ import numpy as np
 
 from ciphers.agrippa import decode_runes, index_to_rune
 from ciphers.lexicon import word_to_rune_indices
-from ciphers.native_accel import native_score_z29_batch
+from ciphers.native_accel import (
+    is_native_available,
+    native_masc_sa_kernel,
+    native_score_z29_batch,
+)
 
 M = 29
 
@@ -84,11 +88,11 @@ def _batch_score_z29(
 
     c_u8 = np.ascontiguousarray(candidates_np, dtype=np.uint8)
     native_res = native_score_z29_batch(
-        c_u8.tobytes(),
+        c_u8,
         seq_len,
         b_count,
-        unigram_arr.tolist(),
-        bigram_arr.ravel().tolist(),
+        unigram_arr,
+        bigram_arr.ravel(),
     )
     if native_res is not None:
         return np.asarray(native_res, dtype=np.float64)
@@ -664,6 +668,72 @@ def _build_keyword_masc_maps(keyword_list: Sequence[str]) -> List[Tuple[str, np.
     return maps
 
 
+def _masc_sa_delta(
+    cur_map: np.ndarray,
+    a: int,
+    b: int,
+    c_uni: np.ndarray,
+    c_bi: np.ndarray,
+    u_arr: np.ndarray,
+    b_arr: np.ndarray,
+    w_u: float,
+    w_b: float,
+    w_t: float,
+    other_mask: np.ndarray,
+    tri_c1: Optional[np.ndarray] = None,
+    tri_c2: Optional[np.ndarray] = None,
+    tri_c3: Optional[np.ndarray] = None,
+    tri_w: Optional[np.ndarray] = None,
+    t_arr: Optional[np.ndarray] = None,
+    tri_adj_idx: Optional[List[np.ndarray]] = None,
+) -> float:
+    """Compute O(29 + deg_tri) objective delta for swapping cur_map[a] and cur_map[b]."""
+    pa = int(cur_map[a])
+    pb = int(cur_map[b])
+
+    du = float(
+        c_uni[a] * (u_arr[pb] - u_arr[pa])
+        + c_uni[b] * (u_arr[pa] - u_arr[pb])
+    )
+
+    other_mask[a] = False
+    other_mask[b] = False
+    pk = cur_map[other_mask]
+    db = float(
+        np.dot(c_bi[a, other_mask], b_arr[pb, pk] - b_arr[pa, pk])
+        + np.dot(c_bi[b, other_mask], b_arr[pa, pk] - b_arr[pb, pk])
+        + np.dot(c_bi[other_mask, a], b_arr[pk, pb] - b_arr[pk, pa])
+        + np.dot(c_bi[other_mask, b], b_arr[pk, pa] - b_arr[pk, pb])
+        + c_bi[a, a] * (b_arr[pb, pb] - b_arr[pa, pa])
+        + c_bi[b, b] * (b_arr[pa, pa] - b_arr[pb, pb])
+        + c_bi[a, b] * (b_arr[pb, pa] - b_arr[pa, pb])
+        + c_bi[b, a] * (b_arr[pa, pb] - b_arr[pb, pa])
+    )
+    other_mask[a] = True
+    other_mask[b] = True
+
+    dt = 0.0
+    if (
+        w_t != 0.0
+        and t_arr is not None
+        and tri_adj_idx is not None
+        and tri_c1 is not None
+        and tri_c2 is not None
+        and tri_c3 is not None
+        and tri_w is not None
+    ):
+        t_idx = np.union1d(tri_adj_idx[a], tri_adj_idx[b])
+        if t_idx.size > 0:
+            c1, c2, c3 = tri_c1[t_idx], tri_c2[t_idx], tri_c3[t_idx]
+            o1, o2, o3 = cur_map[c1], cur_map[c2], cur_map[c3]
+            cur_map[a], cur_map[b] = pb, pa
+            n1, n2, n3 = cur_map[c1], cur_map[c2], cur_map[c3]
+            cur_map[a], cur_map[b] = pa, pb
+            dt = float(np.dot(tri_w[t_idx], t_arr[n1, n2, n3] - t_arr[o1, o2, o3]))
+
+    return w_u * du + w_b * db + w_t * dt
+
+
 def solve_masc_z29(
     indices: Sequence[int],
     keyword_list: Sequence[str],
@@ -729,9 +799,9 @@ def solve_masc_z29(
                 + c_np[2:].astype(np.int32)
             )
             uniq_tri, tri_cnt = np.unique(tri_keys, return_counts=True)
-            tri_c1 = uniq_tri // (M * M)
-            tri_c2 = (uniq_tri // M) % M
-            tri_c3 = uniq_tri % M
+            tri_c1 = (uniq_tri // (M * M)).astype(np.uint8)
+            tri_c2 = ((uniq_tri // M) % M).astype(np.uint8)
+            tri_c3 = (uniq_tri % M).astype(np.uint8)
             tri_w = tri_cnt.astype(np.float64) / (n - 2)
             w_u, w_b, w_t = 0.25, 0.45, 0.30
         else:
@@ -763,14 +833,53 @@ def solve_masc_z29(
         sa_candidates: List[Tuple[float, np.ndarray]] = []
         t_start = 0.15
         t_end = 0.002
+        use_native = is_native_available()
+        other_mask = np.ones(M, dtype=bool)
+        tri_adj_idx: Optional[List[np.ndarray]] = None
 
         for r in range(restarts):
             if _is_cancelled(cancel_event):
                 break
             cur_map = freq_init.copy() if r == 0 else rng.permutation(M).astype(np.uint8)
+            restart_seed = int(rng.integers(0, 2**63 - 1))
+
+            if use_native:
+                native_out = native_masc_sa_kernel(
+                    c_uni,
+                    c_bi.ravel(),
+                    tri_c1 if tri_c1 is not None else np.empty(0, dtype=np.uint8),
+                    tri_c2 if tri_c2 is not None else np.empty(0, dtype=np.uint8),
+                    tri_c3 if tri_c3 is not None else np.empty(0, dtype=np.uint8),
+                    tri_w if tri_w is not None else np.empty(0, dtype=np.float64),
+                    u_arr,
+                    b_arr.ravel(),
+                    t_arr.ravel() if t_arr is not None else None,
+                    w_u,
+                    w_b,
+                    w_t,
+                    entropy_reg,
+                    h_target,
+                    cur_map,
+                    steps,
+                    t_start,
+                    t_end,
+                    restart_seed,
+                )
+                if native_out is not None:
+                    best_val, best_map_list = native_out
+                    sa_candidates.append((best_val, np.asarray(best_map_list, dtype=np.uint8)))
+                    continue
+
+            if tri_adj_idx is None and t_arr is not None and tri_c1 is not None:
+                tri_adj_idx = [
+                    np.flatnonzero((tri_c1 == s) | (tri_c2 == s) | (tri_c3 == s))
+                    for s in range(M)
+                ]
+
             cur_val = _obj(cur_map)
             best_map = cur_map.copy()
             best_val = cur_val
+            accepted_count = 0
 
             for step in range(steps):
                 a = int(rng.integers(0, M))
@@ -778,9 +887,25 @@ def solve_masc_z29(
                 if b >= a:
                     b += 1
 
-                cur_map[a], cur_map[b] = cur_map[b], cur_map[a]
-                new_val = _obj(cur_map)
-                delta = new_val - cur_val
+                delta = _masc_sa_delta(
+                    cur_map,
+                    a,
+                    b,
+                    c_uni,
+                    c_bi,
+                    u_arr,
+                    b_arr,
+                    w_u,
+                    w_b,
+                    w_t,
+                    other_mask,
+                    tri_c1,
+                    tri_c2,
+                    tri_c3,
+                    tri_w,
+                    t_arr,
+                    tri_adj_idx,
+                )
 
                 if delta >= 0.0:
                     accept = True
@@ -789,12 +914,14 @@ def solve_masc_z29(
                     accept = bool(rng.random() < math.exp(delta / temp))
 
                 if accept:
-                    cur_val = new_val
-                    if new_val > best_val:
-                        best_val = new_val
-                        best_map = cur_map.copy()
-                else:
                     cur_map[a], cur_map[b] = cur_map[b], cur_map[a]
+                    cur_val += delta
+                    accepted_count += 1
+                    if (accepted_count & 1023) == 0:
+                        cur_val = _obj(cur_map)
+                    if cur_val > best_val:
+                        best_val = cur_val
+                        best_map = cur_map.copy()
 
             sa_candidates.append((best_val, best_map))
 
