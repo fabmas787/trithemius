@@ -14,7 +14,7 @@ import os
 import subprocess
 import sys
 import threading
-from typing import List, Tuple, Dict, Any, Optional, Sequence
+from typing import List, Tuple, Dict, Any, Optional, Sequence, Union
 
 try:
     import numpy as np
@@ -213,7 +213,7 @@ def is_metal_available() -> bool:
     global _METAL_AVAILABLE
     if os.environ.get("TRITHEMIUS_NO_METAL", "") in ("1", "true", "TRUE"):
         return False
-    if not HAS_NUMPY:
+    if np is None or not HAS_NUMPY:
         return False
     if _METAL_AVAILABLE is None:
         _load_metal_lib()
@@ -249,39 +249,60 @@ def get_metal_device_info() -> Dict[str, Any]:
     }
 
 
+def _normalize_key_matrix(
+    keys: np.ndarray,
+    period: int,
+    already_mod29: bool,
+) -> np.ndarray:
+    """Return a C-contiguous uint8 (num_keys, period) matrix for 2D ndarray keys."""
+    if keys.shape[1] == period:
+        if already_mod29 and keys.dtype == np.uint8 and keys.flags.c_contiguous:
+            return keys
+        return np.ascontiguousarray(keys if already_mod29 else (keys % 29), dtype=np.uint8)
+    col_idx = np.arange(period, dtype=np.int64) % keys.shape[1]
+    sliced = keys[:, col_idx]
+    return np.ascontiguousarray(sliced if already_mod29 else (sliced % 29), dtype=np.uint8)
+
+
 def metal_score_keys_batch(
     t_table: Sequence[Sequence[float]],
-    keys: Sequence[Sequence[int]],
-    period: int
+    keys: Union[np.ndarray, Sequence[Sequence[int]]],
+    period: int,
+    already_mod29: bool = False,
 ) -> List[float]:
     """
     Score a batch of candidate keys against a T-table on the Metal GPU in parallel.
     Falls back to vectorized CPU scoring if Metal is unavailable.
     """
-    num_keys = len(keys)
-    if num_keys == 0:
+    if len(keys) == 0 or period <= 0:
         return []
-    if period <= 0:
-        return [0.0] * num_keys
+    num_keys = len(keys)
 
-    empty_indices = [i for i, k in enumerate(keys) if len(k) == 0]
-    if len(empty_indices) == num_keys:
-        return [0.0] * num_keys
+    is_np_2d = np is not None and isinstance(keys, np.ndarray) and keys.ndim == 2
+    if is_np_2d:
+        if keys.shape[1] == 0:
+            return [0.0] * num_keys
+        key_matrix: Optional[np.ndarray] = _normalize_key_matrix(keys, period, already_mod29)
+        empty_indices: List[int] = []
+    else:
+        empty_indices = [i for i, k in enumerate(keys) if len(k) == 0]
+        if len(empty_indices) == num_keys:
+            return [0.0] * num_keys
+        key_matrix = None
 
     lib = _load_metal_lib()
     if lib and is_metal_available():
         try:
-            # Flatten T-table: period x 29
-            flat_table = np.array(t_table, dtype=np.float32).reshape((period * 29,))
-            
-            # Pad or tile keys to exact length `period`
-            key_matrix = np.zeros((num_keys, period), dtype=np.uint8)
-            for i, k in enumerate(keys):
-                k_len = len(k)
-                if k_len == 0:
-                    continue
-                for j in range(period):
-                    key_matrix[i, j] = k[j % k_len] % 29
+            flat_table = np.ascontiguousarray(t_table, dtype=np.float32).reshape((period * 29,))
+            if key_matrix is None:
+                key_matrix = np.zeros((num_keys, period), dtype=np.uint8)
+                for i, k in enumerate(keys):
+                    k_len = len(k)
+                    if k_len == 0:
+                        continue
+                    for j in range(period):
+                        val = k[j % k_len]
+                        key_matrix[i, j] = val if already_mod29 else (val % 29)
 
             out_scores = np.zeros(num_keys, dtype=np.float32)
 
@@ -299,19 +320,25 @@ def metal_score_keys_batch(
             logger.warning(f"Metal scoring failed, using CPU fallback: {e}")
 
     # CPU Fallback
-    if HAS_NUMPY and period > 0:
+    if np is not None:
         t_np = np.asarray(t_table, dtype=np.float32)
-        key_matrix = np.zeros((num_keys, period), dtype=np.int64)
+        col_idx = np.arange(period)[None, :]
+        if key_matrix is not None:
+            raw_scores = t_np[col_idx, key_matrix].mean(axis=1)
+            return [round(float(s), 4) for s in raw_scores]
+
+        cpu_matrix = np.zeros((num_keys, period), dtype=np.int64)
         valid_mask = np.ones(num_keys, dtype=bool)
         for i, k in enumerate(keys):
             k_len = len(k)
             if k_len == 0:
                 valid_mask[i] = False
                 continue
-            k_arr = np.asarray(k, dtype=np.int64) % 29
-            key_matrix[i] = k_arr[np.arange(period) % k_len]
-        col_idx = np.arange(period)[None, :]
-        raw_scores = t_np[col_idx, key_matrix].mean(axis=1)
+            k_arr = np.asarray(k, dtype=np.int64)
+            if not already_mod29:
+                k_arr = k_arr % 29
+            cpu_matrix[i] = k_arr[np.arange(period) % k_len]
+        raw_scores = t_np[col_idx, cpu_matrix].mean(axis=1)
         raw_scores = np.where(valid_mask, raw_scores, 0.0)
         return [round(float(s), 4) for s in raw_scores]
 
@@ -321,7 +348,10 @@ def metal_score_keys_batch(
         if k_len == 0:
             scores.append(0.0)
             continue
-        total = sum(t_table[i][k[i % k_len] % 29] for i in range(period))
+        total = sum(
+            t_table[i][k[i % k_len] if already_mod29 else (k[i % k_len] % 29)]
+            for i in range(period)
+        )
         scores.append(round(total / period, 4))
     return scores
 
