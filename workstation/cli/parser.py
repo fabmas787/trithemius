@@ -112,20 +112,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_vig.add_argument("--skip-indices", type=_validate_skip_indices, default=None, help="Comma-separated explicit skip indices")
 
     # totient-stream subcommand
-    p_tot = subparsers.add_parser("totient-stream", help="Liber Primus Prime Totient Stream Cipher (phi(p) = p - 1)")
+    p_tot = subparsers.add_parser("totient-stream", aliases=["totient"], help="Liber Primus Prime Totient Stream Cipher (phi(p) = p - 1)")
     p_tot.add_argument("mode", choices=["enc", "dec", "encode", "decode"], help="Cipher mode")
     p_tot.add_argument("text", type=str, help="Plaintext, ciphertext, filepath, or corpus page number")
     p_tot.add_argument("--offset", type=_non_negative_int, default=0, help="Prime sequence offset (default: 0)")
     p_tot.add_argument("--f-skip", action="store_true", help="Enable cleartext Fehu keystream pause (skip index 56)")
     p_tot.add_argument("--skip-indices", type=_validate_skip_indices, default=None, help="Comma-separated explicit skip indices")
-
-    # totient subcommand (alias for totient-stream)
-    p_tot2 = subparsers.add_parser("totient", help="Liber Primus Prime Totient Stream Cipher (phi(p) = p - 1)")
-    p_tot2.add_argument("mode", choices=["enc", "dec", "encode", "decode"], help="Cipher mode")
-    p_tot2.add_argument("text", type=str, help="Plaintext, ciphertext, filepath, or corpus page number")
-    p_tot2.add_argument("--offset", type=_non_negative_int, default=0, help="Prime sequence offset (default: 0)")
-    p_tot2.add_argument("--f-skip", action="store_true", help="Enable cleartext Fehu keystream pause (skip index 56)")
-    p_tot2.add_argument("--skip-indices", type=_validate_skip_indices, default=None, help="Comma-separated explicit skip indices")
 
     # solve subcommand
     p_slv = subparsers.add_parser("solve", help="Solve and verify canonical Liber Primus solved pages")
@@ -496,7 +488,7 @@ def _dispatch_cli_subcommand(
         res = ws.run_ledger(parsed_args.target)
         ws.print_ledger(res)
     elif parsed_args.subcommand == "profile":
-        low = ws.run_profile(parsed_args.mode)
+        ws.run_profile(parsed_args.mode)
         if getattr(parsed_args, "json", False):
             ws.ui.print_json({"low_spec": ws.low_spec})
     elif parsed_args.subcommand in ("explain", "trace"):

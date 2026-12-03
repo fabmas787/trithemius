@@ -418,13 +418,6 @@ class GeneralizedSkipKneserNeyLM:
         self._uni_probs: List[float] = [1.0 / M] * M
 
     @staticmethod
-    def _pack_ctx(ctx: Sequence[int]) -> int:
-        val = 0
-        for r in ctx:
-            val = (val << 5) | (int(r) & 0x1F)
-        return val
-
-    @staticmethod
     def _pack_key(mask: int, ctx_packed: int, target: int) -> int:
         return ((mask & 0x1F) << 25) | ((ctx_packed & 0xFFFFF) << 5) | (target & 0x1F)
 
@@ -942,8 +935,6 @@ def solve_masc_beam_search(
             inv_map[sym_order[t_idx]] = p_val
         # Deterministic 2-opt swap hill climb on bigram + composite score
         cur_dec = inv_map[seq_arr] if np is not None else [inv_map[c] for c in seq]
-        cur_list = cur_dec.tolist() if np is not None else cur_dec
-        cur_sc = 0.55 * lm.score_sequence(cur_list) + 0.45 * float(score_composite_runes(cur_list))
 
         # Coordinate 2-opt over active cipher symbols + unused plaintext slots
         unused_p = [p for p in range(M) if not (used_mask & (1 << p))]

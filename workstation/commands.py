@@ -1,10 +1,10 @@
 """
 Declarative Command Specifications for Trithemius Workstation.
-Single source of truth projected onto REPL dispatch, argparse subparsers, help manual, and tab-completion.
+Shared metadata for command help, alias lookup, and tab-completion.
 """
 
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, TypedDict
 
 
 @dataclass(frozen=True)
@@ -94,44 +94,38 @@ COMMAND_SPECS = (
         aliases=(),
         syntax='/vigenere <enc|dec> <text_filepath_or_page> <key> [--f-skip] [--skip-indices ...]',
         summary='Modulo-29 (Futhorc) or Modulo-26 (Latin) Vigenère cipher solver',
-        description='Cryptanalytic polyalphabetic solver. Accepts raw text, a file path (e.g. corpus/page_56_runes.md),\nor a page number (e.g. 56). For transcript files, automatically extracts clean runic text\nisolated from markdown headers and comments. If runes are detected in text or key,\nexecutes Modulo-29 rune shift algebra based on Gematria Primus rune indices.\nOtherwise executes Modulo-26 Classical Latin shift algebra. Supports cleartext Fehu (F)\nskips where key pointer pauses and Fehu passes through unencrypted (as on Welcome & Koan 2).\nAutomatically passes decrypted text through the Al-Kindi statistical gatekeeper to compute\nIndex of Coincidence (IoC), Chi-squared distance to English letter distribution,\nand English dictionary word ratio to determine plausibility.',
+        description='Accepts raw text, a filepath, or a corpus page. Transcript files are read\nwithout Markdown headers and comments. Runic input or Fehu-skip options select\nGematria Primus shifts modulo 29; otherwise the cipher uses Latin shifts modulo 26.\nThe result includes index of coincidence and English plausibility metrics.',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
-        args=(Arg(name='mode', kind='token', choices=('enc', 'dec'), optional=False, default=None, help='Mode'), Arg(name='text', kind='token', choices=(), optional=False, default=None, help='Text or page'), Arg(name='key', kind='token', choices=(), optional=False, default=None, help='Key')),
-        options=(Option(flags=('--f-skip',), action='store_true', type=str, default=None, choices=(), help='Enable cleartext Fehu keystream pause'), Option(flags=('--skip-indices',), action='store', type=str, default=None, choices=(), help='Indices to skip')),
+        args=(
+            Arg(name='mode', choices=('enc', 'dec', 'encode', 'decode'), help='Encrypt (enc / encode) or decrypt (dec / decode)'),
+            Arg(name='text', help='Plaintext, ciphertext, filepath, or corpus page'),
+            Arg(name='key', help='Keyword in Latin or runes'),
+        ),
+        options=(
+            Option(flags=('--f-skip',), action='store_true', help='Pause the keystream on cleartext Fehu; uses canonical skips for Welcome and Koan 2'),
+            Option(flags=('--skip-indices',), help='Comma-separated rune positions to skip (e.g. 48,74,84)'),
+        ),
         examples=('/vigenere dec 01 DIVINITY --f-skip', '/vigenere dec 12 FIRFUMFERENFE --f-skip', '/vigenere dec corpus/page_56_runes.md DIVINITY', '/vigenere enc "WELCOME PILGRIMS" CICADA'),
         handler='run_vigenere',
     ),
     CommandSpec(
         name='totient-stream',
-        aliases=(),
+        aliases=('totient',),
         syntax='/totient-stream <enc|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]',
         summary='Liber Primus Prime Totient Stream Cipher (phi(p_i) = p_i - 1 mod 29)',
         description="Executes the canonical Liber Primus stream cipher based on Euler totients of prime numbers:\n    decimal[i] = (decimal[i] - (primes[i + offset] - 1)) mod 29\nwhere primes[k] is the k-th prime (2, 3, 5, 7, 11, ...). Supports cleartext Fehu (F) skips\n(as on Page 56.jpg / 73.jpg 'An end', where index 56 has an unencrypted Fehu pausing the prime pointer).",
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
-        args=(Arg(name='mode', kind='token', choices=('enc', 'dec'), optional=False, default=None, help='Mode'), Arg(name='text', kind='token', choices=(), optional=False, default=None, help='Text or page')),
+        args=(
+            Arg(name='mode', choices=('enc', 'dec', 'encode', 'decode'), help='Encrypt (enc / encode) or decrypt (dec / decode)'),
+            Arg(name='text', help='Plaintext, ciphertext, filepath, or corpus page'),
+        ),
         options=(
-            Option(flags=('--offset', '-o'), action='store', type=int, default=0, choices=(), help='Starting prime offset'),
+            Option(flags=('--offset',), type=int, default=0, help='Starting prime offset (default: 0; REPL also accepts -o)'),
             Option(flags=('--f-skip',), action='store_true', type=str, default=None, choices=(), help='Enable cleartext Fehu keystream pause'),
             Option(flags=('--skip-indices',), action='store', type=str, default=None, choices=(), help='Comma-separated explicit skip indices'),
         ),
         examples=('/totient-stream dec 71 --f-skip', '/totient-stream dec 56 --f-skip', '/totient-stream enc "AN END WITHIN THE DEEP WEB" --f-skip'),
         handler='run_totient_stream',
-    ),
-    CommandSpec(
-        name='totient',
-        aliases=(),
-        syntax='/totient <enc|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]',
-        summary='Liber Primus Prime Totient Stream Cipher (phi(p_i) = p_i - 1 mod 29)',
-        description="Executes the canonical Liber Primus stream cipher based on Euler totients of prime numbers:\n    decimal[i] = (decimal[i] - (primes[i + offset] - 1)) mod 29\nwhere primes[k] is the k-th prime (2, 3, 5, 7, 11, ...). Supports cleartext Fehu (F) skips\n(as on Page 56.jpg / 73.jpg 'An end', where index 56 has an unencrypted Fehu pausing the prime pointer).",
-        category='CRYPTANALYSIS & SACRED NUMEROLOGY',
-        args=(Arg(name='mode', kind='token', choices=('enc', 'dec'), optional=False, default=None, help='Mode'), Arg(name='text', kind='token', choices=(), optional=False, default=None, help='Text or page')),
-        options=(
-            Option(flags=('--offset', '-o'), action='store', type=int, default=0, choices=(), help='Starting prime offset'),
-            Option(flags=('--f-skip',), action='store_true', type=str, default=None, choices=(), help='Enable cleartext Fehu keystream pause'),
-            Option(flags=('--skip-indices',), action='store', type=str, default=None, choices=(), help='Comma-separated explicit skip indices'),
-        ),
-        examples=('/totient dec 71 --f-skip', '/totient dec 56 --f-skip', '/totient enc "AN END WITHIN THE DEEP WEB" --f-skip'),
-        handler='run_totient',
     ),
     CommandSpec(
         name='solve',
@@ -148,7 +142,7 @@ COMMAND_SPECS = (
     CommandSpec(
         name='crack',
         aliases=(),
-        syntax='/crack <text_filepath_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane] [--zlead]',
+        syntax='/crack <text_filepath_or_page> [options]',
         summary='Automated Liber Primus GF(29) Cryptanalytic Cascade Solver with Apple Silicon Acceleration',
         description=(
             'Executes the full 10-stage end-to-end cryptanalytic taxonomy pipeline:\n'
@@ -189,6 +183,7 @@ COMMAND_SPECS = (
             Option(flags=('--betting-mc',), action='store_true', type=str, default=None, choices=(), help='Use binomial-mixture betting sequential Monte Carlo for early stopping'),
             Option(flags=('--glm',), action='store_true', type=str, default=None, choices=(), help='Score shortlist candidates with 4-gram GLM Z_29 language model'),
             Option(flags=('--fdr',), action='store_true', type=str, default=None, choices=(), help='Apply Donation e-LOND sequential FDR gating on significance'),
+            Option(flags=('--json',), action='store_true', help='CLI only: print machine-readable JSON'),
         ),
         examples=('/crack 56', '/crack corpus/page_56_runes.md', '/crack 56 --compound', '/crack 56 --deep', '/crack 56 --randomize --rotations', '/crack 56 --crib-limit 200 --top-k 3', '/crack "ᛠᛁᚪ᛫ᛋᚣᛗᛞᚣᛋ᛫ᛒᛞᛄᛞ..."'),
         handler='run_crack',
@@ -196,10 +191,10 @@ COMMAND_SPECS = (
     CommandSpec(
         name='hardware',
         aliases=('gpu', 'metal', 'ane'),
-        syntax='/hardware (aliases: /gpu, /metal, /ane)',
+        syntax='/hardware',
         summary='Query and benchmark Apple Silicon Metal GPU and Apple Neural Engine acceleration',
         description='Displays detailed hardware telemetry for Apple Silicon hardware acceleration:\n- Metal GPU device name, unified memory buffer allocation, and compute pipeline state\n- GPU benchmark testing 1,000,000 combinatorial key evaluations (throughput in M keys/sec)\n- Apple Neural Engine (ANE) status, core count, TOPS compute capacity, and CoreML provider',
-        category='CRYPTANALYSIS & SACRED NUMEROLOGY',
+        category='HARDWARE & SYSTEM',
         args=(),
         options=(),
         examples=('/hardware', '/gpu', '/metal', '/ane'),
@@ -207,12 +202,12 @@ COMMAND_SPECS = (
     ),
     CommandSpec(
         name='ledger',
-        aliases=(),
+        aliases=('attempts',),
         syntax='/ledger [page_id_or_word]',
         summary='Inspect recorded cryptanalytic attempts in the SQLite ledger',
         description='Displays telemetry from the persistent SQLite cryptanalytic ledger:\n- Number of unique candidate words tested for a page or globally\n- Total attempt records stored in SQLite\n- Sample recently tested words to confirm deduplication\n- Substring matching against previously recorded hypotheses',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
-        args=(Arg(name='target', kind='token', choices=(), optional=True, default=None, help='Page identifier'),),
+        args=(Arg(name='target', kind='token', choices=(), optional=True, default=None, help='Page identifier or word; omit for overall totals'),),
         options=(),
         examples=('/ledger', '/ledger 56', '/ledger DIVINE'),
         handler='run_ledger',
@@ -285,7 +280,13 @@ COMMAND_SPECS = (
         description='Evaluates running-key cipher over GF(29) using a canonical reference text.\nSupports standard subtraction (sub), additive (add), and Beaufort modes,\nwith dynamic Fehu-skip simulation where cleartext Fehu does not advance the keystream.',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
         args=(Arg(name='page', kind='token', choices=(), optional=False, default=None, help='Ciphertext page'), Arg(name='text', kind='token', choices=(), optional=False, default=None, help='Reference text file')),
-        options=(Option(flags=('--mode', '-m'), action='store', type=str, default='sub', choices=('sub', 'add', 'beaufort'), help=''), Option(flags=('--f-skip',), action='store_true', type=str, default=None, choices=(), help=''), Option(flags=('--offset', '-o'), action='store', type=int, default=0, choices=(), help='')),
+        options=(
+            Option(flags=('--mode', '-m'), default='sub', choices=('sub', 'add', 'beaufort'), help='Decryption mode (default: sub)'),
+            Option(flags=('--f-skip',), action='store_true', help='Enable cleartext Fehu keystream pause'),
+            Option(flags=('--offset', '-o'), type=int, default=0, help='Non-negative keystream offset (default: 0)'),
+            Option(flags=('--page', '-p'), help='CLI only: ciphertext page instead of the positional argument'),
+            Option(flags=('--text', '-t'), help='CLI only: reference file instead of the positional argument'),
+        ),
         examples=('/running-key 56 corpus/reference_texts/blake_marriage_heaven_hell.txt --mode sub --f-skip', '/running-key 56 emerson_self_reliance.txt --offset 100'),
         handler='run_running_key',
     ),
@@ -297,7 +298,15 @@ COMMAND_SPECS = (
         description='Scans all .txt reference texts in corpus/reference_texts/ across shift modes,\nskipping already-completed sweeps via O(1) batch_digest unless --force is set. Pass --f-skip to also test Fehu-skip.',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
         args=(Arg(name='page', kind='token', choices=(), optional=False, default=None, help='Ciphertext page'),),
-        options=(Option(flags=('--ref-dir',), action='store', type=str, default=None, choices=(), help='Reference texts directory'), Option(flags=('--step',), action='store', type=int, default=1, choices=(), help='Sliding window step size'), Option(flags=('--top-k',), action='store', type=int, default=5, choices=(), help='Top candidates to retain'), Option(flags=('--limit', '-l'), action='store', type=int, default=None, choices=(), help='Alias for --top-k'), Option(flags=('--force',), action='store_true', type=str, default=None, choices=(), help='Re-scan even if batch_digest is already recorded in ledger'), Option(flags=('--f-skip',), action='store_true', type=str, default=None, choices=(), help='Also test cleartext Fehu (F) keystream pause mode')),
+        options=(
+            Option(flags=('--ref-dir',), help='Reference texts directory'),
+            Option(flags=('--step',), type=int, default=1, help='Sliding window step size'),
+            Option(flags=('--top-k',), type=int, default=5, help='Top candidates to retain'),
+            Option(flags=('--limit', '-l'), type=int, help='Alias for --top-k'),
+            Option(flags=('--force',), action='store_true', help='Re-scan even if batch_digest is already recorded in ledger'),
+            Option(flags=('--f-skip',), action='store_true', help='Also test cleartext Fehu (F) keystream pause mode'),
+            Option(flags=('--page', '-p'), help='CLI only: ciphertext page instead of the positional argument'),
+        ),
         examples=('/running-key-scan 56', '/running-key-scan 56 --step 2 --top-k 10', '/running-key-scan 56 --force'),
         handler='run_running_key_scan',
     ),
@@ -330,8 +339,8 @@ COMMAND_SPECS = (
         summary='Inspect master vocabulary, philosophical phrases, and reference words',
         description='Displays curated multi-word philosophical aphorisms, reference text vocabulary,\nand master cryptanalytic keywords used for crib dragging and key generation.',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
-        args=(Arg(name='action', kind='token', choices=('phrases', 'words', 'extended', 'all'), optional=True, default='phrases', help=''),),
-        options=(Option(flags=('--limit',), action='store', type=int, default=50, choices=(), help=''),),
+        args=(Arg(name='action', choices=('phrases', 'words', 'extended', 'all'), optional=True, default='phrases', help='Vocabulary to display (default: phrases)'),),
+        options=(Option(flags=('--limit',), type=int, default=50, help='Maximum items to display (default: 50)'),),
         examples=('/lexicon phrases', '/lexicon words', '/lexicon extended'),
         handler='run_lexicon',
     ),
@@ -367,7 +376,7 @@ COMMAND_SPECS = (
     CommandSpec(
         name='stego-dct',
         aliases=(),
-        syntax='/stego-dct <filepath> [--no-native]',
+        syntax='/stego-dct <filepath> [--no-native] [--incompat]',
         summary='Fridrich OutGuess 0.2 JPEG DCT & text whitespace steganalysis',
         description='Analyzes JPEG luminance DCT coefficients with Fridrich 2002 self-calibrating blockiness beta_hat, JSteg PoV, F5 shrinkage, and text stego channels.',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
@@ -382,7 +391,7 @@ COMMAND_SPECS = (
     CommandSpec(
         name='nist-f29',
         aliases=(),
-        syntax='/nist-f29 <text_filepath_or_page> [--dim 4] [--perm 200]',
+        syntax='/nist-f29 <text_filepath_or_page> [--dim N] [--perm N]',
         summary='Calibrated GF(29) matrix-rank binomial and AR(1) blue-noise FFT suite',
         description='Evaluates non-overlapping d x d GF(29) rank against P_full(d,29) and AR(1)-whitened 29-channel spectral periodicity.',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
@@ -397,7 +406,7 @@ COMMAND_SPECS = (
     CommandSpec(
         name='oracle',
         aliases=(),
-        syntax='/oracle <text_filepath_or_page> [--surrogates 100]',
+        syntax='/oracle <text_filepath_or_page> [--surrogates N] [--calibrated-controls]',
         summary='5-register runic statistical oracle (Modern/Archaic EN, Latin, Vowel-Dropped, Greek)',
         description='Scores text or rune indices against 5 Futhorc-mapped linguistic registers with doublet-repaired surrogates and N_eff*5 Z_crit correction.',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
@@ -416,7 +425,7 @@ COMMAND_SPECS = (
         summary='Toggle hardware profile between standard and low-spec memory footprint',
         description='Adjusts runtime memory profile for hardware optimization.',
         category='HARDWARE & SYSTEM',
-        args=(Arg(name='mode', kind='token', choices=('standard', 'low-spec'), optional=True, default=None, help=''),),
+        args=(Arg(name='mode', choices=('standard', 'low-spec'), optional=True, help='Select a hardware profile; omit to show the active profile'),),
         options=(),
         examples=('/profile standard', '/profile low-spec'),
         handler='run_profile',
@@ -429,7 +438,7 @@ COMMAND_SPECS = (
         description='Prints workstation status, hardware profile, corpus document count, and authentic Cicada PGP identity.',
         category='TELEMETRY, BENCHMARKING & SYSTEM',
         args=(),
-        options=(),
+        options=(Option(flags=('--json',), action='store_true', help='CLI only: print machine-readable JSON'),),
         examples=('/status',),
         handler='run_status',
     ),
@@ -441,7 +450,11 @@ COMMAND_SPECS = (
         description='Executes the Trithemius performance benchmark suite. Measures cryptographic\nprimitive latencies (Agrippa, Kasiski, Al-Kindi, Shannon entropy) and\ncan run Python cProfile hotspot profiling.',
         category='TELEMETRY, BENCHMARKING & SYSTEM',
         args=(),
-        options=(Option(flags=('--profile',), action='store_true', type=str, default=None, choices=(), help=''), Option(flags=('--save-baseline',), action='store', type=str, default=None, choices=(), help=''), Option(flags=('--compare',), action='store', type=str, default=None, choices=(), help='')),
+        options=(
+            Option(flags=('--profile',), action='store_true', help='Run cProfile hotspot profiling'),
+            Option(flags=('--save-baseline',), help='Save the run as a named baseline'),
+            Option(flags=('--compare',), help='Compare results against a saved baseline'),
+        ),
         examples=('/bench', '/bench --profile'),
         handler='run_bench',
     ),
@@ -464,7 +477,7 @@ COMMAND_SPECS = (
         summary='Display command manual or detailed help for a specific command',
         description='Shows the complete command manual categorized by function, or detailed\nsyntax, algorithms, and examples for a specific command.',
         category='TELEMETRY, BENCHMARKING & SYSTEM',
-        args=(Arg(name='command', kind='token', choices=(), optional=True, default=None, help=''),),
+        args=(Arg(name='command', optional=True, help='Command or alias; omit for the full manual'),),
         options=(),
         examples=('/help', '/help gematria', '/help vigenere', '/help crack'),
         handler='print_help',
@@ -484,7 +497,7 @@ COMMAND_SPECS = (
     CommandSpec(
         name='exit',
         aliases=('quit',),
-        syntax='/exit  OR  /quit',
+        syntax='/exit',
         summary='Safely exit and disconnect from Trithemius Workstation',
         description='Terminates the interactive workstation session and returns to shell.',
         category='TELEMETRY, BENCHMARKING & SYSTEM',
@@ -504,5 +517,31 @@ for _spec in COMMAND_SPECS:
 
 
 def get_command(name_or_alias: str) -> Optional[CommandSpec]:
+    """Look up a canonical command or alias, with or without a leading slash."""
     clean = name_or_alias.strip().lower().lstrip("/")
     return COMMAND_REGISTRY.get(clean)
+
+
+class CommandDoc(TypedDict):
+    """Compatibility shape for the terminal's detailed command help."""
+
+    syntax: str
+    summary: str
+    description: str
+    options: List[str]
+    examples: List[str]
+
+
+def build_command_docs() -> Dict[str, CommandDoc]:
+    """Project command metadata into the public help mapping."""
+    return {
+        f"/{spec.name}": {
+            "syntax": spec.syntax,
+            "summary": spec.summary,
+            "description": spec.description,
+            "options": [f"{arg.name}: {arg.help}" for arg in spec.args]
+            + [f"{', '.join(option.flags)}: {option.help}" for option in spec.options],
+            "examples": list(spec.examples),
+        }
+        for spec in COMMAND_SPECS
+    }

@@ -83,10 +83,6 @@ class TelemetryEmitter:
         self._last_progress_time: float = 0.0
         self._start_time: float = time.monotonic()
 
-    @property
-    def is_active(self) -> bool:
-        return self.callback is not None
-
     def emit(self, event: TelemetryEvent) -> None:
         if self.callback is None:
             return

@@ -112,11 +112,6 @@ _LATIN_TO_RUNE_PATTERN = re.compile(
 _RUNE_DECODE_MAP = {**LATIN_BY_RUNE, **PUNCTUATION_MAP}
 
 
-def rune_to_index(rune: str) -> Optional[int]:
-    """Return index (0-28) of a Futhorc rune."""
-    return INDEX_BY_RUNE.get(rune)
-
-
 def index_to_rune(index: int) -> str:
     """Return the rune corresponding to index (modulo 29)."""
     return RUNE_BY_INDEX[index % 29]
@@ -339,14 +334,3 @@ def euler_totient(n: int) -> int:
     if temp > 1:
         result -= result // temp
     return result
-
-
-if __name__ == "__main__":
-    sample = "ᚠᚢᚦᚩᚱᚳ᛫ᚹᛖᛚᚳᚩᛗᛖ"
-    print("Sample:", sample)
-    print("Decoded:", decode_runes(sample))
-    print("Prime Sum:", gematria_prime_sum(sample))
-    print("Word Sums:", gematria_word_sums(sample))
-    print("Atbash:", rune_atbash(sample))
-    print("Decoded Atbash:", decode_runes(rune_atbash(sample)))
-    print("Totient(3301):", euler_totient(3301), "Prime?", is_prime(3301))

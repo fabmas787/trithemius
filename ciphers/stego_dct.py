@@ -821,11 +821,8 @@ def embed_outguess02_simulated(
     """
     out = blocks.copy()
     nb_h, nb_w = out.shape[0], out.shape[1]
-    ac_mask = np.ones((8, 8), dtype=bool)
-    ac_mask[0, 0] = False
 
     flat_all = out.reshape(-1, 64)
-    ac_flat = ac_mask.ravel()
     eligible_coords: List[Tuple[int, int]] = []
     for b_idx in range(len(flat_all)):
         for c_idx in range(1, 64):

@@ -47,72 +47,73 @@ trithemius>
 TRITHEMIUS WORKSTATION — COMPLETE COMMAND REFERENCE MANUAL
 ==============================================================================
 
---- 1. CORPUS & KNOWLEDGE ----------------------------------------------------
-  /page <page_num>                Inspect and transcribe specific Liber Primus
+--- CORPUS MANAGEMENT --------------------------------------------------------
+  /page                           Inspect and transcribe specific Liber Primus
                                   page from corpus
   /organize                       Deduplicate and classify corpus documents
-                                  cleanly
+                                  via Porta
 
---- 2. CRYPTANALYSIS & SACRED NUMEROLOGY -------------------------------------
-  /gematria <runes|latin>         Gematria Primus prime sum, totient, prime
-                                  check & Atbash
-  /atbash <t> [--shift N]         Modulo-29 Atbash and Caesar-shifted Atbash
+--- CRYPTANALYSIS & SACRED NUMEROLOGY ----------------------------------------
+  /gematria                       Gematria Primus prime sum, totient, prime
+                                  check & Atbash reflection
+  /atbash                         Modulo-29 Atbash and Caesar-shifted Atbash
                                   reflection cipher
-  /vigenere <enc|dec> <t> <k>     Modulo-29 (Futhorc) or Modulo-26 (Latin)
+  /vigenere                       Modulo-29 (Futhorc) or Modulo-26 (Latin)
                                   Vigenère cipher solver
-  /totient <m> <t>                Prime Totient Stream Cipher or single-value
-                                  totient
-  /totient-stream <m> <t>         Liber Primus Prime Totient Stream Cipher
-                                  (phi(p) = p - 1)
-  /solve [target|all]             Solve and verify canonical Liber Primus
-                                  solved pages from wiki
-  /crack <target> [options]       Automated Liber Primus GF(29) Cryptanalytic
-                                  Cascade Solver
-  /triage <target>                Statistical triage & cipher family
-                                  classification (IC, kappa, entropy)
-  /period <target> [max_p]        Key length consensus & difference
-                                  periodogram comb filter
-  /crib <target> <crib>           Slide known crib for Berlekamp-Massey LC &
-                                  stream matching
-  /opsec <target>                 Verify Cicada 3301 PGP 7A35090F signature &
+  /totient-stream, /totient       Liber Primus Prime Totient Stream Cipher
+                                  (phi(p_i) = p_i - 1 mod 29)
+  /solve                          Solve and verify canonical Liber Primus
+                                  solved pages from official wiki
+  /crack                          Automated Liber Primus GF(29) Cryptanalytic
+                                  Cascade Solver with Apple Silicon
+                                  Acceleration
+  /ledger, /attempts              Inspect recorded cryptanalytic attempts in
+                                  the SQLite ledger
+  /triage                         Statistical triage & cipher family
+                                  classification
+  /period                         Key length & difference periodogram comb
+                                  filter estimation
+  /crib                           Slide crib word to extract & analyze implied
+                                  key fragments
+  /layout                         Layout side-channel mutual information
+                                  analysis & calibration
+  /opsec                          Verify Cicada 3301 PGP 7A35090F signature &
                                   Shannon entropy
-  /layout [target|calibrate]      Layout side-channel mutual information &
-                                  calibration
-  /running-key <p> <t>            GF(29) running-key decryption against
+  /running-key                    GF(29) running-key decryption against
                                   reference text
-  /running-key-scan <p>           Sliding window running-key scan across
-                                  reference texts
-  /key-sweep <target>             Batch-test large key lists with Metal GPU &
-                                  TestedKeySet dedup
-  /lexicon [mode]                 Inspect master vocabulary and philosophical
-                                  phrases
-  /hill <target> [--dim N]        Ciphertext-only projective GL_d(F_29) Hill &
+  /running-key-scan               Sliding window running-key scan across
+                                  canonical reference texts
+  /key-sweep, /keysweep           Batch-test large key lists at once with
+                                  Metal GPU & compressed TestedKeySet dedup
+  /lexicon                        Inspect master vocabulary, philosophical
+                                  phrases, and reference words
+  /hill                           Ciphertext-only projective GL_d(F_29) Hill &
                                   Affine Hill solver
-  /sbox <target>                  Disjoint non-linear GF(29) S-Box sweep
-                                  (31,668 maps)
-  /stego-dct <filepath>           Fridrich OutGuess 0.2 JPEG DCT & text
+  /sbox                           Disjoint non-linear F_29 S-Box sweep
+                                  (inverse, power, Mobius)
+  /stego-dct                      Fridrich OutGuess 0.2 JPEG DCT & text
                                   whitespace steganalysis
-  /nist-f29 <target>              Calibrated GF(29) rank binomial & AR(1)
-                                  blue-noise FFT suite
-  /oracle <target>                5-register runic oracle (Modern/Archaic EN,
-                                  Latin, VD, Greek)
-  /ledger [page]                  Inspect tested words and attempts in SQLite
-                                  ledger
-  /explain (alias: /trace)        Show mathematical trace from the last solver
-                                  run
+  /nist-f29                       Calibrated GF(29) matrix-rank binomial and
+                                  AR(1) blue-noise FFT suite
+  /oracle                         5-register runic statistical oracle
+                                  (Modern/Archaic EN, Latin, Vowel-Dropped,
+                                  Greek)
 
---- 3. HARDWARE & SYSTEM -----------------------------------------------------
-  /hardware (/gpu, /metal, /ane)  Inspect Apple Silicon Metal GPU and ANE
-                                  acceleration
-  /profile [mode]                 Toggle hardware profile between standard and
-                                  low-spec footprint
-  /status                         Display offline system telemetry and corpus
-                                  metrics
-  /bench [options]                Run microsecond latency benchmark suite &
+--- HARDWARE & SYSTEM --------------------------------------------------------
+  /hardware, /gpu, /metal, /ane   Query and benchmark Apple Silicon Metal GPU
+                                  and Apple Neural Engine acceleration
+  /profile                        Toggle hardware profile between standard and
+                                  low-spec memory footprint
+
+--- TELEMETRY, BENCHMARKING & SYSTEM -----------------------------------------
+  /status                         Display system telemetry and corpus metrics
+  /bench                          Run microsecond latency benchmark suite &
                                   hotspot profiling
   /clear                          Clear terminal screen buffer
-  /help [command]                 Display command manual or detailed help for
+  /help                           Display command manual or detailed help for
                                   a specific command
+  /explain, /trace                Inspect mathematical calculation steps and
+                                  formulas from last operation
   /exit, /quit                    Safely exit and disconnect from Trithemius
                                   Workstation
 
@@ -123,21 +124,17 @@ trithemius>
 +--- [HELP: /vigenere] -------------------------------------------------------
 | Summary:     Modulo-29 (Futhorc) or Modulo-26 (Latin) Vigenère cipher solver
 | Syntax:      /vigenere <enc|dec> <text_filepath_or_page> <key> [--f-skip] [--skip-indices ...]
-| Description: Cryptanalytic polyalphabetic solver. Accepts raw text, a file path (e.g. corpus/page_56_runes.md),
-or a page number (e.g. 56). For transcript files, automatically extracts clean runic text
-isolated from markdown headers and comments. If runes are detected in text or key,
-executes Modulo-29 rune shift algebra based on Gematria Primus rune indices.
-Otherwise executes Modulo-26 Classical Latin shift algebra. Supports cleartext Fehu (F)
-skips where key pointer pauses and Fehu passes through unencrypted (as on Welcome & Koan 2).
-Automatically passes decrypted text through the Al-Kindi statistical gatekeeper to compute
-Index of Coincidence (IoC), Chi-squared distance to English letter distribution,
-and English dictionary word ratio to determine plausibility.
+| Description: Accepts raw text, a filepath, or a corpus page. Transcript files are read
+without Markdown headers and comments. Runic input or Fehu-skip options select
+Gematria Primus shifts modulo 29; otherwise the cipher uses Latin shifts modulo 26.
+The result includes index of coincidence and English plausibility metrics.
 |
 | Options / Flags:
-|   enc / encode: Encrypt plaintext using key
-|   dec / decode: Decrypt ciphertext using key
-|   --f-skip: Enable cleartext Fehu keystream pause (default skip schedules for DIVINITY / FIRFUMFERENFE)
-|   --skip-indices: Explicit comma-separated skip indices (e.g. 48,74,84...)
+|   mode: Encrypt (enc / encode) or decrypt (dec / decode)
+|   text: Plaintext, ciphertext, filepath, or corpus page
+|   key: Keyword in Latin or runes
+|   --f-skip: Pause the keystream on cleartext Fehu; uses canonical skips for Welcome and Koan 2
+|   --skip-indices: Comma-separated rune positions to skip (e.g. 48,74,84)
 |
 | Examples:
 |   /vigenere dec 01 DIVINITY --f-skip

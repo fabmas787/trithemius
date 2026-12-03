@@ -38,7 +38,7 @@ Each core module is named after a historical cryptographer, philosopher, or scho
 > **100% Offline & Deterministic Pipeline**: Corpus indexing, cryptanalysis, hardware acceleration, and hypothesis tracking operate completely offline with zero external network dependencies, zero LLM runtime overhead, and deterministic reproducible outputs.
 
 ### Key Components
-1. **`trithemius.py` & `workstation/`** — Unified terminal cryptanalytic workstation featuring an interactive **Textual TUI Dashboard** (`--tui`), a readline **REPL**, direct **CLI subcommands**, and machine-readable **`--json`** output across 32 registered commands (`workstation/commands.py`).
+1. **`trithemius.py` & `workstation/`** — Unified terminal cryptanalytic workstation featuring an interactive **Textual TUI Dashboard** (`--tui`), a readline **REPL**, direct **CLI subcommands**, and machine-readable **`--json`** output, with 31 canonical commands in `workstation/commands.py`.
 2. **`corpus/`** — Curated Liber Primus rune transcripts (`page_XX_runes.md`), solved page references (`page_XX_solved.md`), page metadata index (`pages_index.json`), and philosophical reference literature (`reference_texts/`).
 3. **`wordlists/`** — Deduplicated uppercase English wordlists (`00_sacred_lexicon.txt`, `01_english_dictionary.txt`, `02_english_ngrams_extra.txt`) totaling **1,248,755** words via `get_extended_dictionary()` for `/key-sweep` and T-table sweeps.
 4. **`scripts/split_master_transcript.py`** — Partitions the master Liber Primus runic transcription into standardized per-page rune files while preserving delimiters.
@@ -267,7 +267,7 @@ python3 trithemius.py totient-stream dec 71 --f-skip
 
 ## Verification & Regression Test Suite
 
-Run the full unit and integration test suite (**494 tests across 59 test modules**, Python $\ge 3.10$):
+Run the full unit and integration test suite (**497 tests across 59 test modules**, Python $\ge 3.10$):
 ```bash
 python3 -m unittest discover -s tests
 ```

@@ -236,7 +236,7 @@ class TestWorkstationCliReplParity(unittest.TestCase):
 
         spec = get_command("crack")
         self.assertIsNotNone(spec)
-        self.assertIn("--seed", spec.syntax)
+        self.assertIn("--seed", {flag for option in spec.options for flag in option.flags})
 
         # REPL flag parity via dispatch_repl_command
         from workstation.ui.repl import dispatch_repl_command

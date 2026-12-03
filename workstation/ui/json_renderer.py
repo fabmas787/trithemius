@@ -47,9 +47,6 @@ class JsonRenderer:
     def print_totient_stream(self, data: Any) -> None:
         self.print_json(data)
 
-    def print_totient(self, data: Any) -> None:
-        self.print_json(data)
-
     def print_solve(self, data: Any) -> None:
         self.print_json(data)
 

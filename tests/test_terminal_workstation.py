@@ -314,8 +314,8 @@ class TestTerminalWorkstationUI(unittest.TestCase):
             self.ws.print_command_list()
         out = stdout_trap.getvalue()
         self.assertIn("COMMANDS REFERENCE:", out)
-        self.assertIn("[CRYPTANALYSIS]", out)
-        self.assertIn("[SYSTEM]", out)
+        self.assertIn("[CRYPTANALYSIS & SACRED NUMEROLOGY]", out)
+        self.assertIn("[HARDWARE & SYSTEM]", out)
         self.assertIn("/page", out)
         self.assertIn("/gematria", out)
         self.assertIn("/vigenere", out)
@@ -403,6 +403,5 @@ class TestTerminalWorkstationUI(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
 
 

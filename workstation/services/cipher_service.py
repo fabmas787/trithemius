@@ -55,14 +55,11 @@ from workstation.core.results import (
     KeySweepResult,
     LexiconResult,
     OpsecResult,
-    SkipBeamResult,
     HillResult,
     SboxResult,
-    SpectralMascResult,
     OracleEvalResult,
     StegoDctResult,
     NistF29Result,
-    Transposition2DResult,
 )
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -331,7 +328,7 @@ class CipherService:
 
         latin_res = decode_runes(res_runes)
         ioc = rune_index_of_coincidence(res_runes)
-        passed, metrics = is_plausible_english(latin_res)
+        _, metrics = is_plausible_english(latin_res)
 
         res = AtbashResult(
             input=text,
@@ -380,7 +377,7 @@ class CipherService:
                     res_text = rune_vigenere_encode(runes, key, preserve_separators=True)
             latin_res = decode_runes(res_text)
             ioc = rune_index_of_coincidence(res_text)
-            passed, metrics = is_plausible_english(latin_res)
+            _, metrics = is_plausible_english(latin_res)
             alphabet_type = "Modulo-29 (Futhorc Runes)"
 
             effective_skips = sorted(skip_indices) if skip_indices else None
@@ -395,7 +392,7 @@ class CipherService:
             res_text = vigenere_decode(payload, key) if is_dec else vigenere_encode(payload, key)
             latin_res = res_text
             ioc = index_of_coincidence(res_text)
-            passed, metrics = is_plausible_english(latin_res)
+            _, metrics = is_plausible_english(latin_res)
             alphabet_type = "Modulo-26 (Classical Latin A-Z)"
             effective_skips = None
 
@@ -451,7 +448,7 @@ class CipherService:
 
         latin_res = decode_runes(res_runes)
         ioc = rune_index_of_coincidence(res_runes)
-        passed, metrics = is_plausible_english(latin_res)
+        _, metrics = is_plausible_english(latin_res)
 
         effective_skips = sorted(skip_indices) if skip_indices else ([56] if f_skip else None)
 
@@ -1076,34 +1073,6 @@ class CipherService:
         indices = [INDEX_BY_RUNE[c] for c in runes if c in INDEX_BY_RUNE]
         return indices, file_meta, payload
 
-    def run_skip_beam(
-        self,
-        target: str,
-        key: str,
-        mode: str = "sub",
-        skip_model: str = "strict_rejection",
-        beam_width: int = 128,
-        cancel_event: Optional[Any] = None,
-    ) -> SkipBeamResult:
-        from ciphers.skip_beam import decode_skip_aware_beam, unified_fst_sweep
-
-        indices, file_meta, _ = self._target_indices(target)
-        k_runes = key if any(c in INDEX_BY_RUNE for c in key) else latin_to_rune(key)
-        k_idx = [INDEX_BY_RUNE[c] for c in k_runes if c in INDEX_BY_RUNE]
-        beam_res = decode_skip_aware_beam(
-            indices, k_idx, beam_width=beam_width, mode=mode, skip_model=skip_model, cancel_event=cancel_event
-        )
-        beam_res["plaintext_latin"] = decode_runes("".join(index_to_rune(i) for i in beam_res.get("dec_indices", [])))
-        fst_res = unified_fst_sweep(indices, k_idx, mode=mode, cancel_event=cancel_event)
-        out: Dict[str, Any] = {
-            "target_input": target,
-            "beam": beam_res,
-            "candidates": [beam_res] + fst_res.get("candidates", [])[:4],
-        }
-        if file_meta:
-            out.update(file_meta)
-        return SkipBeamResult(out)
-
     def run_hill(
         self,
         target: str,
@@ -1159,25 +1128,6 @@ class CipherService:
         if file_meta:
             res.update(file_meta)
         return SboxResult(res)
-
-    def run_spectral_masc(
-        self,
-        target: str,
-        beam_width: int = 240,
-        cancel_event: Optional[Any] = None,
-        progress_callback: Optional[Callable[[Any], None]] = None,
-    ) -> SpectralMascResult:
-        from ciphers.spectral_masc import solve_masc_beam_search
-
-        indices, file_meta, _ = self._target_indices(target)
-        res = solve_masc_beam_search(
-            indices, beam_width=beam_width, cancel_event=cancel_event, progress_callback=progress_callback
-        )
-        res["plaintext_latin"] = decode_runes("".join(index_to_rune(i) for i in res.get("dec_indices", [])))
-        res["target_input"] = target
-        if file_meta:
-            res.update(file_meta)
-        return SpectralMascResult(res)
 
     def run_oracle(
         self,
@@ -1278,29 +1228,3 @@ class CipherService:
         if file_meta:
             res.update(file_meta)
         return NistF29Result(res)
-
-    def run_transposition_2d(
-        self,
-        target: str,
-        downstream_caesar: bool = False,
-        top_k: int = 10,
-        cancel_event: Optional[Any] = None,
-        progress_callback: Optional[Callable[[Any], None]] = None,
-    ) -> Transposition2DResult:
-        from ciphers.transposition_2d import sweep_2d_routes_z29
-
-        payload, file_meta = self._resolve_cipher_input(target)
-        res = sweep_2d_routes_z29(
-            payload,
-            include_splits=True,
-            downstream_caesar=downstream_caesar,
-            top_k=top_k,
-            cancel_event=cancel_event,
-            progress_callback=progress_callback,
-        )
-        for cand in res.get("candidates", []):
-            cand["plaintext_latin"] = decode_runes("".join(index_to_rune(i) for i in cand.get("dec_indices", [])))
-        res["target_input"] = target
-        if file_meta:
-            res.update(file_meta)
-        return Transposition2DResult(res)

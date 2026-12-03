@@ -177,31 +177,3 @@ def inspect_file_headers(filepath: str) -> Dict[str, any]:
         "ancillary_chunks": container_info.get("ancillary_chunks") or container_info.get("ancillary_segments") or [],
         "polyglot_signatures": container_info.get("polyglot_signatures", []),
     }
-
-
-if __name__ == "__main__":
-    sample_cicada_block = """-----BEGIN PGP SIGNED MESSAGE-----
-Hash: SHA512
-
-Welcome pilgrims. The primes are sacred.
-Key ID: 7A35090F
------BEGIN PGP SIGNATURE-----
-Version: GnuPG v1.4.11 (GNU/Linux)
-
-iQIcBAEBCgAGBQJPt58eAAoJEKFOKSB6NQkPgN0P/25g==
------END PGP SIGNATURE-----"""
-
-    res = inspect_pgp_text(sample_cicada_block)
-    print("PGP Verification Result:")
-    print(res)
-    assert res["has_pgp_block"] is True
-    assert res["is_official_key"] is False
-    assert res["cryptographically_verified"] is False
-    assert res["verdict"] == "UNVERIFIED_KEY_ID_REFERENCED"
-
-    res_plain = inspect_pgp_text("Plain corpus note without PGP armor.")
-    assert res_plain["has_pgp_block"] is False
-    assert res_plain["is_official_key"] is False
-    assert res_plain["cryptographically_verified"] is False
-    assert res_plain["verdict"] == "NO_PGP_BLOCK"
-    print("\nOpSec Test: SUCCESS!")

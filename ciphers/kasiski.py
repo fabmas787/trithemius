@@ -10,9 +10,9 @@ Supports both:
 
 Usage:
     from kasiski import (
-        vigenere_decode, vigenere_encode, estimate_key_length, crack_vigenere,
+        vigenere_decode, vigenere_encode,
         rune_vigenere_decode, rune_vigenere_encode, rune_index_of_coincidence,
-        estimate_rune_key_length, generate_primes, generate_fibonacci, generate_totients
+        generate_primes, generate_fibonacci
     )
 """
 
@@ -95,17 +95,6 @@ def index_of_coincidence(text: str) -> float:
     return total / (n * (n - 1))
 
 
-def estimate_key_length(ciphertext: str, max_len: int = 20) -> List[Tuple[int, float]]:
-    """Return candidate key lengths ranked by average IoC of columns."""
-    ciphertext_clean = clean(ciphertext)
-    scores = []
-    for key_len in range(1, max_len + 1):
-        columns = ["".join(ciphertext_clean[i::key_len]) for i in range(key_len)]
-        avg_ioc = sum(index_of_coincidence(col) for col in columns) / key_len
-        scores.append((key_len, avg_ioc))
-    return sorted(scores, key=lambda x: -x[1])
-
-
 def crack_caesar_shift(text: str) -> int:
     """Recover Caesar shift for a column using English letter frequency (chi-squared)."""
     english_freq = {
@@ -128,17 +117,6 @@ def crack_caesar_shift(text: str) -> int:
         if score < best_score:
             best_score, best_shift = score, shift
     return best_shift
-
-
-def crack_vigenere(ciphertext: str, key_length: int) -> str:
-    """Recover a likely English A-Z key of given length via per-column Caesar analysis."""
-    ciphertext_clean = clean(ciphertext)
-    key_chars = []
-    for i in range(key_length):
-        column = ciphertext_clean[i::key_length]
-        shift = crack_caesar_shift(column)
-        key_chars.append(ALPHABET[shift])
-    return "".join(key_chars)
 
 
 def friedman_test(ciphertext: str) -> float:
@@ -295,19 +273,6 @@ def rune_index_of_coincidence(rune_text: str) -> float:
     return total / (n * (n - 1))
 
 
-def estimate_rune_key_length(rune_text: str, max_len: int = 30) -> List[Tuple[int, float]]:
-    """Rank key lengths for rune ciphertext by average column IoC."""
-    runes_only = [c for c in rune_text if c in INDEX_BY_RUNE]
-    scores = []
-    for k_len in range(1, max_len + 1):
-        cols = [runes_only[i::k_len] for i in range(k_len)]
-        avg_ioc = sum(
-            rune_index_of_coincidence("".join(c)) for c in cols
-        ) / k_len
-        scores.append((k_len, round(avg_ioc, 4)))
-    return sorted(scores, key=lambda x: -x[1])
-
-
 # --- Keystream Generators used in Cicada 3301 ---
 
 def generate_primes(n: int) -> List[int]:
@@ -331,11 +296,6 @@ def generate_fibonacci(n: int) -> List[int]:
     while len(fib) < n:
         fib.append(fib[-1] + fib[-2])
     return fib
-
-
-def generate_totients(start: int, count: int) -> List[int]:
-    """Generate sequence of Euler totient values phi(n) starting from start."""
-    return [euler_totient(start + i) for i in range(count)]
 
 
 def generate_prime_totients(count: int, offset: int = 0) -> List[int]:
@@ -466,38 +426,3 @@ def score_composite_runes(indices: List[int]) -> float:
     except ImportError:
         from taxonomy import score_composite_runes as _score_composite_runes
     return _score_composite_runes(indices)
-
-
-def score_quadgram(text: str) -> float:
-    """Compute normalized quadgram/trigram score for decrypted text."""
-    try:
-        from ciphers.al_kindi import ngram_score
-    except ImportError:
-        from al_kindi import ngram_score
-    return ngram_score(text)
-
-
-if __name__ == "__main__":
-    # Test Modulo 29 Rune Vigenere with Welcome message
-    # "A WARNING" or "WELCOME"
-    pt_runes = latin_to_rune("WELCOME PILGRIMS")
-    key = "DIVINITY"
-    ct_runes = rune_vigenere_encode(pt_runes, key)
-    dec_runes = rune_vigenere_decode(ct_runes, key)
-    dec_latin = decode_runes(dec_runes)
-
-    print("Plaintext runes:", pt_runes)
-    print("Ciphertext runes:", ct_runes)
-    print("Decoded runes:", dec_runes)
-    print("Decoded Latin:", dec_latin)
-    assert dec_latin == "WELCOME PILGRIMS"
-    print("Rune Vigenere Test: SUCCESS!")
-
-    # Test Keystream generator
-    primes_10 = generate_primes(10)
-    print("First 10 primes:", primes_10)
-    ct_prime_stream = rune_vigenere_encode(pt_runes, primes_10)
-    dec_prime_stream = rune_vigenere_decode(ct_prime_stream, primes_10)
-    print("Prime stream decoded:", decode_runes(dec_prime_stream))
-    assert decode_runes(dec_prime_stream) == "WELCOME PILGRIMS"
-    print("Prime Keystream Test: SUCCESS!")

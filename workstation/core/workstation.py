@@ -9,7 +9,7 @@ Clean modular orchestrator composing domain services:
 
 import os
 import sys
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if BASE_DIR not in sys.path:
@@ -35,14 +35,11 @@ from workstation.core.results import (
     LexiconResult,
     OpsecResult,
     StatusResult,
-    SkipBeamResult,
     HillResult,
     SboxResult,
-    SpectralMascResult,
     OracleEvalResult,
     StegoDctResult,
     NistF29Result,
-    Transposition2DResult,
 )
 from workstation.services.corpus_service import CorpusService
 from workstation.services.system_service import SystemService
@@ -87,9 +84,6 @@ class TerminalWorkstation:
     @ciphers.setter
     def ciphers(self, val: Any) -> None:
         self._ciphers = val
-
-    def _resolve_cipher_input(self, target: str) -> Tuple[str, Optional[dict]]:
-        return self.ciphers._resolve_cipher_input(target)
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("print_") or name in ("render_json", "print_json"):
@@ -276,17 +270,11 @@ class TerminalWorkstation:
     def run_layout(self, target: str = "all") -> Dict[str, Any]:
         return self.ciphers.run_layout(target)
 
-    def run_skip_beam(self, *args: Any, **kwargs: Any) -> SkipBeamResult:
-        return self.ciphers.run_skip_beam(*args, **kwargs)
-
     def run_hill(self, *args: Any, **kwargs: Any) -> HillResult:
         return self.ciphers.run_hill(*args, **kwargs)
 
     def run_sbox(self, *args: Any, **kwargs: Any) -> SboxResult:
         return self.ciphers.run_sbox(*args, **kwargs)
-
-    def run_spectral_masc(self, *args: Any, **kwargs: Any) -> SpectralMascResult:
-        return self.ciphers.run_spectral_masc(*args, **kwargs)
 
     def run_oracle(self, *args: Any, **kwargs: Any) -> OracleEvalResult:
         return self.ciphers.run_oracle(*args, **kwargs)
@@ -296,9 +284,6 @@ class TerminalWorkstation:
 
     def run_nist_f29(self, *args: Any, **kwargs: Any) -> NistF29Result:
         return self.ciphers.run_nist_f29(*args, **kwargs)
-
-    def run_transposition_2d(self, *args: Any, **kwargs: Any) -> Transposition2DResult:
-        return self.ciphers.run_transposition_2d(*args, **kwargs)
 
     # -------------------------------------------------------------------------
     # Corpus & Document Operations (Delegated to CorpusService)

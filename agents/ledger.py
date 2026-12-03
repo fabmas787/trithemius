@@ -48,16 +48,6 @@ def get_db_path() -> str:
     return os.environ.get("TRITHEMIUS_LEDGER_DB") or _DEFAULT_DB_PATH
 
 
-def get_vector_dir() -> str:
-    """Resolve active ledger directory, honoring VECTOR_DIR patches and env overrides."""
-    if VECTOR_DIR != _INIT_VECTOR_DIR:
-        return VECTOR_DIR
-    env_db = os.environ.get("TRITHEMIUS_LEDGER_DB")
-    if env_db:
-        return os.path.dirname(os.path.abspath(env_db))
-    return _DEFAULT_VECTOR_DIR
-
-
 def _resolve_db_path(db_path: Optional[str]) -> str:
     return db_path if db_path is not None else get_db_path()
 

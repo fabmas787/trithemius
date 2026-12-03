@@ -220,12 +220,6 @@ class StatusResult(TypedResult):
     pgp_fingerprint: str
 
 
-class SkipBeamResult(TypedResult):
-    """Result of anti-repeat skip-aware beam decryption or Plant-and-Recover run."""
-    target_input: str
-    candidates: List[Dict[str, Any]]
-
-
 class HillResult(TypedResult):
     """Result of GF(29) ciphertext-only Hill/Affine Hill solver."""
     target_input: str
@@ -240,13 +234,6 @@ class SboxResult(TypedResult):
     n_tested_hypotheses: int
     z_crit: float
     candidates: List[Dict[str, Any]]
-
-
-class SpectralMascResult(TypedResult):
-    """Result of spectral V-C partition and 5/6-gram Nuhn-Ney beam MASC solver."""
-    target_input: str
-    dec_indices: List[int]
-    score: float
 
 
 class OracleEvalResult(TypedResult):
@@ -273,10 +260,3 @@ class NistF29Result(TypedResult):
     target_input: str
     matrix_rank: Dict[str, Any]
     spectral_blue_noise: Dict[str, Any]
-
-
-class Transposition2DResult(TypedResult):
-    """Result of 2D/split route transposition scan."""
-    target_input: str
-    n_tested_hypotheses: int
-    candidates: List[Dict[str, Any]]

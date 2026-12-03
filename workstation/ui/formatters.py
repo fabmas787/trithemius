@@ -5,11 +5,20 @@ Zero external dependencies.
 """
 
 import textwrap
-from typing import Optional, List, Any
+from typing import Optional, Dict, List, Any
 
 from ciphers.agrippa import decode_runes, is_prime
 from ciphers.running_key import GATEKEEPER_THRESHOLD
 from ciphers.opsec import CICADA_KEY_ID
+
+from workstation.commands import COMMAND_SPECS, CommandSpec, build_command_docs, get_command
+
+
+def _commands_by_category() -> Dict[str, List[CommandSpec]]:
+    categories: Dict[str, List[CommandSpec]] = {}
+    for spec in COMMAND_SPECS:
+        categories.setdefault(spec.category, []).append(spec)
+    return categories
 
 
 class ConsoleRenderer:
@@ -29,546 +38,7 @@ class ConsoleRenderer:
                         return wrapped
                     setattr(self, attr, _make_wrapped(orig_method))
 
-    COMMAND_DOCS = {
-        "/page": {
-            "syntax": "/page <page_num>",
-            "summary": "Inspect and transcribe specific Liber Primus page from corpus",
-            "description": (
-                "Locates and inspects canonical Liber Primus pages in corpus/ matching the\n"
-                "given page number (e.g. 0, 56, 73). Displays document header, total lines,\n"
-                "raw Futhorc runes, and English transcription preview."
-            ),
-            "options": [],
-            "examples": [
-                "/page 56",
-                "/page 00",
-                "/page 73",
-            ],
-        },
-        "/gematria": {
-            "syntax": "/gematria <runes_or_latin>",
-            "summary": "Gematria Primus prime sum, totient, prime check & Atbash reflection",
-            "description": (
-                "Sacred number-theory calculator using Agrippan occult philosophy and the\n"
-                "Cicada 3301 Gematria Primus 29-rune mapping. Converts Latin to Futhorc runes\n"
-                "(and vice-versa), computes total prime sum, tests primality, computes Euler's\n"
-                "totient phi(n), prime factorizes composite sums, calculates individual word\n"
-                "prime sums, and applies Atbash reciprocal rune reflection."
-            ),
-            "options": [],
-            "examples": [
-                "/gematria ᚹᛖᛚᚳᚩᛗᛖ",
-                "/gematria WELCOME PILGRIMS",
-                "/gematria ᛗᚣᚱᚳ ᛞᛁᚠᛁᚾᛁᛏᚣ",
-            ],
-        },
-        "/atbash": {
-            "syntax": "/atbash <text_filepath_or_page> [--shift N]",
-            "summary": "Modulo-29 Atbash and Caesar-shifted Atbash reflection cipher",
-            "description": (
-                "Applies Atbash reciprocal reflection over the 29-rune Futhorc alphabet:\n"
-                "    decimal[i] = (28 - decimal[i]) mod 29\n"
-                "If --shift is specified, adds an additive Caesar shift:\n"
-                "    decimal[i] = ((28 - decimal[i]) + shift) mod 29\n"
-                "Canonical methods:\n"
-                "- Shift 0: Page 00 ('A warning', 01.jpg)\n"
-                "- Shift 3: Koan 1 (06.jpg - 09.jpg, chunks 4-7; self-inverse involution)"
-            ),
-            "options": [
-                "--shift N / -s N: Caesar shift added after Atbash (default: 0; Koan 1 uses 3)",
-            ],
-            "examples": [
-                "/atbash 00",
-                "/atbash 06 --shift 3",
-                "/atbash \"ᚪ᛫ᚹᚪᚱᚾᚾᚷ...\"",
-            ],
-        },
-        "/vigenere": {
-            "syntax": "/vigenere <enc|dec> <text_filepath_or_page> <key> [--f-skip] [--skip-indices ...]",
-            "summary": "Modulo-29 (Futhorc) or Modulo-26 (Latin) Vigenère cipher solver",
-            "description": (
-                "Cryptanalytic polyalphabetic solver. Accepts raw text, a file path (e.g. corpus/page_56_runes.md),\n"
-                "or a page number (e.g. 56). For transcript files, automatically extracts clean runic text\n"
-                "isolated from markdown headers and comments. If runes are detected in text or key,\n"
-                "executes Modulo-29 rune shift algebra based on Gematria Primus rune indices.\n"
-                "Otherwise executes Modulo-26 Classical Latin shift algebra. Supports cleartext Fehu (F)\n"
-                "skips where key pointer pauses and Fehu passes through unencrypted (as on Welcome & Koan 2).\n"
-                "Automatically passes decrypted text through the Al-Kindi statistical gatekeeper to compute\n"
-                "Index of Coincidence (IoC), Chi-squared distance to English letter distribution,\n"
-                "and English dictionary word ratio to determine plausibility."
-            ),
-            "options": [
-                "enc / encode: Encrypt plaintext using key",
-                "dec / decode: Decrypt ciphertext using key",
-                "--f-skip: Enable cleartext Fehu keystream pause (default skip schedules for DIVINITY / FIRFUMFERENFE)",
-                "--skip-indices: Explicit comma-separated skip indices (e.g. 48,74,84...)",
-            ],
-            "examples": [
-                "/vigenere dec 01 DIVINITY --f-skip",
-                "/vigenere dec 12 FIRFUMFERENFE --f-skip",
-                "/vigenere dec corpus/page_56_runes.md DIVINITY",
-                "/vigenere enc \"WELCOME PILGRIMS\" CICADA",
-            ],
-        },
-        "/totient-stream": {
-            "syntax": "/totient-stream <enc|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]",
-            "summary": "Liber Primus Prime Totient Stream Cipher (phi(p_i) = p_i - 1 mod 29)",
-            "description": (
-                "Executes the canonical Liber Primus stream cipher based on Euler totients of prime numbers:\n"
-                "    decimal[i] = (decimal[i] - (primes[i + offset] - 1)) mod 29\n"
-                "where primes[k] is the k-th prime (2, 3, 5, 7, 11, ...). Supports cleartext Fehu (F) skips\n"
-                "(as on Page 56.jpg / 73.jpg 'An end', where index 56 has an unencrypted Fehu pausing the prime pointer)."
-            ),
-            "options": [
-                "enc / encode: Encrypt plaintext using prime totient stream",
-                "dec / decode: Decrypt ciphertext using prime totient stream",
-                "--offset N: Starting offset into prime sequence (default: 0)",
-                "--f-skip: Enable cleartext Fehu skip (defaults to skip index 56 for Page 56/73)",
-                "--skip-indices: Comma-separated list of explicit rune positions to skip",
-            ],
-            "examples": [
-                "/totient-stream dec 71 --f-skip",
-                "/totient-stream dec 56 --f-skip",
-                "/totient-stream enc \"AN END WITHIN THE DEEP WEB\" --f-skip",
-            ],
-        },
-        "/totient": {
-            "syntax": "/totient <enc|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]",
-            "summary": "Liber Primus Prime Totient Stream Cipher (phi(p_i) = p_i - 1 mod 29)",
-            "description": (
-                "Executes the canonical Liber Primus stream cipher based on Euler totients of prime numbers:\n"
-                "    decimal[i] = (decimal[i] - (primes[i + offset] - 1)) mod 29\n"
-                "where primes[k] is the k-th prime (2, 3, 5, 7, 11, ...). Supports cleartext Fehu (F) skips\n"
-                "(as on Page 56.jpg / 73.jpg 'An end', where index 56 has an unencrypted Fehu pausing the prime pointer)."
-            ),
-            "options": [
-                "enc / encode: Encrypt plaintext using prime totient stream",
-                "dec / decode: Decrypt ciphertext using prime totient stream",
-                "--offset N: Starting offset into prime sequence (default: 0)",
-                "--f-skip: Enable cleartext Fehu skip (defaults to skip index 56 for Page 56/73)",
-                "--skip-indices: Comma-separated list of explicit rune positions to skip",
-            ],
-            "examples": [
-                "/totient dec 71 --f-skip",
-                "/totient dec 56 --f-skip",
-                "/totient enc \"AN END WITHIN THE DEEP WEB\" --f-skip",
-            ],
-        },
-        "/solve": {
-            "syntax": "/solve [page_id|all]",
-            "summary": "Solve and verify canonical Liber Primus solved pages from official wiki",
-            "description": (
-                "Executes and validates the exact canonical cryptographic methods documented on the\n"
-                "Uncovering Cicada wiki for all 9 solved Liber Primus pages:\n"
-                "1. Page 00: Atbash in F_29\n"
-                "2. Welcome (01-02): Vigenère DIVINITY with cleartext F-skips\n"
-                "3. Some wisdom (03): Direct Gematria transliteration\n"
-                "4. Koan 1 (04-07): Atbash + Caesar (+3) in F_29\n"
-                "5. The loss of divinity (08-11): Direct Gematria transliteration\n"
-                "6. Koan 2 (12-13): Vigenère FIRFUMFERENFE with cleartext F-skips\n"
-                "7. An instruction (14): Direct Gematria transliteration\n"
-                "8. An end (71 / 56.jpg): Prime Totient Stream Cipher with Fehu skip\n"
-                "9. Parable (72 / 57.jpg): Direct Gematria transliteration"
-            ),
-            "options": [
-                "target: Page number, name, or 'all' to verify entire suite (default: all)",
-            ],
-            "examples": [
-                "/solve",
-                "/solve all",
-                "/solve 00",
-                "/solve welcome",
-                "/solve koan1",
-                "/solve 71",
-            ],
-        },
-        "/crack": {
-            "syntax": "/crack <text_filepath_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane] [--zlead]",
-            "summary": "Automated Liber Primus GF(29) Cryptanalytic Cascade Solver with Apple Silicon Acceleration",
-            "description": (
-                "Executes the full 10-stage end-to-end cryptanalytic taxonomy pipeline:\n"
-                "1. Triage: Unigram IC, normalized kappa, bigram IC, and conditional entropy.\n"
-                "2. Period Detection: Kasiski weighted GCD, difference periodogram comb, and column IoC.\n"
-                "3. Periodic Solvers: Separable T-table coordinate optimization, MIC gauge scan, and coupled hill climbing.\n"
-                "4. Dictionary Attack: O(m) candidate keyword evaluation using precomputed T-tables.\n"
-                "5. Metal GPU Compound Sweeps: Evaluates all W^2 multi-word compound phrases on Metal shaders.\n"
-                "6. Deterministic Streams: Totients phi(p), primes, Fibonacci, and natural counters with Fehu skip.\n"
-                "7. Crib Dragging: Implied key linear complexity (Berlekamp-Massey) and stream hash bank matching.\n"
-                "8. Apple Neural Engine Reranking: Cosine semantic naturalness scoring on CoreML ANE.\n"
-                "9. Deep Mode (--deep): 812-space affine transforms, autokey, and cross-page running-key correlation.\n"
-                "10. Verification & Ledger: Monte Carlo surrogate shuffle test and persistent SQLite logging.\n\n"
-                "Tip: To sweep millions of keys from a wordlist or book with compressed TestedKeySet\n"
-                "deduplication (automatically skipping already-tested keys), use /key-sweep or /running-key-scan."
-            ),
-            "options": [
-                "--deep:              Slow exhaustive search: enables 812 affine GF(29) transforms, autokey, cross-page running keys, and Metal compound sweeps. Use when fast stages fail.",
-                "--compound:          Sweep all W^2 two-word compound keys (w1 + w2) on Metal GPU without running the rest of --deep. Best for multi-word Vigenere keys.",
-                "--randomize/--random: Shuffle and sample from the full corpus lexicon instead of only top-ranked curated words. Use across runs for wider vocabulary coverage.",
-                "--rotations:         Test every cyclic phase rotation of each dictionary keyword (e.g. DIVINITY, IVINITYD...). Use when ciphertext starts mid-key.",
-                "--f-skip:            Enable cleartext Fehu (F) keystream pause sweeps in Vigenere and stream stages (opt-in).",
-                "--extended-dict:     Score the 1.25M-word extended dictionary in T-table sweeps.",
-                "--force-retest-cribs: Ignore prior ledger exclusions and re-test cribs.",
-                "--unaligned-cribs:   Disable word-boundary alignment in crib dragging.",
-                "--crib-limit N:      Cap the number of crib words dragged across ciphertext in Stage 7 (non-negative int). 0 skips Stage 7; omit for full crib set.",
-                "--top-k N:           Number of highest-scoring candidate decryptions to validate with Monte Carlo surrogates and display (default: 5).",
-                "--seed N:            Deterministic PRNG seed for randomized sampling and Monte Carlo tests.",
-                "--no-metal:          Force CPU execution instead of Apple Silicon Metal GPU shaders (useful for debugging or hardware comparison).",
-                "--no-ane:            Skip Apple Neural Engine (CoreML) semantic reranking; rely purely on statistical rune n-gram and IoC scoring.",
-                "--zlead:             Sort leaderboard by Z-score descending (highest first) instead of fitness score.",
-            ],
-            "examples": [
-                "/crack 56",
-                "/crack corpus/page_56_runes.md",
-                "/crack 56 --compound",
-                "/crack 56 --deep",
-                "/crack 56 --randomize --rotations",
-                "/crack 56 --crib-limit 200 --top-k 3",
-                "/crack \"ᛠᛁᚪ᛫ᛋᚣᛗᛞᚣᛋ᛫ᛒᛞᛄᛞ...\"",
-            ],
-        },
-        "/hardware": {
-            "syntax": "/hardware (aliases: /gpu, /metal, /ane)",
-            "summary": "Query and benchmark Apple Silicon Metal GPU and Apple Neural Engine acceleration",
-            "description": (
-                "Displays detailed hardware telemetry for Apple Silicon hardware acceleration:\n"
-                "- Metal GPU device name, unified memory buffer allocation, and compute pipeline state\n"
-                "- GPU benchmark testing 1,000,000 combinatorial key evaluations (throughput in M keys/sec)\n"
-                "- Apple Neural Engine (ANE) status, core count, TOPS compute capacity, and CoreML provider"
-            ),
-            "options": [],
-            "examples": [
-                "/hardware",
-                "/gpu",
-                "/metal",
-                "/ane",
-            ],
-        },
-        "/ledger": {
-            "syntax": "/ledger [page_id_or_word]",
-            "summary": "Inspect recorded cryptanalytic attempts in the SQLite hypothesis ledger",
-            "description": (
-                "Displays telemetry from the persistent SQLite hypothesis ledger:\n"
-                "- Number of unique candidate words tested for a page or globally\n"
-                "- Total attempt records stored in SQLite\n"
-                "- Sample recently tested words to confirm deduplication\n"
-                "- Case-insensitive substring lookup against previous hypotheses"
-            ),
-            "options": [
-                "page_id: Target page to filter attempts (default: all pages)",
-                "word: Hypothesis keyword to search in ledger history",
-            ],
-            "examples": [
-                "/ledger",
-                "/ledger 56",
-                "/ledger DIVINE",
-            ],
-        },
-        "/triage": {
-            "syntax": "/triage <text_filepath_or_page>",
-            "summary": "Statistical triage & cipher family classification",
-            "description": (
-                "Computes unigram IC, normalized kappa (29*IC), bigram IC, conditional entropy,\n"
-                "and word-length distribution to classify ciphertext into Monoalphabetic, Periodic\n"
-                "Polyalphabetic, Transposition, or Stream/OTP cipher families."
-            ),
-            "options": [],
-            "examples": [
-                "/triage 56",
-                "/triage corpus/page_00_runes.md",
-            ],
-        },
-        "/period": {
-            "syntax": "/period <text_filepath_or_page> [max_period]",
-            "summary": "Key length & difference periodogram comb filter estimation",
-            "description": (
-                "Performs multi-metric consensus key length estimation ensembling Kasiski\n"
-                "weighted GCD voting, difference periodogram chi-squared comb filtering, and\n"
-                "column Index of Coincidence across periods m = 1..max_period."
-            ),
-            "options": [],
-            "examples": [
-                "/period 56",
-                "/period corpus/page_56_runes.md 24",
-            ],
-        },
-        "/crib": {
-            "syntax": "/crib <text_filepath_or_page> <crib_word>",
-            "summary": "Slide crib word to extract & analyze implied key fragments",
-            "description": (
-                "Slides candidate crib across all ciphertext positions and evaluates implied\n"
-                "keystream fragments: Berlekamp-Massey linear complexity over GF(29), constant\n"
-                "finite differences, and O(1) matching against precomputed deterministic stream hash bank."
-            ),
-            "options": [],
-            "examples": [
-                "/crib 56 DIVINITY",
-                "/crib 56 WELCOME",
-                "/crib corpus/page_56_runes.md SACRED",
-            ],
-        },
-        "/opsec": {
-            "syntax": "/opsec <text_or_filepath>",
-            "summary": "Verify Cicada 3301 PGP 7A35090F signature & Shannon entropy",
-            "description": (
-                "Evaluates operational security and steganographic features of text or files.\n"
-                "Checks for valid PGP message blocks and authenticates against the Cicada 3301\n"
-                "PGP key (Key ID: 7A35090F, Fingerprint: 52C1 40A7 325F 33B4 7136 2950 20EE 2E87 7A35 090F).\n"
-                "Performs header inspection for file format markers and computes Shannon entropy\n"
-                "(0-8 bits/byte) to identify encrypted payloads vs plain English text."
-            ),
-            "options": [],
-            "examples": [
-                "/opsec corpus/page_71_solved.md",
-                "/opsec \"-----BEGIN PGP SIGNED MESSAGE-----\\n...\"",
-            ],
-        },
-        "/layout": {
-            "syntax": "/layout [target|calibrate]",
-            "summary": "Layout side-channel mutual information analysis & calibration",
-            "description": (
-                "Models Liber Primus pages as multiplexed symbol and layout streams.\n"
-                "Evaluates discrete mutual information I(layout ; keystream shift) for word lengths,\n"
-                "line lengths, runic separators (᛫, ᛬, ᛭), and Fehu interrupt positions.\n"
-                "Applies Miller-Madow bias correction and Besag-Clifford sequential Monte Carlo null testing.\n"
-                "When run with 'calibrate' (or no arguments), evaluates all known-solved pages (0, 56, 57, 73)\n"
-                "and persists results to the hypothesis ledger under family 'layout-carrier'."
-            ),
-            "options": [
-                "target: Page ID, filepath, or raw runic text",
-                "calibrate / all: Run calibration across all solved pages and persist to ledger",
-            ],
-            "examples": [
-                "/layout calibrate",
-                "/layout 56",
-                "/layout corpus/page_00_runes.md",
-            ],
-        },
-        "/organize": {
-            "syntax": "/organize",
-            "summary": "Deduplicate and classify corpus documents via Porta",
-            "description": (
-                "Corpus curation engine (Porta). Computes SHA-256 digests and normalized rune\n"
-                "signatures across all corpus files. Moves duplicates into corpus/_duplicates/\n"
-                "and generates structured classification metadata."
-            ),
-            "options": [],
-            "examples": [
-                "/organize",
-            ],
-        },
-        "/status": {
-            "syntax": "/status",
-            "summary": "Display offline system telemetry, corpus count & PGP identity",
-            "description": (
-                "Prints real-time workstation telemetry, including hardware profile,\n"
-                "indexed corpus document count, and authentic Cicada 3301 PGP identity."
-            ),
-            "options": [],
-            "examples": [
-                "/status",
-            ],
-        },
-        "/profile": {
-            "syntax": "/profile [standard|low-spec]",
-            "summary": "Toggle hardware profile between standard and low-spec memory footprint",
-            "description": (
-                "Adjusts workstation execution profile for hardware optimization.\n"
-                "'standard' uses full batch sizing; 'low-spec' restricts heavy allocations\n"
-                "and worker caches on resource-constrained machines."
-            ),
-            "options": [
-                "standard / std / high: Full hardware throughput profile",
-                "low / low-spec / lowspec: Low-memory workstation profile",
-            ],
-            "examples": [
-                "/profile standard",
-                "/profile low-spec",
-            ],
-        },
-        "/bench": {
-            "syntax": "/bench [--profile] [--compare BASELINE] [--save-baseline NAME]",
-            "summary": "Run microsecond latency benchmark suite & hotspot profiling",
-            "description": (
-                "Executes the Trithemius performance benchmark suite. Measures cryptographic\n"
-                "primitive latencies (Agrippa, Kasiski, Al-Kindi, Shannon entropy) and\n"
-                "running-key/taxonomy speed. Supports Python cProfile hotspot profiling."
-            ),
-            "options": [
-                "--profile: Run cProfile and print top 20 hotspot functions",
-                "--compare NAME: Compare latencies against a saved baseline",
-                "--save-baseline NAME: Save results as a tagged baseline",
-            ],
-            "examples": [
-                "/bench",
-                "/bench --profile",
-            ],
-        },
-        "/help": {
-            "syntax": "/help [command]",
-            "summary": "Display command manual or detailed help for a specific command",
-            "description": (
-                "Shows the complete command manual categorized by function, or detailed\n"
-                "syntax, algorithms, and examples for a specific command."
-            ),
-            "options": [],
-            "examples": [
-                "/help",
-                "/help gematria",
-                "/help vigenere",
-                "/help crack",
-            ],
-        },
-        "/running-key": {
-            "syntax": "/running-key <page> <text_file> [--mode sub|add|beaufort] [--f-skip] [--offset N]",
-            "summary": "GF(29) running-key decryption against reference text",
-            "description": (
-                "Evaluates running-key cipher over GF(29) using a canonical reference text.\n"
-                "Supports standard subtraction (sub), additive (add), and Beaufort modes,\n"
-                "with dynamic Fehu-skip simulation where cleartext Fehu does not advance the keystream."
-            ),
-            "options": [
-                "--mode: Decryption mode: sub, add, or beaufort (default: sub)",
-                "--f-skip: Enable cleartext Fehu keystream pause",
-                "--offset: Keystream start index offset (default: 0)",
-            ],
-            "examples": [
-                "/running-key 56 corpus/reference_texts/blake_marriage_heaven_hell.txt --mode sub --f-skip",
-                "/running-key 56 emerson_self_reliance.txt --offset 100",
-            ],
-        },
-        "/running-key-scan": {
-            "syntax": "/running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N] [--force] [--f-skip]",
-            "summary": "Sliding window running-key scan across canonical reference texts",
-            "description": (
-                "Scans all .txt reference texts in corpus/reference_texts/ across shift modes,\n"
-                "skipping already-completed sweeps via O(1) batch_digest unless --force is set. Pass --f-skip to also test Fehu-skip."
-            ),
-            "options": [
-                "--ref-dir: Reference texts directory (default: corpus/reference_texts)",
-                "--step: Sliding window step size (default: 1)",
-                "--top-k / --limit: Number of top candidate alignments to retain (default: 5)",
-                "--force: Bypass O(1) batch_digest dedup cache and re-scan",
-                "--f-skip: Also test cleartext Fehu (F) keystream pause mode",
-            ],
-            "examples": [
-                "/running-key-scan 56",
-                "/running-key-scan 56 --step 2 --top-k 10",
-                "/running-key-scan 56 --force",
-            ],
-        },
-        "/key-sweep": {
-            "syntax": "/key-sweep <page_or_file> [--wordlist FILE] [--mode sub|add|beaufort] [--period N] [--f-skip] [--rotations] [--variants] [--top-k N] [--force] [--no-metal]",
-            "summary": "Batch-test large key lists at once with Metal GPU & compressed TestedKeySet dedup",
-            "description": (
-                "Evaluates large wordlists or the extended dictionary against a target page in batches.\n"
-                "Previously tested keys are skipped automatically using compressed TestedKeySet\n"
-                "fingerprints stored in the SQLite ledger."
-            ),
-            "options": [
-                "--wordlist / --keys-file FILE: Newline-delimited key/wordlist file (default: master dictionary)",
-                "--mode / -m: Decryption mode: sub, add, or beaufort (default: sub)",
-                "--period / -p N: Fixed key period (default: top-3 consensus periods)",
-                "--f-skip: Decode top survivors with cleartext Fehu (F) keystream pause",
-                "--rotations: Expand each key with all cyclic phase rotations",
-                "--variants: Expand each key with reversal and runic/suffix variants",
-                "--top-k / -k N: Number of top candidates to retain (default: 10)",
-                "--force: Bypass TestedKeySet deduplication and re-test all keys",
-                "--no-metal: Disable Apple Silicon Metal GPU batch scoring",
-            ],
-            "examples": [
-                "/key-sweep 56",
-                "/key-sweep 56 --wordlist keys.txt --period 14",
-                "/key-sweep 56 --rotations --variants --top-k 20 --force",
-            ],
-        },
-        "/lexicon": {
-            "syntax": "/lexicon [phrases|words|extended|all] [--limit N]",
-            "summary": "Inspect master vocabulary, philosophical phrases, and reference words",
-            "description": (
-                "Displays curated multi-word philosophical aphorisms, extended English wordlists,\n"
-                "and master cryptanalytic keywords used for crib dragging and key generation."
-            ),
-            "options": [
-                "phrases: Curated multi-word philosophical aphorisms (default)",
-                "words: Master keyword dictionary",
-                "extended: Extended multi-source dictionary sample",
-                "all: Complete vocabulary overview",
-            ],
-            "examples": [
-                "/lexicon phrases",
-                "/lexicon words",
-                "/lexicon extended --limit 30",
-            ],
-        },
-        "/clear": {
-            "syntax": "/clear",
-            "summary": "Clear terminal screen buffer",
-            "description": "Clears the active terminal window for a clean workspace.",
-            "options": [],
-            "examples": [
-                "/clear",
-            ],
-        },
-        "/explain": {
-            "syntax": "/explain",
-            "summary": "Inspect mathematical calculation steps and formulas from last operation",
-            "description": (
-                "Displays step-by-step mathematical calculation events from the most recent\n"
-                "solver run (e.g. /crack), showing modules, formulas, substitutions, and verdicts."
-            ),
-            "options": [],
-            "examples": [
-                "/explain",
-                "/trace",
-            ],
-        },
-        "/exit": {
-            "syntax": "/exit  OR  /quit",
-            "summary": "Safely exit and disconnect from Trithemius Workstation",
-            "description": "Terminates the interactive workstation session and returns to shell.",
-            "options": [],
-            "examples": [
-                "/exit",
-                "/quit",
-            ],
-        },
-        "/hill": {
-            "syntax": "/hill <text_or_page> [--dim 2|3|4] [--no-affine] [--phase-all]",
-            "summary": "Ciphertext-only projective GL_d(F_29) Hill / Affine Hill solver",
-            "description": "Screens projective GF(29) rows by IoC and assembles invertible Hill keys via directed bigram graphs.",
-            "options": ["--dim N: Block dimension 2..4 (default 2)", "--no-affine: Restrict to v=0 linear matrices", "--phase-all: Sweep all start phases"],
-            "examples": ["/hill 56 --dim 2", "/hill 56 --dim 3 --phase-all"],
-        },
-        "/sbox": {
-            "syntax": "/sbox <text_or_page> [--top-k N]",
-            "summary": "Disjoint non-linear F_29 S-Box sweep (inverse, power, Mobius)",
-            "description": "Evaluates 31,668 disjoint non-linear S-Boxes (affine-inverse, non-trivial power-affine, and Mobius).",
-            "options": ["--top-k N: Maximum top results to return (default 10)"],
-            "examples": ["/sbox 56", "/sbox 18 --top-k 5"],
-        },
-        "/stego-dct": {
-            "syntax": "/stego-dct <filepath> [--no-native]",
-            "summary": "Fridrich OutGuess 0.2 JPEG DCT & text whitespace steganalysis",
-            "description": "Detects 2-pass OutGuess 0.2 blockiness (4-px crop calibration), JSteg PoV chi^2, F5 shrinkage, and text zero-width/whitespace bits.",
-            "options": ["--no-native: Disable optional libjpeg C bridge"],
-            "examples": ["/stego-dct scan.jpg", "/stego-dct page.txt"],
-        },
-        "/nist-f29": {
-            "syntax": "/nist-f29 <text_or_page> [--dim 4] [--perm 200]",
-            "summary": "Calibrated GF(29) matrix rank binomial & AR(1) blue-noise FFT suite",
-            "description": "Runs exact 2-class binomial GF(29) rank test and AR(1)-whitened 29-channel permutation calibration.",
-            "options": ["--dim N: Matrix dimension (default 4)", "--perm N: Permutation count (default 200)"],
-            "examples": ["/nist-f29 56", "/nist-f29 18 --perm 300"],
-        },
-        "/oracle": {
-            "syntax": "/oracle <text_or_page> [--surrogates 100]",
-            "summary": "5-register runic statistical oracle (Modern/Archaic EN, Latin, Vowel-Dropped, Greek)",
-            "description": "Evaluates Futhorc indices across 5 linguistic registers with doublet-repaired surrogates and N_eff*5 Z_crit gating.",
-            "options": ["--surrogates N: Number of surrogate shuffles (default 100)"],
-            "examples": ["/oracle 56", "/oracle \"IN PRINCIPIO ERAT VERBUM\""],
-        },
-    }
-
+    COMMAND_DOCS = build_command_docs()
 
     def print_gematria(self, data: dict):
         print("\n+--- [GEMATRIA PRIMUS ARITHMETIC] -----------------------------------------")
@@ -685,11 +155,6 @@ class ConsoleRenderer:
         print(f"| English Words:   {m.get('word_ratio', 'N/A')} ({m.get('word_ratio', 0)*100:.1f}%)")
         print(f"| Gatekeeper:      [{m.get('verdict', 'UNKNOWN')}]")
         print("+--------------------------------------------------------------------------\n")
-
-
-    def print_totient(self, data: dict):
-        """Alias for print_totient_stream."""
-        return self.print_totient_stream(data)
 
 
     def print_solve(self, data: dict):
@@ -1099,119 +564,54 @@ class ConsoleRenderer:
         print("+--------------------------------------------------------------------------\n")
 
 
-    def print_command_list(self):
-        """Display refined, categorized command reference divided by type."""
+    def print_command_list(self) -> None:
+        """Display a compact list of commands and aliases by category."""
         print("-" * 78)
         print("COMMANDS REFERENCE: (Categorized by Type)")
-        print("  [CRYPTANALYSIS]  /crack       /solve       /gematria      /atbash")
-        print("                   /vigenere    /totient     /totient-stream /triage")
-        print("                   /period      /crib        /opsec         /layout")
-        print("                   /key-sweep   /lexicon     /running-key")
-        print("                   /running-key-scan        /explain       /ledger")
-        print("  [CORPUS]         /page        /organize")
-        print("  [SYSTEM]         /status      /profile     /bench         /hardware")
-        print("                   /clear       /help        /exit (/quit)")
-        print("                   (Hardware aliases: /gpu, /metal, /ane)")
+        for category, specs in _commands_by_category().items():
+            print(f"  [{category}]")
+            names = "  ".join(f"/{name}" for spec in specs for name in (spec.name, *spec.aliases))
+            print(textwrap.fill(names, width=78, initial_indent="    ", subsequent_indent="    ",
+                                break_on_hyphens=False))
         print("-" * 78)
 
-
-    def print_help(self, command: Optional[str] = None):
-        """Explain every command and its functions, with optional per-command deep dive."""
-        import textwrap
-
+    def print_help(self, command: Optional[str] = None) -> None:
+        """Display the categorized manual or detailed help for one command."""
         if command:
-            cmd_norm = command.strip().lower()
-            if not cmd_norm.startswith("/"):
-                cmd_norm = "/" + cmd_norm
-            if cmd_norm in ("/quit",):
-                cmd_norm = "/exit"
-            if cmd_norm in self.COMMAND_DOCS:
-                doc = self.COMMAND_DOCS[cmd_norm]
-                header = f"+--- [HELP: {cmd_norm}] "
-                dashes = "-" * max(2, 78 - len(header))
-                print(f"\n{header}{dashes}")
-                print(f"| Summary:     {doc['summary']}")
-                print(f"| Syntax:      {doc['syntax']}")
-                print(f"| Description: {doc['description']}")
-                if doc.get("options"):
-                    print("|\n| Options / Flags:")
-                    for opt in doc["options"]:
-                        print(f"|   {opt}")
-                if doc.get("examples"):
-                    print("|\n| Examples:")
-                    for ex in doc["examples"]:
-                        print(f"|   {ex}")
-                print("+" + "-" * 77 + "\n")
-                return
-            else:
+            spec = get_command(command)
+            if spec is None:
                 print(f"[!] Unknown command '{command}'. Type '/help' for full command manual.\n")
                 return
 
-        # Full manual display categorized by function
+            doc = self.COMMAND_DOCS[f"/{spec.name}"]
+            header = f"+--- [HELP: /{spec.name}] "
+            print(f"\n{header.ljust(78, '-')}")
+            print(f"| Summary:     {doc['summary']}")
+            print(f"| Syntax:      {doc['syntax']}")
+            if spec.aliases:
+                print("| Aliases:     " + ", ".join(f"/{alias}" for alias in spec.aliases))
+            print(f"| Description: {doc['description']}")
+            if doc["options"]:
+                print("|\n| Options / Flags:")
+                for option in doc["options"]:
+                    print(f"|   {option}")
+            print("|\n| Examples:")
+            for example in doc["examples"]:
+                print(f"|   {example}")
+            print("+" + "-" * 77 + "\n")
+            return
+
         print("\n" + "=" * 78)
         print("TRITHEMIUS WORKSTATION — COMPLETE COMMAND REFERENCE MANUAL")
         print("=" * 78)
-
-        categories = [
-            ("1. CORPUS & KNOWLEDGE", [
-                ("/page <page_num>", "Inspect and transcribe specific Liber Primus page from corpus"),
-                ("/organize", "Deduplicate and classify corpus documents cleanly"),
-            ]),
-            ("2. CRYPTANALYSIS & SACRED NUMEROLOGY", [
-                ("/gematria <runes|latin>", "Gematria Primus prime sum, totient, prime check & Atbash"),
-                ("/atbash <t> [--shift N]", "Modulo-29 Atbash and Caesar-shifted Atbash reflection cipher"),
-                ("/vigenere <enc|dec> <t> <k>", "Modulo-29 (Futhorc) or Modulo-26 (Latin) Vigenère cipher solver"),
-                ("/totient <m> <t>", "Prime Totient Stream Cipher or single-value totient"),
-                ("/totient-stream <m> <t>", "Liber Primus Prime Totient Stream Cipher (phi(p) = p - 1)"),
-                ("/solve [target|all]", "Solve and verify canonical Liber Primus solved pages from wiki"),
-                ("/crack <target> [options]", "Automated Liber Primus GF(29) Cryptanalytic Cascade Solver"),
-                ("/triage <target>", "Statistical triage & cipher family classification (IC, kappa, entropy)"),
-                ("/period <target> [max_p]", "Key length consensus & difference periodogram comb filter"),
-                ("/crib <target> <crib>", "Slide known crib for Berlekamp-Massey LC & stream matching"),
-                ("/opsec <target>", "Verify Cicada 3301 PGP 7A35090F signature & Shannon entropy"),
-                ("/layout [target|calibrate]", "Layout side-channel mutual information & calibration"),
-                ("/running-key <p> <t>", "GF(29) running-key decryption against reference text"),
-                ("/running-key-scan <p>", "Sliding window running-key scan across reference texts"),
-                ("/key-sweep <target>", "Batch-test large key lists with Metal GPU & TestedKeySet dedup"),
-                ("/lexicon [mode]", "Inspect master vocabulary and philosophical phrases"),
-                ("/hill <target> [--dim N]", "Ciphertext-only projective GL_d(F_29) Hill & Affine Hill solver"),
-                ("/sbox <target>", "Disjoint non-linear GF(29) S-Box sweep (31,668 maps)"),
-                ("/stego-dct <filepath>", "Fridrich OutGuess 0.2 JPEG DCT & text whitespace steganalysis"),
-                ("/nist-f29 <target>", "Calibrated GF(29) rank binomial & AR(1) blue-noise FFT suite"),
-                ("/oracle <target>", "5-register runic oracle (Modern/Archaic EN, Latin, VD, Greek)"),
-                ("/ledger [page]", "Inspect tested words and attempts in SQLite ledger"),
-                ("/explain (alias: /trace)", "Show mathematical trace from the last solver run"),
-            ]),
-            ("3. HARDWARE & SYSTEM", [
-                ("/hardware (/gpu, /metal, /ane)", "Inspect Apple Silicon Metal GPU and ANE acceleration"),
-                ("/profile [mode]", "Toggle hardware profile between standard and low-spec footprint"),
-                ("/status", "Display offline system telemetry and corpus metrics"),
-                ("/bench [options]", "Run microsecond latency benchmark suite & hotspot profiling"),
-                ("/clear", "Clear terminal screen buffer"),
-                ("/help [command]", "Display command manual or detailed help for a specific command"),
-                ("/exit, /quit", "Safely exit and disconnect from Trithemius Workstation"),
-            ]),
-        ]
-
-        syn_w = 30
-        sum_w = 78 - syn_w - 4
-        indent = " " * (syn_w + 4)
-
-        for cat_title, cmd_tuples in categories:
-            cat_header = f"--- {cat_title} "
-            cat_dashes = "-" * max(2, 78 - len(cat_header))
-            print(f"\n{cat_header}{cat_dashes}")
-            for syn, summ in cmd_tuples:
-                wrapped = textwrap.wrap(summ, width=sum_w)
-                if not wrapped:
-                    wrapped = [""]
-                print(f"  {syn:<{syn_w}}  {wrapped[0]}")
-                for extra in wrapped[1:]:
-                    print(f"{indent}{extra}")
-
+        for category, specs in _commands_by_category().items():
+            print("\n" + f"--- {category} ".ljust(78, "-"))
+            for spec in specs:
+                names = ", ".join(f"/{name}" for name in (spec.name, *spec.aliases))
+                print(textwrap.fill(spec.summary, width=78, initial_indent=f"  {names:<30}  ",
+                                    subsequent_indent=" " * 34))
         print("\nTip: Type '/help <cmd>' (e.g. '/help gematria' or '/help crack') for details.")
         print("=" * 78 + "\n")
-
 
     def print_status(self, telemetry: dict):
         print("\n+--- [TRITHEMIUS SYSTEM TELEMETRY] ---------------------------------------")

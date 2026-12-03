@@ -89,10 +89,9 @@ except ImportError:
     )
 
 try:
-    from agents.ledger import log_canonical_attempt, count_attempts
+    from agents.ledger import log_canonical_attempt
 except ImportError:
     log_canonical_attempt = None
-    count_attempts = None
 
 M = 29  # F_29
 

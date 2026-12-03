@@ -676,14 +676,3 @@ def is_plausible_runic(rune_text: str) -> Tuple[bool, dict]:
         "statistically_significant": is_sig,
         "verdict": "PLAUSIBLE" if passed else "REJECT",
     }
-
-
-if __name__ == "__main__":
-    test_samples = [
-        "WELCOME PILGRIM ON THE SACRED PATH OF KNOWLEDGE AND TRUTH",
-        "XQZJVKWPLMBNFGHTYUIOPAZXCVBNM",
-        "THE SACRED RUNES REVEAL THE WISDOM OF PRIMES",
-        "ASDJKASDLASJDLAJSDKLASJDLASJKD",
-    ]
-    for text, score, metrics in rank_candidates(test_samples):
-        print(f"[{metrics['verdict']}] Score: {score:+.4f} (Chi2: {metrics['chi_squared']}, Ngram: {metrics['ngram_score']}, Words: {metrics['word_ratio']}) -> {text[:45]}...")

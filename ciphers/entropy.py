@@ -12,7 +12,7 @@ Provides:
 Usage:
     from ciphers.entropy import (
         shannon_entropy, miller_madow_entropy, normalized_entropy,
-        detect_alphabet_size, sliding_window_entropy, detect_entropy_boundaries,
+        detect_alphabet_size, sliding_window_entropy,
         extract_signal_features, is_high_entropy
     )
 """
@@ -276,20 +276,6 @@ def sliding_window_entropy(text: str, window_size: int = 64, step: int = 16) -> 
     return results
 
 
-def detect_entropy_boundaries(text: str, window_size: int = 64, step: int = 16, threshold_delta: float = 0.6) -> List[int]:
-    """
-    Identify character indices where entropy significantly shifts (|delta H| > threshold),
-    marking boundaries between natural prose and encrypted/encoded payload.
-    """
-    curve = sliding_window_entropy(text, window_size, step)
-    cut_points = []
-    for i in range(len(curve) - 1):
-        delta = abs(curve[i + 1][1] - curve[i][1])
-        if delta >= threshold_delta:
-            cut_points.append(curve[i + 1][0])
-    return cut_points
-
-
 def is_high_entropy(text: str, threshold: float = 4.35) -> bool:
     """Check if a string has high entropy indicative of ciphertext or hash."""
     return shannon_entropy(text) >= threshold
@@ -407,13 +393,3 @@ def extract_signal_features(text: str) -> Dict[str, Any]:
         "RUNE_Z29_PROFILE": rune_profile,
         "classification": classification,
     }
-
-
-if __name__ == "__main__":
-    sample_prose = "Welcome pilgrims to this great journey. A warning: believe nothing from this book."
-    sample_runes = "ᚹᛖᛚᚳᚩᛗᛖ᛫ᛈᛁᛚᚷᚱᛁᛗᛋ᛫ᛏᚩ᛫ᚦᛁᛋ᛫ᚷᚱᛠᛏ᛫ᛄᚩᚢᚱᚾᛖᚣ"
-    sample_hex = "4a5f89c2b1e47d039f826194ac52e01b3301a74d"
-
-    print("Prose:", extract_signal_features(sample_prose))
-    print("Runes:", extract_signal_features(sample_runes))
-    print("Hex:  ", extract_signal_features(sample_hex))

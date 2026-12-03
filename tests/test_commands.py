@@ -1,14 +1,18 @@
+import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from workstation.commands import COMMAND_SPECS, get_command
 from workstation.core.workstation import TerminalWorkstation
 from workstation.cli.parser import build_parser
+from workstation.ui.formatters import ConsoleRenderer
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -82,6 +86,46 @@ class TestCommandSpecParity(unittest.TestCase):
         self.assertEqual(get_command("metal").name, "hardware")
         self.assertEqual(get_command("/trace").name, "explain")
         self.assertEqual(get_command("quit").name, "exit")
+
+    def test_command_metadata_and_generated_help(self) -> None:
+        renderer = ConsoleRenderer()
+        for render in (renderer.print_help, renderer.print_command_list):
+            output = io.StringIO()
+            with redirect_stdout(output):
+                render()
+            for spec in COMMAND_SPECS:
+                with self.subTest(render=render.__name__, command=spec.name):
+                    self.assertTrue(all((spec.syntax, spec.summary, spec.description, spec.examples)))
+                    self.assertTrue(all(item.help for item in (*spec.args, *spec.options)))
+                    self.assertIn(spec.category, output.getvalue())
+                    for name in (spec.name, *spec.aliases):
+                        self.assertRegex(output.getvalue(), rf"/{re.escape(name)}(?=[\s,)]|$)")
+
+    def test_help_aliases_and_totient_cli_parser(self) -> None:
+        renderer = ConsoleRenderer()
+        for alias, canonical in (("totient", "totient-stream"), ("gpu", "hardware"),
+                                 ("trace", "explain"), ("quit", "exit")):
+            with self.subTest(alias=alias):
+                self.assertIs(get_command(alias), get_command(canonical))
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    renderer.print_help(alias)
+                self.assertIn(f"[HELP: /{canonical}]", output.getvalue())
+
+        subparsers = next(action for action in self.parser._actions if action.dest == "subcommand")
+        self.assertIs(subparsers.choices["totient"], subparsers.choices["totient-stream"])
+        parsed = self.parser.parse_args(["totient", "dec", "71", "--offset", "2", "--skip-indices", "56"])
+        canonical_args = self.parser.parse_args(["totient-stream", "dec", "71", "--offset", "2", "--skip-indices", "56"])
+        self.assertEqual(vars(parsed), {**vars(canonical_args), "subcommand": "totient"})
+
+    def test_documented_flags_match_cli(self) -> None:
+        subparsers = next(action for action in self.parser._actions if action.dest == "subcommand")
+        for spec in COMMAND_SPECS:
+            if spec.name in subparsers.choices:
+                with self.subTest(command=spec.name):
+                    cli_flags = {flag for action in subparsers.choices[spec.name]._actions
+                                 for flag in action.option_strings} - {"-h", "--help"}
+                    self.assertEqual({flag for option in spec.options for flag in option.flags}, cli_flags)
 
     def test_status_json_dual_flag_positions(self):
         for argv in (["--json", "status"], ["status", "--json"]):
@@ -291,7 +335,6 @@ class TestCommandSpecParity(unittest.TestCase):
 
     def test_suggester_and_docs_match_command_specs(self):
         from workstation.ui.tui_dashboard import CommandSuggester
-        from workstation.ui.formatters import ConsoleRenderer
 
         expected_sug = {"/cancel"} | {f"/{s.name}" for s in COMMAND_SPECS}
         for s in COMMAND_SPECS:

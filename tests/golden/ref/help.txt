@@ -14,9 +14,8 @@ positional arguments:
     atbash              Modulo-29 Atbash and Caesar-shifted Atbash reflection
                         cipher
     vigenere            Modulo-29 or Modulo-26 Vigenère cryptanalysis
-    totient-stream      Liber Primus Prime Totient Stream Cipher (phi(p) = p -
-                        1)
-    totient             Liber Primus Prime Totient Stream Cipher (phi(p) = p -
+    totient-stream (totient)
+                        Liber Primus Prime Totient Stream Cipher (phi(p) = p -
                         1)
     solve               Solve and verify canonical Liber Primus solved pages
     crack               Liber Primus GF(29) Cryptanalytic Cascade Solver

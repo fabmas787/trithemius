@@ -592,8 +592,3 @@ def verify_all_solved_pages(
         "all_passed": verified_count == total,
         "results": results,
     }
-
-
-if __name__ == "__main__":
-    report = verify_all_solved_pages(verbose=True)
-    print(f"\nVerification Complete: {report['verified']}/{report['total']} pages passed.")

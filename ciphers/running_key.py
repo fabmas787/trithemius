@@ -26,14 +26,10 @@ try:
     from ciphers.telemetry import (
         TelemetryEmitter,
         PhaseStatus,
-        CalcStepEvent,
-        CandidateEvent,
     )
 except ImportError:
     TelemetryEmitter = None
     PhaseStatus = None
-    CalcStepEvent = None
-    CandidateEvent = None
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 BASE_DIR = os.path.dirname(CURRENT_DIR)

@@ -119,19 +119,15 @@ except ImportError:
 
 try:
     from agents.ledger import (
-        has_attempt_been_tried,
         log_canonical_attempt,
         count_attempts,
-        record_attempt,
         record_attempts_batch,
         get_tested_words,
         evaluate_and_record_donation_elond,
     )
 except ImportError:
-    has_attempt_been_tried = None
     log_canonical_attempt = None
     count_attempts = None
-    record_attempt = None
     record_attempts_batch = None
     get_tested_words = None
     evaluate_and_record_donation_elond = None
@@ -146,7 +142,6 @@ try:
         LEXICON_INDEX,
         get_rotated_vocabulary,
         get_rotated_crib_plan,
-        generate_cyclic_rotations,
         dedupe_words_by_runes,
     )
 except ImportError:
@@ -160,7 +155,6 @@ except ImportError:
             LEXICON_INDEX,
             get_rotated_vocabulary,
             get_rotated_crib_plan,
-            generate_cyclic_rotations,
             dedupe_words_by_runes,
         )
     except ImportError:
@@ -172,7 +166,6 @@ except ImportError:
         LEXICON_INDEX = None
         get_rotated_vocabulary = None
         get_rotated_crib_plan = None
-        generate_cyclic_rotations = None
         dedupe_words_by_runes = None
 
 try:
@@ -181,8 +174,6 @@ try:
         get_metal_device_info,
         metal_score_keys_batch,
         metal_sweep_2words,
-        metal_sweep_3words,
-        metal_surrogate_shuffles,
         metal_scan_running_key,
     )
 except ImportError:
@@ -192,8 +183,6 @@ except ImportError:
             get_metal_device_info,
             metal_score_keys_batch,
             metal_sweep_2words,
-            metal_sweep_3words,
-            metal_surrogate_shuffles,
             metal_scan_running_key,
         )
     except ImportError:
@@ -201,8 +190,6 @@ except ImportError:
         get_metal_device_info = lambda: {"available": False}
         metal_score_keys_batch = None
         metal_sweep_2words = None
-        metal_sweep_3words = None
-        metal_surrogate_shuffles = None
         metal_scan_running_key = None
 
 try:
@@ -226,17 +213,14 @@ except ImportError:
 try:
     from ciphers.difference import (
         generate_sequence as diff_generate_sequence,
-        is_keystream_delta_valid,
     )
 except ImportError:
     try:
         from difference import (
             generate_sequence as diff_generate_sequence,
-            is_keystream_delta_valid,
         )
     except ImportError:
         diff_generate_sequence = None
-        is_keystream_delta_valid = None
 
 try:
     from ciphers.solvers_ext import (

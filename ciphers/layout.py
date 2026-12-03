@@ -29,10 +29,9 @@ from ciphers.interrupter import canonical_key_shifts
 from ciphers.taxonomy import sequential_mc_pvalue
 
 try:
-    from agents.ledger import log_canonical_attempt, count_attempts
+    from agents.ledger import log_canonical_attempt
 except ImportError:
     log_canonical_attempt = None
-    count_attempts = None
 
 import glob
 import os
