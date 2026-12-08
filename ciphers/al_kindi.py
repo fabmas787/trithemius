@@ -24,6 +24,14 @@ import re
 import string
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Set, Tuple, Union
 
+try:
+    from ciphers.agrippa import FUTHORC_VARIANT_MAP
+except ImportError:
+    try:
+        from agrippa import FUTHORC_VARIANT_MAP
+    except ImportError:
+        FUTHORC_VARIANT_MAP = ()
+
 ALPHABET = string.ascii_uppercase
 ALPHABET_SET = set(ALPHABET)
 
@@ -149,13 +157,28 @@ def clean(text: str) -> str:
     """Keep only uppercase English letters."""
     return "".join(c for c in text.upper() if c in ALPHABET_SET)
 
+def _wiki_reading(text: str) -> str:
+    """
+    Map canonical Futhorc transliteration (ᛡ -> IA) onto its wiki reading
+    (ᛡ -> IO) before statistical scoring. Keeps metrics variant-invariant:
+    INSTRUCTIAN and INSTRUCTION score identically, so correct ᛡ-heavy
+    decryptions are never penalized (e.g. by the TION quadgram table or the
+    A/O monogram imbalance introduced by the canonical IA reading).
+    """
+    if not text or not FUTHORC_VARIANT_MAP:
+        return text
+    out = text.upper()
+    for src, dst in FUTHORC_VARIANT_MAP:
+        out = out.replace(src, dst)
+    return out
+
 
 def chi_squared_score(text: str) -> float:
     """
     Compute Chi-Squared statistic against standard English letter frequencies.
     Lower score = closer match to English (typical English < 100, random text > 300).
     """
-    cleaned = clean(text)
+    cleaned = clean(_wiki_reading(text))
     n = len(cleaned)
     if not n:
         return float("inf")
@@ -174,7 +197,7 @@ def ngram_score(text: str) -> float:
     Compute normalized plausibility score (0.0 to 1.0) using trigrams & quadgrams.
     Higher score = more plausibly coherent English.
     """
-    cleaned = clean(text)
+    cleaned = clean(_wiki_reading(text))
     n = len(cleaned)
     if n < 4:
         return 0.0
@@ -212,7 +235,7 @@ def english_word_ratio(text: str, min_word_len: int = 3) -> float:
         return max(0.0, min(1.0, round(hits / len(tokens), 3)))
 
     # Substring search if unspaced (or all space-separated fragments < min_word_len)
-    cleaned = clean(text)
+    cleaned = clean(_wiki_reading(text))
     n_clean = len(cleaned)
     if not n_clean or n_clean < max(1, min_word_len):
         return 0.0
@@ -244,7 +267,7 @@ def kl_divergence_english(text: str, epsilon: float = 1e-6) -> float:
     Compute Kullback-Leibler (KL) divergence D_KL(P_obs || P_ref) against standard English.
     Length-invariant metric. Strictly satisfies Gibbs inequality (clamped to >= 0.0).
     """
-    cleaned = clean(text)
+    cleaned = clean(_wiki_reading(text))
     n = len(cleaned)
     if not n:
         return float("inf")

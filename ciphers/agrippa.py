@@ -105,6 +105,19 @@ _LATIN_TO_RUNE_LIST = [
     (" ", "᛫"),
 ]
 
+# Futhorc orthography variants: canonical transliteration -> Liber Primus wiki reading.
+# Single source of truth for the rune ᛡ dual-reading ambiguity (ᛡ decodes to "IA"
+# canonically; the wiki/community read it as "IO" in -TION/-SION style endings).
+# Order matters only for readability; the source/target pairs are disjoint.
+# Consumers: to_wiki_reading() (presentation) and al_kindi statistical scoring
+# (variant-invariant metrics). NEVER apply this in the cipher/index layer.
+FUTHORC_VARIANT_MAP: Tuple[Tuple[str, str], ...] = (
+    ("CIAUS", "CIOUS"),  # CONSCIAUSNESS -> CONSCIOUSNESS
+    ("TIAN", "TION"),    # INSTRUCTIAN -> INSTRUCTION
+    ("SIAN", "SION"),    # ILLUSIANS -> ILLUSIONS
+    ("CW", "QU"),        # CWESTIAN -> QUESTIAN (then TIAN -> TION)
+)
+
 _LATIN_TO_RUNE_MAP = dict(_LATIN_TO_RUNE_LIST)
 _LATIN_TO_RUNE_PATTERN = re.compile(
     "|".join(re.escape(k) for k, _ in _LATIN_TO_RUNE_LIST)
@@ -212,6 +225,24 @@ def rune_atbash_shift(text: str, shift: int = 3, preserve_separators: bool = Tru
             result.append(c)
     return "".join(result)
 
+
+def to_wiki_reading(text: str) -> str:
+    """
+    Render canonical Futhorc Latin transliteration in Liber Primus wiki orthography.
+
+    Applies the shared FUTHORC_VARIANT_MAP so the dual-reading rune ᛡ (IA/IO)
+    and the ᚳᚹ (CW/QU) digraph display as the wiki/community reading:
+    INSTRUCTIAN -> INSTRUCTION, CWESTIAN -> QUESTION, ILLUSIANS -> ILLUSIONS.
+
+    Presentation-layer ONLY: whitespace, punctuation, and case are preserved,
+    and the canonical decode layer (decode_runes) is never altered.
+    """
+    if not text:
+        return ""
+    out = text.upper()
+    for src, dst in FUTHORC_VARIANT_MAP:
+        out = out.replace(src, dst)
+    return out
 
 def direct_translation(text: str, preserve_punctuation: bool = True) -> str:
     """

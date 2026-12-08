@@ -45,6 +45,8 @@ try:
         direct_translation,
         rune_atbash,
         rune_atbash_shift,
+        to_wiki_reading,
+        FUTHORC_VARIANT_MAP,
     )
     from ciphers.interrupter import (
         KOAN2_F_SKIP_POSITIONS,
@@ -59,6 +61,8 @@ except ImportError:
         direct_translation,
         rune_atbash,
         rune_atbash_shift,
+        to_wiki_reading,
+        FUTHORC_VARIANT_MAP,
     )
     from interrupter import (
         KOAN2_F_SKIP_POSITIONS,
@@ -262,6 +266,18 @@ SOLVED_PAGES_REGISTRY: List[CanonicalSolvedPage] = [
 
 # Lookup map for flexible resolution by id, title, image name, chunk, or page number
 _LOOKUP_MAP: Dict[str, CanonicalSolvedPage] = {}
+_CHUNK_LOOKUP: Dict[int, CanonicalSolvedPage] = {
+    _c: _p for _p in SOLVED_PAGES_REGISTRY for _c in _p.chunks
+}
+
+
+def resolve_solved_chunk(chunk_index: Union[int, str]) -> Optional[CanonicalSolvedPage]:
+    """Resolve an exact master-transcript chunk index to its CanonicalSolvedPage, or None if unsolved."""
+    try:
+        idx = int(str(chunk_index).strip())
+    except (TypeError, ValueError):
+        return None
+    return _CHUNK_LOOKUP.get(idx)
 
 for _p in SOLVED_PAGES_REGISTRY:
     _LOOKUP_MAP[_p.id.lower()] = _p
@@ -346,6 +362,7 @@ def resolve_solved_page(target: Union[str, int, CanonicalSolvedPage]) -> Optiona
     raw_str = str(target).strip()
 
     # 1. Check if target is an existing file on disk and inspect headers
+    is_existing_file_with_page_header = False
     if os.path.isfile(raw_str):
         file_path = os.path.abspath(raw_str)
         try:
@@ -353,40 +370,48 @@ def resolve_solved_page(target: Union[str, int, CanonicalSolvedPage]) -> Optiona
                 content = f.read(4096)
             m_c = re.search(r"cicada:chunk_index=(\d+)", content)
             if m_c:
-                chunk_page = resolve_solved_page(int(m_c.group(1)))
-                if chunk_page:
-                    return chunk_page
+                return resolve_solved_chunk(int(m_c.group(1)))
             m_p = re.search(r"cicada:page=(\d+)", content)
             if m_p:
-                page_match = resolve_solved_page(m_p.group(1))
-                if page_match:
-                    return page_match
-            m_t = re.search(r"# Liber Primus — Page (\d+)", content)
-            if m_t:
-                page_match = resolve_solved_page(int(m_t.group(1)))
-                if page_match:
-                    return page_match
+                chunk_page = resolve_solved_chunk(int(m_p.group(1)))
+                if chunk_page is not None:
+                    return chunk_page
+                is_existing_file_with_page_header = True
+            else:
+                m_t = re.search(r"# Liber Primus — Page (\d+)", content)
+                if m_t:
+                    chunk_page = resolve_solved_chunk(int(m_t.group(1)))
+                    if chunk_page is not None:
+                        return chunk_page
+                    is_existing_file_with_page_header = True
         except Exception:
             pass
 
     # 2. Normalize and check direct names, aliases, and filenames
-    clean = raw_str.lower()
-    base = os.path.basename(clean).replace(".md", "").replace(".txt", "")
-    base_stripped = re.sub(r"_(?:runes|transcript)$", "", base)
+    if not is_existing_file_with_page_header:
+        clean = raw_str.lower()
+        base = os.path.basename(clean).replace(".md", "").replace(".txt", "")
+        m_chunk_name = re.match(r"^chunk_?(\d+)$", base)
+        if m_chunk_name:
+            return resolve_solved_chunk(int(m_chunk_name.group(1)))
+        m_corpus_name = re.match(r"^page_?(\d+)_(?:runes|transcript|solved)$", base)
+        if m_corpus_name:
+            return resolve_solved_chunk(int(m_corpus_name.group(1)))
+        base_stripped = re.sub(r"_(?:runes|transcript)$", "", base)
 
-    for cand in (clean, base, base_stripped):
-        cand_clean = cand.replace(".md", "").replace(".txt", "")
-        if cand_clean in _ALIASES:
-            return _LOOKUP_MAP.get(_ALIASES[cand_clean])
-        if cand_clean in _LOOKUP_MAP:
-            return _LOOKUP_MAP[cand_clean]
-        m = re.match(r"^(?:page_?|chunk_?)?(\d+)$", cand_clean)
-        if m:
-            num_str = str(int(m.group(1)))
-            if num_str in _ALIASES:
-                return _LOOKUP_MAP.get(_ALIASES[num_str])
-            if num_str in _LOOKUP_MAP:
-                return _LOOKUP_MAP[num_str]
+        for cand in (clean, base, base_stripped):
+            cand_clean = cand.replace(".md", "").replace(".txt", "")
+            if cand_clean in _ALIASES:
+                return _LOOKUP_MAP.get(_ALIASES[cand_clean])
+            if cand_clean in _LOOKUP_MAP:
+                return _LOOKUP_MAP[cand_clean]
+            m = re.match(r"^(?:page_?|chunk_?)?(\d+)$", cand_clean)
+            if m:
+                num_str = str(int(m.group(1)))
+                if num_str in _ALIASES:
+                    return _LOOKUP_MAP.get(_ALIASES[num_str])
+                if num_str in _LOOKUP_MAP:
+                    return _LOOKUP_MAP[num_str]
 
     # 3. Content signature match if target is a file
     if os.path.isfile(raw_str):
@@ -454,14 +479,20 @@ def _normalize_latin_for_comparison(text: str) -> str:
     - Uppercase
     - Maps common variant spellings: V/U -> U, K/C -> C, J/I -> I
     - Maps ING -> NG (for Futhorc runic ING/NG character equivalence)
-    - Maps archaic Cicada Futhorc suffix variants: TIAN -> TION, SIAN -> SION, CIAUS -> CIOUS
+    - Maps archaic Cicada Futhorc suffix variants via the shared FUTHORC_VARIANT_MAP
+      (rune ᛡ dual reading: TIAN -> TION, SIAN -> SION, CIAUS -> CIOUS)
     - Strips all whitespace and non-alphanumeric punctuation
     """
     s = text.upper()
     s = s.replace("V", "U").replace("K", "C").replace("J", "I")
     s = s.replace("QU", "CW").replace("Q", "CW")
     s = s.replace("ING", "NG")
-    s = s.replace("TIAN", "TION").replace("SIAN", "SION").replace("CIAUS", "CIOUS")
+    # Canonical -> wiki suffix readings from the shared variant map (ciphers/agrippa.py).
+    # The ("CW", "QU") pair is skipped: this normalizer maps Q(U) -> CW (rune ᚳᚹ), the
+    # opposite direction, and must not be undone.
+    for src, dst in FUTHORC_VARIANT_MAP:
+        if src != "CW":
+            s = s.replace(src, dst)
     s = re.sub(r"[^A-Z0-9]+", "", s)
     return s
 
@@ -559,6 +590,9 @@ def solve_page(
         "rune_count": rune_count,
         "decrypted_runes": dec_runes,
         "plaintext_latin": latin_text,
+        # Wiki orthography rendering of the same plaintext (rune ᛡ read as IO:
+        # INSTRUCTIAN -> INSTRUCTION). Canonical `plaintext_latin` is unchanged.
+        "plaintext_latin_wiki": to_wiki_reading(latin_text),
         "verified": verified,
         "matched_fragments": matched_fragments,
         "missing_fragments": missing_fragments,

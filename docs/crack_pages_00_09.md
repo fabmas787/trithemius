@@ -21,7 +21,7 @@
 | **08** | The Loss of Divinity (Part 1) | `page_08_runes.md` | 187 | `CANONICAL_DIRECT_TRANSLITERATION` | `IDENTITY` | -1.7911 | +20.74 | `#27398` (`03:08:19`) |
 | **09** | The Loss of Divinity (Part 2) | `page_09_runes.md` | 207 | `CANONICAL_DIRECT_TRANSLITERATION` | `IDENTITY` | -2.1905 | +12.42 | `#27555` (`03:08:49`) |
 
-*Note on Gematria Primus orthography:* In raw Futhorc-to-Latin transliteration, `ᚢ` maps to `U` (`BELIEUE`, `HAUE`, `UOID`), `ᚳ` maps to `C` (`BOOC`, `CNOW`, `COAN`, `ASCED`, `LICE`, `THINC`, `LUCC`, `WEAC`), `ᛝ` maps to `ING` (`CNOW`/`CHAINGE`/`LOING`/`STROING`), and `ᛡ` maps to `IA` (`ILLUSIANS`, `INSTRUCTIAN`, `CONSUMPTIAN`, `PRESERUATIAN`, `DECEPTIAN`). The formatted text below rejoins mid-word line wraps across manuscript margins while preserving the exact decoded characters.
+*Note on Gematria Primus orthography:* In raw Futhorc-to-Latin transliteration, `ᚢ` maps to `U` (`BELIEUE`, `HAUE`, `UOID`), `ᚳ` maps to `C` (`BOOC`, `CNOW`, `COAN`, `ASCED`, `LICE`, `THINC`, `LUCC`, `WEAC`), `ᛝ` maps to `ING` (`CNOW`/`CHAINGE`/`LOING`/`STROING`), and `ᛡ` maps to `IA` (`ILLUSIANS`, `INSTRUCTIAN`, `CONSUMPTIAN`, `PRESERUATIAN`, `DECEPTIAN`). The formatted text below rejoins mid-word line wraps across manuscript margins while preserving the exact decoded characters. The dual-reading rune `ᛡ` (IA/IO) is *not* a decoding error: the manuscript itself writes `ᛡ` in those positions and the wiki reads it as `IO` there. The workstation therefore decodes `ᛡ` canonically as `IA` (INSTRUCTIAN) and additionally exposes the wiki reading via `plaintext_latin_wiki` / the "Wiki Orthography Reading" line (`ciphers/agrippa.py:to_wiki_reading`).
 
 ---
 
