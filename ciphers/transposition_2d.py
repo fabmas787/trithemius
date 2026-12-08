@@ -65,6 +65,8 @@ def period_p_repeating_bigram_scan(
         return {"length": n, "periods": [], "max_repeat_bigram_period": None, "max_repeat_bigram_z": 0.0}
 
     eff_max_p = min(max_p if max_p is not None else min(64, n // 2), n - 2)
+    if eff_max_p < 2:
+        return {"length": n, "periods": [], "max_repeat_bigram_period": None, "max_repeat_bigram_z": 0.0}
     rng = random.Random(seed)
     perms = [rng.sample(seq, n) for _ in range(max(1, n_perm))]
 
@@ -107,6 +109,8 @@ def lag_repulsion_and_bigram_ic_scan(
 
     p0 = 1.0 / M
     max_d = min(max_lag, n - 4)
+    if max_d < 1:
+        return {"length": n, "lags": [], "max_bigram_ic_lag": None, "min_repulsion_lag": None}
     rows: List[Dict[str, Any]] = []
     for d in range(1, max_d + 1):
         m_len = n - d

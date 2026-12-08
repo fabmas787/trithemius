@@ -20,8 +20,8 @@ except ImportError:
 
 
 def coincidence_by_lag_numpy(c: Sequence[int], n: int = 29) -> List[int]:
-    """Compute coincidences across all lags using 29 indicator channels with NumPy FFT."""
-    arr = np.asarray(c, dtype=int)
+    """Compute coincidences across all lags using n indicator channels with NumPy FFT."""
+    arr = np.asarray(c, dtype=int) % n
     L = len(arr)
     if L < 2:
         return []
@@ -47,11 +47,12 @@ def coincidence_by_lag_pure(c: Sequence[int], n: int = 29) -> List[int]:
     L = len(c)
     if L < 2:
         return []
+    c_mod = [int(x) % n for x in c]
     res = [0] * (L - 1)
     for d in range(1, L):
         count = 0
         for i in range(L - d):
-            if c[i] == c[i + d]:
+            if c_mod[i] == c_mod[i + d]:
                 count += 1
         res[d - 1] = count
     return res
@@ -62,7 +63,7 @@ def coincidence_by_lag(c: Sequence[int], n: int = 29) -> List[int]:
     Compute coincidence counts kappa(d) across all lags d in [1, len(c)-1].
     Uses NumPy FFT if available, else pure-Python fallback.
     """
-    if HAS_NUMPY:
+    if np is not None:
         return coincidence_by_lag_numpy(c, n=n)
     return coincidence_by_lag_pure(c, n=n)
 

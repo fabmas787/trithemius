@@ -70,12 +70,13 @@ int32_t rk_scan_fskip_z29(
     const double inv_n = 1.0 / (double)cipher_len;
     const double inv_nm1 = (cipher_len > 1) ? (1.0 / (double)(cipher_len - 1)) : 0.0;
 
+    const size_t max_valid_offset = key_len - cipher_len;
     for (size_t idx = 0; idx < num_offsets; ++idx) {
-        size_t offset = start_offset + idx * step;
-        if (offset + cipher_len > key_len) {
+        if (start_offset > max_valid_offset || idx > (max_valid_offset - start_offset) / step) {
             out_scores[idx] = -999.0;
             continue;
         }
+        size_t offset = start_offset + idx * step;
 
         double u_sum = 0.0;
         double b_sum = 0.0;
@@ -399,7 +400,7 @@ int32_t sliding_entropy_u32(
 }
 
 int32_t native_engine_abi_version(void) {
-    return 3;
+    return 4;
 }
 
 /*
@@ -471,19 +472,21 @@ int32_t z29_score_trigram_batch(
     const int32_t *ac_out_words,
     const double *word_weights,
     int32_t num_words,
+    int32_t num_states,
+    int32_t ac_out_words_len,
     double *out_scores
 ) {
     if (num_candidates == 0) {
         return 0;
     }
-    if (num_candidates < 0 || seq_len <= 0 || num_words < 0) {
+    if (num_candidates < 0 || seq_len <= 0 || num_words < 0 || num_states < 0 || ac_out_words_len < 0) {
         return -2;
     }
     if (!seqs || !unigram_29 || !bigram_841 || !trigram_24389 || !out_scores) {
         return -1;
     }
     const int use_ac = (ac_next != NULL && num_words > 0);
-    if (use_ac && (!ac_out_off || !ac_out_words || !word_weights)) {
+    if (use_ac && (!ac_out_off || !ac_out_words || !word_weights || num_states <= 0)) {
         return -1;
     }
 
@@ -521,9 +524,11 @@ int32_t z29_score_trigram_batch(
         if (use_ac) {
             memset(seen, 0, (size_t)num_words * sizeof(uint8_t));
             state = ac_next[(size_t)state * Z29_M + (size_t)s0];
-            if (state < 0) state = 0;
+            if (state < 0 || state >= num_states) state = 0;
             int32_t o0 = ac_out_off[state];
             int32_t o1 = ac_out_off[state + 1];
+            if (o0 < 0) o0 = 0;
+            if (o1 > ac_out_words_len) o1 = ac_out_words_len;
             for (int32_t k = o0; k < o1; ++k) {
                 int32_t wid = ac_out_words[k];
                 if (wid >= 0 && wid < num_words && !seen[wid]) {
@@ -544,9 +549,11 @@ int32_t z29_score_trigram_batch(
             }
             if (use_ac) {
                 state = ac_next[(size_t)state * Z29_M + (size_t)cur];
-                if (state < 0) state = 0;
+                if (state < 0 || state >= num_states) state = 0;
                 int32_t o0 = ac_out_off[state];
                 int32_t o1 = ac_out_off[state + 1];
+                if (o0 < 0) o0 = 0;
+                if (o1 > ac_out_words_len) o1 = ac_out_words_len;
                 for (int32_t k = o0; k < o1; ++k) {
                     int32_t wid = ac_out_words[k];
                     if (wid >= 0 && wid < num_words && !seen[wid]) {

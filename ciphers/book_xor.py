@@ -152,7 +152,7 @@ def multi_stream_combine(
         return b"" if op in ("xor", "sub_mod256", "add_mod256") else []
 
     if op in ("xor", "sub_mod256", "add_mod256"):
-        acc = bytearray(list(streams[0])[:min_len])
+        acc = bytearray(int(x) & 0xFF for x in streams[0][:min_len])
         for s in streams[1:]:
             if op == "xor":
                 for i in range(min_len):
@@ -302,23 +302,38 @@ class AnchorWordLattice:
         self.anchors: Dict[int, str] = dict(anchors)
         self.sorted_anchor_codes: List[int] = sorted(self.anchors.keys())
         self.kappa = float(kappa)
+        if self.kappa < 2.0:
+            raise ValueError(f"kappa must be >= 2.0, got {kappa!r}")
         self.eps = float(eps)
+
+    def _anchor_pos(self, code: int) -> float:
+        n = len(self.vocab)
+        if n <= 1:
+            return 0.5
+        word = self.anchors.get(code)
+        idx = self.word_to_idx.get(word) if word is not None else None
+        if idx is None:
+            return 0.5
+        return idx / (n - 1)
 
     def _interpolate_m(self, code: int) -> float:
         if not self.sorted_anchor_codes:
             return 0.5
         if code <= self.sorted_anchor_codes[0]:
-            return 0.0
+            return self._anchor_pos(self.sorted_anchor_codes[0])
         if code >= self.sorted_anchor_codes[-1]:
-            return 1.0
+            return self._anchor_pos(self.sorted_anchor_codes[-1])
         import bisect
 
         pos = bisect.bisect_right(self.sorted_anchor_codes, code)
         a_lo = self.sorted_anchor_codes[pos - 1]
         a_hi = self.sorted_anchor_codes[pos]
         if a_hi == a_lo:
-            return 0.0
-        m = (code - a_lo) / (a_hi - a_lo)
+            return self._anchor_pos(a_lo)
+        frac = (code - a_lo) / (a_hi - a_lo)
+        m_lo = self._anchor_pos(a_lo)
+        m_hi = self._anchor_pos(a_hi)
+        m = m_lo + frac * (m_hi - m_lo)
         return max(0.0, min(1.0, m))
 
     def code_word_probabilities(self, code: int) -> List[float]:

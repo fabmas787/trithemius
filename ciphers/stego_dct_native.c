@@ -34,14 +34,14 @@ int stego_read_jpeg_luma(
     short **out_blocks,
     unsigned short *out_qtable_64
 ) {
-    if (!buf || len == 0 || !out_blocks || !out_qtable_64) {
+    if (!buf || len == 0 || !out_width || !out_height || !out_blocks_h || !out_blocks_w || !out_progressive || !out_blocks || !out_qtable_64) {
         return -1;
     }
 
     struct jpeg_decompress_struct cinfo;
     struct stego_err_mgr jerr;
     jvirt_barray_ptr *coef_arrays = NULL;
-    short *blocks_buf = NULL;
+    short *volatile blocks_buf = NULL;
 
     *out_blocks = NULL;
     cinfo.err = jpeg_std_error(&jerr.pub);

@@ -206,10 +206,17 @@ def sliding_window_entropy(text: str, window_size: int = 64, step: int = 16) -> 
     Returns list of (start_index, entropy_value).
     """
     n = len(text)
-    if n < window_size:
-        return [(0, shannon_entropy(text))]
     if window_size <= 0 or step <= 0:
         return []
+    if n < window_size:
+        if isinstance(text, (bytes, bytearray)):
+            if n == 0:
+                return [(0, 0.0)]
+            counts = Counter(text)
+            s_sum = sum(_c_log2_c(c) for c in counts.values())
+            h = max(0.0, math.log2(n) - s_sum / n)
+            return [(0, round(h, 4))]
+        return [(0, shannon_entropy(text))]
 
     # Fast C99 O(1) path for large buffers with transparent fallback
     if n >= 4096:

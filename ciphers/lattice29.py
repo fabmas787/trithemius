@@ -152,15 +152,13 @@ def detect_truncated_lcg_mod29(
     - mode='lsb_mod29': y_t = s_t mod 29 (requires gcd(29, modulus) == 1)
     - mode='msb_bucket': y_t = floor(29 * s_t / modulus).
     """
-    obs = [int(y) for y in observed_mod29]
-    k = len(obs)
+    full_obs = [int(y) for y in observed_mod29]
     if mode not in ("lsb_mod29", "msb_bucket"):
         raise ValueError(f"Unsupported truncated LCG mode: {mode!r}")
-    if k < 3:
+    if len(full_obs) < 3:
         return {"recovered": False, "reason": "need_at_least_3_observations"}
-    if k + 1 > 20:
-        obs = obs[:19]
-        k = 19
+    obs = full_obs[:19] if len(full_obs) + 1 > 20 else full_obs
+    k = len(obs)
 
     if isinstance(modulus, bool) or not isinstance(modulus, int) or modulus <= 1:
         raise ValueError(f"modulus must be an integer > 1, got {modulus!r}")
@@ -201,7 +199,7 @@ def detect_truncated_lcg_mod29(
     def _verify_s0(s0_cand: int) -> Optional[List[int]]:
         s = s0_cand % mod_m
         seq: List[int] = []
-        for y in obs:
+        for y in full_obs:
             obs_pred = (s % M) if mode == "lsb_mod29" else ((M * s) // mod_m)
             if obs_pred != y:
                 return None

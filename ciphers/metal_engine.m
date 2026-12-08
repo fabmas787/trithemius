@@ -57,8 +57,8 @@ static NSString *const kMetalSource = @""
 "    device float *out_scores           [[buffer(9)]],\n"
 "    uint id                            [[thread_position_in_grid]])\n"
 "{\n"
-"    uint total_pairs = num_words * num_words;\n"
-"    if (id >= total_pairs) return;\n"
+"    ulong total_pairs = ulong(num_words) * ulong(num_words);\n"
+"    if (ulong(id) >= total_pairs) return;\n"
 "\n"
 "    uint i = id / num_words;\n"
 "    uint j = id % num_words;\n"
@@ -229,7 +229,7 @@ static NSString *const kMetalSource = @""
 "}\n";
 
 int metal_engine_abi_version(void) {
-    return 2;
+    return 3;
 }
 
 static int metal_commit_and_check(id<MTLCommandBuffer> cmd) {
@@ -286,9 +286,16 @@ int metal_init(void) {
 }
 
 const char* metal_get_device_name(void) {
+    static char name_buf[256] = "No Metal GPU Device";
     if (!g_device) metal_init();
     if (!g_device) return "No Metal GPU Device";
-    return [[g_device name] UTF8String];
+    @autoreleasepool {
+        const char *utf8 = [[g_device name] UTF8String];
+        if (utf8) {
+            snprintf(name_buf, sizeof(name_buf), "%s", utf8);
+        }
+    }
+    return name_buf;
 }
 
 uint64_t metal_get_max_buffer_size(void) {
@@ -418,6 +425,10 @@ int metal_sweep_2words(
         [enc setBuffer:bufScores offset:0 atIndex:9];
 
         uint64_t total_pairs = (uint64_t)num_words * (uint64_t)num_words;
+        if (total_pairs > (uint64_t)UINT32_MAX) {
+            free(metas);
+            return -1;
+        }
         MTLSize grid = MTLSizeMake((NSUInteger)total_pairs, 1, 1);
         NSUInteger maxThreads = g_pipe_sweep_2words.maxTotalThreadsPerThreadgroup;
         if (maxThreads > total_pairs) maxThreads = (NSUInteger)total_pairs;

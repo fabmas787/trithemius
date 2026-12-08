@@ -27,6 +27,24 @@ try:
 except ImportError:
     np = None  # type: ignore[assignment]
 
+try:
+    from ciphers.rust_accel import (
+        is_rust_available,
+        rust_solve_masc_beam,
+        train_rust_ngram_lm,
+    )
+except ImportError:
+    try:
+        from rust_accel import (  # type: ignore[no-redef]
+            is_rust_available,
+            rust_solve_masc_beam,
+            train_rust_ngram_lm,
+        )
+    except ImportError:
+        is_rust_available = lambda: False  # type: ignore[assignment]
+        rust_solve_masc_beam = None  # type: ignore[assignment]
+        train_rust_ngram_lm = None  # type: ignore[assignment]
+
 M = 29
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _REF_CORPUS_DIR = _REPO_ROOT / "corpus" / "reference_texts"
@@ -250,9 +268,12 @@ class SparseNgramLM:
     ngram_counts: Tuple[Dict[Tuple[int, ...], int], ...]
     ctx_totals: Tuple[Dict[Tuple[int, ...], int], ...]
     max_step_logp: float
+    _rust_lm: Optional[Any] = None
 
     def step_logp(self, context: Tuple[int, ...], tok: int) -> float:
         """Stupid Backoff log-probability log P(tok | context)."""
+        if self._rust_lm is not None:
+            return float(self._rust_lm.step_logp([int(c) % M for c in context], int(tok) % M))
         penalty = 0.0
         log_alpha = math.log(self.alpha)
         max_hist = min(self.order - 1, len(context))
@@ -267,6 +288,8 @@ class SparseNgramLM:
 
     def score_sequence(self, indices: Sequence[int]) -> float:
         """Mean Stupid Backoff log-probability per token across indices."""
+        if self._rust_lm is not None:
+            return float(self._rust_lm.score_sequence([int(x) % M for x in indices]))
         n = len(indices)
         if n == 0:
             return -999.0
@@ -279,7 +302,12 @@ class SparseNgramLM:
         return total / n
 
 
-def _train_sparse_lm(order: int, bias_texts: Optional[Sequence[str]], alpha: float) -> SparseNgramLM:
+def _train_sparse_lm(
+    order: int,
+    bias_texts: Optional[Sequence[str]],
+    alpha: float,
+    allow_rust: bool = True,
+) -> SparseNgramLM:
     from ciphers.taxonomy import RUNIC_UNIGRAM_LOGP, SOLVED_LP_PLAINTEXTS
 
     order = max(2, min(6, int(order)))
@@ -299,6 +327,19 @@ def _train_sparse_lm(order: int, bias_texts: Optional[Sequence[str]], alpha: flo
             idx = _text_to_rune_indices(t)
             if len(idx) >= order:
                 seqs.append((idx, 4))
+
+    if allow_rust and train_rust_ngram_lm is not None and is_rust_available():
+        rust_lm = train_rust_ngram_lm(seqs, order, alpha, RUNIC_UNIGRAM_LOGP)
+        if rust_lm is not None:
+            return SparseNgramLM(
+                order=int(rust_lm.order),
+                alpha=float(rust_lm.alpha),
+                unigram_logp=tuple(float(x) for x in rust_lm.unigram_logp),
+                ngram_counts=(),
+                ctx_totals=(),
+                max_step_logp=float(rust_lm.max_step_logp),
+                _rust_lm=rust_lm,
+            )
 
     uni_counts = [0.5] * M
     ngram_counts: List[Dict[Tuple[int, ...], int]] = [{} for _ in range(order)]
@@ -379,7 +420,7 @@ def build_high_order_z29_lm(
             with cache_file.open("rb") as fh:
                 return pickle.load(fh)
 
-    lm = _train_sparse_lm(order=order, bias_texts=bias_texts, alpha=alpha)
+    lm = _train_sparse_lm(order=order, bias_texts=bias_texts, alpha=alpha, allow_rust=(cache_file is None))
     if cache_file is not None:
         tmp = cache_file.with_suffix(".tmp")
         with tmp.open("wb") as fh:
@@ -574,6 +615,19 @@ class GeneralizedSkipKneserNeyLM:
     def log_prob(self, ctx: Sequence[int], target: int) -> float:
         p = self.prob(ctx, target)
         return math.log(max(1e-12, p))
+
+    def score_sequence(self, indices: Sequence[int]) -> float:
+        """Mean per-rune natural log-probability across indices."""
+        n = len(indices)
+        if n == 0:
+            return -999.0
+        self._ensure_built()
+        seq = [int(x) % M for x in indices]
+        h_len = self.hist_len
+        total = 0.0
+        for i, tok in enumerate(seq):
+            total += self.log_prob(seq[max(0, i - h_len) : i], tok)
+        return total / n
 
 
 def build_glm_z29_lm(
@@ -826,167 +880,216 @@ def solve_masc_beam_search(
         p_order_desc = [int(i) for i in np.argsort(-u_arr)]
 
     sym_order = _nuhn_ney_symbol_order(seq)
-    rank_of = {sym: r for r, sym in enumerate(sym_order)}
-    n_syms = len(sym_order)
-    c_counts = Counter(seq)
 
-    # Pre-index self-loops (c -> c), newly closed directional pairs at step t, and trigrams
-    self_loops = [0] * n_syms
-    closed_pairs: List[List[Tuple[int, int, int]]] = [[] for _ in range(n_syms)]  # (pos_other, is_left_self, weight)
-    pair_counts = Counter(zip(seq, seq[1:]))
-    for (ca, cb), w in pair_counts.items():
-        ra, rb = rank_of[ca], rank_of[cb]
-        if ra == rb:
-            self_loops[ra] += w
-        elif ra > rb:
-            closed_pairs[ra].append((rb, 0, w))  # other is left: (p_other, p_new)
-        else:
-            closed_pairs[rb].append((ra, 1, w))  # other is right: (p_new, p_other)
-
-    total_bigrams = max(0, n - 1)
-    # Beam state: (f_bound, g_score, used_mask, tuple_of_assigned_plain)
-    rem_uni = sum(c_counts[s] for s in sym_order)
-    init_rem_bi = total_bigrams
-    beam: List[Tuple[float, float, int, Tuple[int, ...]]] = [
-        (rem_uni * max_uni + init_rem_bi * max_b, 0.0, 0, ())
-    ]
-
-    last_emit = time.monotonic()
-    cancelled = False
-    cov_uni = 0
-    cov_bi = 0
-
-    for t in range(n_syms):
-        if cancel_event is not None and cancel_event.is_set():
-            cancelled = True
-            break
-        if progress_callback is not None:
-            now = time.monotonic()
-            if now - last_emit >= 0.10:
-                last_emit = now
-                try:
-                    progress_callback({"phase": "masc_beam", "completed": t, "total": n_syms})
-                except Exception:
-                    pass
-
-        c_sym = sym_order[t]
-        cnt_t = c_counts[c_sym]
-        cov_uni += cnt_t
-        n_self = self_loops[t]
-        edges_t = closed_pairs[t]
-        cov_bi += n_self + sum(w for _, _, w in edges_t)
-        rem_uni = n - cov_uni
-        rem_bi = total_bigrams - cov_bi
-        h_rest = 0.25 * rem_uni * max_uni + 0.75 * rem_bi * max_b
-
-        # Restrict branching width slightly at deep dense stages while keeping true top candidates
-        next_beam: List[Tuple[float, float, int, Tuple[int, ...]]] = []
-        vc_bonus = 0.15 if c_sym in c_vowels else 0.0
-
-        for _, g_prev, used_mask, assign in beam:
-            for p_cand in p_order_desc:
-                if used_mask & (1 << p_cand):
-                    continue
-                step_u = cnt_t * float(u_arr[p_cand])
-                step_b = n_self * float(b_arr[p_cand][p_cand])
-                for r_other, is_left_new, w in edges_t:
-                    p_other = assign[r_other]
-                    if is_left_new:
-                        step_b += w * float(b_arr[p_cand][p_other])
-                    else:
-                        step_b += w * float(b_arr[p_other][p_cand])
-
-                g_new = g_prev + 0.25 * step_u + 0.75 * step_b + vc_bonus * (1.0 if p_cand in (3, 10, 18, 24) else 0.0)
-                f_new = g_new + h_rest
-                next_beam.append((f_new, g_new, used_mask | (1 << p_cand), assign + (p_cand,)))
-
-        next_beam.sort(key=lambda item: -item[0])
-        if early_abort and len(next_beam) > beam_width:
-            # Prune states hopelessly below top upper bound
-            top_bound = next_beam[0][0]
-            cutoff = top_bound - max(12.0, 0.20 * abs(top_bound))
-            filtered = [item for item in next_beam[: beam_width * 2] if item[0] >= cutoff]
-            beam = filtered[:beam_width] if filtered else next_beam[:beam_width]
-        else:
-            beam = next_beam[:beam_width]
-
-    if not beam or len(beam[0][3]) < n_syms:
-        # Cancelled mid-search
-        partial = beam[0][3] if beam else ()
-        pmap = {sym_order[i]: partial[i] for i in range(len(partial))}
-        dec = [pmap.get(c, c) for c in seq]
-        return {"dec_indices": dec, "mapping": pmap, "score": -999.0, "cancelled": cancelled}
-
-    # Rescore top beam assignments with high-order 5/6-gram LM + fast local 2-opt polish
-    def _fast_2opt_score(dec_seq: Sequence[int]) -> float:
-        if np is not None:
-            return float(0.35 * u_arr[dec_seq].mean() + 0.65 * b_arr[dec_seq[:-1], dec_seq[1:]].mean())
-        m_len = len(dec_seq)
-        u_mean = sum(u_arr[x] for x in dec_seq) / max(1, m_len)
-        b_mean = sum(b_arr[dec_seq[i]][dec_seq[i + 1]] for i in range(m_len - 1)) / max(1, m_len - 1)
-        return 0.35 * u_mean + 0.65 * b_mean
-
-    seq_arr = np.asarray(seq, dtype=np.int64) if np is not None else seq
     best_candidates: List[Dict[str, Any]] = []
-    # Keep unused plaintext symbols available for 1-to-1 single-symbol or 2-opt swap polish
-    for _, _, used_mask, assign in beam[: min(16, len(beam))]:
-        inv_map = np.arange(M, dtype=np.int64) if np is not None else list(range(M))
-        for t_idx, p_val in enumerate(assign):
-            inv_map[sym_order[t_idx]] = p_val
-        # Deterministic 2-opt swap hill climb on bigram + composite score
-        cur_dec = inv_map[seq_arr] if np is not None else [inv_map[c] for c in seq]
+    cancelled = False
+    used_rust_beam = False
 
-        # Coordinate 2-opt over active cipher symbols + unused plaintext slots
-        unused_p = [p for p in range(M) if not (used_mask & (1 << p))]
-        improved = True
-        iters = 0
-        while improved and iters < 3:
-            improved = False
-            iters += 1
-            for i_pos in range(n_syms):
-                ca = sym_order[i_pos]
-                pa = int(inv_map[ca])
-                # Try swapping with other active cipher symbols
-                for j_pos in range(i_pos + 1, n_syms):
-                    cb = sym_order[j_pos]
-                    pb = int(inv_map[cb])
-                    inv_map[ca], inv_map[cb] = pb, pa
-                    trial = inv_map[seq_arr] if np is not None else [inv_map[c] for c in seq]
-                    sc_t = _fast_2opt_score(trial)
-                    base_fast = _fast_2opt_score(cur_dec)
-                    if sc_t > base_fast + 1e-6:
-                        cur_dec = trial
-                        pa = pb
-                        improved = True
-                    else:
-                        inv_map[ca], inv_map[cb] = pa, pb
-                # Try moving to an unused plaintext symbol
-                for u_i, pu in enumerate(list(unused_p)):
-                    inv_map[ca] = pu
-                    trial = inv_map[seq_arr] if np is not None else [inv_map[c] for c in seq]
-                    sc_t = _fast_2opt_score(trial)
-                    base_fast = _fast_2opt_score(cur_dec)
-                    if sc_t > base_fast + 1e-6:
-                        unused_p[u_i] = pa
-                        pa = pu
-                        cur_dec = trial
-                        improved = True
-                    else:
-                        inv_map[ca] = pa
-
-        dec_list = cur_dec.tolist() if np is not None else list(cur_dec)
-        lm_sc = lm.score_sequence(dec_list)
-        comp_sc = float(score_composite_runes(dec_list))
-        tot_sc = 0.55 * lm_sc + 0.45 * comp_sc
-        best_candidates.append(
-            {
-                "dec_indices": dec_list,
-                "mapping": {c: int(inv_map[c]) for c in sym_order},
-                "lm_score": round(lm_sc, 4),
-                "composite_score": round(comp_sc, 4),
-                "score": round(tot_sc, 4),
-            }
+    if progress_callback is None and rust_solve_masc_beam is not None and is_rust_available():
+        rust_res = rust_solve_masc_beam(
+            seq=seq,
+            sym_order=sym_order,
+            c_vowels=c_vowels,
+            u_logp=u_logp,
+            b_logp=b_logp,
+            beam_width=beam_width,
+            early_abort=early_abort,
+            rust_lm=getattr(lm, "_rust_lm", None),
+            cancel_event=cancel_event,
         )
+        if rust_res is not None:
+            used_rust_beam = True
+            cancelled, raw_cands = rust_res
+            if cancelled or not raw_cands or (len(raw_cands) == 1 and len(raw_cands[0][1]) < len(sym_order)):
+                dec_p, pmap_p, _ = raw_cands[0] if raw_cands else (list(seq), {}, -999.0)
+                return {
+                    "dec_indices": dec_p,
+                    "mapping": pmap_p,
+                    "score": -999.0,
+                    "cancelled": cancelled,
+                    "vc_partition": vc_info,
+                }
+            has_rust_lm = getattr(lm, "_rust_lm", None) is not None
+            for dec_list, pmap, lm_sc_rust in raw_cands:
+                lm_sc = lm_sc_rust if has_rust_lm else lm.score_sequence(dec_list)
+                comp_sc = float(score_composite_runes(dec_list))
+                tot_sc = 0.55 * lm_sc + 0.45 * comp_sc
+                best_candidates.append(
+                    {
+                        "dec_indices": dec_list,
+                        "mapping": pmap,
+                        "lm_score": round(lm_sc, 4),
+                        "composite_score": round(comp_sc, 4),
+                        "score": round(tot_sc, 4),
+                    }
+                )
+
+    if not used_rust_beam:
+        rank_of = {sym: r for r, sym in enumerate(sym_order)}
+        n_syms = len(sym_order)
+        c_counts = Counter(seq)
+
+        # Pre-index self-loops (c -> c), newly closed directional pairs at step t, and trigrams
+        self_loops = [0] * n_syms
+        closed_pairs: List[List[Tuple[int, int, int]]] = [[] for _ in range(n_syms)]  # (pos_other, is_left_self, weight)
+        pair_counts = Counter(zip(seq, seq[1:]))
+        for (ca, cb), w in pair_counts.items():
+            ra, rb = rank_of[ca], rank_of[cb]
+            if ra == rb:
+                self_loops[ra] += w
+            elif ra > rb:
+                closed_pairs[ra].append((rb, 0, w))  # other is left: (p_other, p_new)
+            else:
+                closed_pairs[rb].append((ra, 1, w))  # other is right: (p_new, p_other)
+
+        total_bigrams = max(0, n - 1)
+        # Beam state: (f_bound, g_score, used_mask, tuple_of_assigned_plain)
+        rem_uni = sum(c_counts[s] for s in sym_order)
+        init_rem_bi = total_bigrams
+        beam: List[Tuple[float, float, int, Tuple[int, ...]]] = [
+            (rem_uni * max_uni + init_rem_bi * max_b, 0.0, 0, ())
+        ]
+
+        last_emit = time.monotonic()
+        cov_uni = 0
+        cov_bi = 0
+
+        for t in range(n_syms):
+            if cancel_event is not None and cancel_event.is_set():
+                cancelled = True
+                break
+            if progress_callback is not None:
+                now = time.monotonic()
+                if now - last_emit >= 0.10:
+                    last_emit = now
+                    try:
+                        progress_callback({"phase": "masc_beam", "completed": t, "total": n_syms})
+                    except Exception:
+                        pass
+
+            c_sym = sym_order[t]
+            cnt_t = c_counts[c_sym]
+            cov_uni += cnt_t
+            n_self = self_loops[t]
+            edges_t = closed_pairs[t]
+            cov_bi += n_self + sum(w for _, _, w in edges_t)
+            rem_uni = n - cov_uni
+            rem_bi = total_bigrams - cov_bi
+            h_rest = 0.25 * rem_uni * max_uni + 0.75 * rem_bi * max_b
+
+            # Restrict branching width slightly at deep dense stages while keeping true top candidates
+            next_beam: List[Tuple[float, float, int, Tuple[int, ...]]] = []
+            vc_bonus = 0.15 if c_sym in c_vowels else 0.0
+
+            for _, g_prev, used_mask, assign in beam:
+                for p_cand in p_order_desc:
+                    if used_mask & (1 << p_cand):
+                        continue
+                    step_u = cnt_t * float(u_arr[p_cand])
+                    step_b = n_self * float(b_arr[p_cand][p_cand])
+                    for r_other, is_left_new, w in edges_t:
+                        p_other = assign[r_other]
+                        if is_left_new:
+                            step_b += w * float(b_arr[p_cand][p_other])
+                        else:
+                            step_b += w * float(b_arr[p_other][p_cand])
+
+                    g_new = g_prev + 0.25 * step_u + 0.75 * step_b + vc_bonus * (1.0 if p_cand in (3, 10, 18, 24) else 0.0)
+                    f_new = g_new + h_rest
+                    next_beam.append((f_new, g_new, used_mask | (1 << p_cand), assign + (p_cand,)))
+
+            next_beam.sort(key=lambda item: -item[0])
+            if early_abort and len(next_beam) > beam_width:
+                # Prune states hopelessly below top upper bound
+                top_bound = next_beam[0][0]
+                cutoff = top_bound - max(12.0, 0.20 * abs(top_bound))
+                filtered = [item for item in next_beam[: beam_width * 2] if item[0] >= cutoff]
+                beam = filtered[:beam_width] if filtered else next_beam[:beam_width]
+            else:
+                beam = next_beam[:beam_width]
+
+        if not beam or len(beam[0][3]) < n_syms:
+            # Cancelled mid-search
+            partial = beam[0][3] if beam else ()
+            pmap = {sym_order[i]: partial[i] for i in range(len(partial))}
+            dec = [pmap.get(c, c) for c in seq]
+            return {
+                "dec_indices": dec,
+                "mapping": pmap,
+                "score": -999.0,
+                "vc_partition": vc_info,
+                "cancelled": cancelled,
+            }
+
+        # Rescore top beam assignments with high-order 5/6-gram LM + fast local 2-opt polish
+        def _fast_2opt_score(dec_seq: Sequence[int]) -> float:
+            if np is not None:
+                return float(0.35 * u_arr[dec_seq].mean() + 0.65 * b_arr[dec_seq[:-1], dec_seq[1:]].mean())
+            m_len = len(dec_seq)
+            u_mean = sum(u_arr[x] for x in dec_seq) / max(1, m_len)
+            b_mean = sum(b_arr[dec_seq[i]][dec_seq[i + 1]] for i in range(m_len - 1)) / max(1, m_len - 1)
+            return 0.35 * u_mean + 0.65 * b_mean
+
+        seq_arr = np.asarray(seq, dtype=np.int64) if np is not None else seq
+        # Keep unused plaintext symbols available for 1-to-1 single-symbol or 2-opt swap polish
+        for _, _, used_mask, assign in beam[: min(16, len(beam))]:
+            inv_map = np.arange(M, dtype=np.int64) if np is not None else list(range(M))
+            for t_idx, p_val in enumerate(assign):
+                inv_map[sym_order[t_idx]] = p_val
+            # Deterministic 2-opt swap hill climb on bigram + composite score
+            cur_dec = inv_map[seq_arr] if np is not None else [inv_map[c] for c in seq]
+
+            # Coordinate 2-opt over active cipher symbols + unused plaintext slots
+            unused_p = [p for p in range(M) if not (used_mask & (1 << p))]
+            improved = True
+            iters = 0
+            while improved and iters < 3:
+                improved = False
+                iters += 1
+                for i_pos in range(n_syms):
+                    ca = sym_order[i_pos]
+                    pa = int(inv_map[ca])
+                    # Try swapping with other active cipher symbols
+                    for j_pos in range(i_pos + 1, n_syms):
+                        cb = sym_order[j_pos]
+                        pb = int(inv_map[cb])
+                        inv_map[ca], inv_map[cb] = pb, pa
+                        trial = inv_map[seq_arr] if np is not None else [inv_map[c] for c in seq]
+                        sc_t = _fast_2opt_score(trial)
+                        base_fast = _fast_2opt_score(cur_dec)
+                        if sc_t > base_fast + 1e-6:
+                            cur_dec = trial
+                            pa = pb
+                            improved = True
+                        else:
+                            inv_map[ca], inv_map[cb] = pa, pb
+                    # Try moving to an unused plaintext symbol
+                    for u_i, pu in enumerate(list(unused_p)):
+                        inv_map[ca] = pu
+                        trial = inv_map[seq_arr] if np is not None else [inv_map[c] for c in seq]
+                        sc_t = _fast_2opt_score(trial)
+                        base_fast = _fast_2opt_score(cur_dec)
+                        if sc_t > base_fast + 1e-6:
+                            unused_p[u_i] = pa
+                            pa = pu
+                            cur_dec = trial
+                            improved = True
+                        else:
+                            inv_map[ca] = pa
+
+            dec_list = cur_dec.tolist() if np is not None else list(cur_dec)
+            lm_sc = lm.score_sequence(dec_list)
+            comp_sc = float(score_composite_runes(dec_list))
+            tot_sc = 0.55 * lm_sc + 0.45 * comp_sc
+            best_candidates.append(
+                {
+                    "dec_indices": dec_list,
+                    "mapping": {c: int(inv_map[c]) for c in sym_order},
+                    "lm_score": round(lm_sc, 4),
+                    "composite_score": round(comp_sc, 4),
+                    "score": round(tot_sc, 4),
+                }
+            )
 
     best_candidates.sort(key=lambda item: -item["score"])
     winner = best_candidates[0]

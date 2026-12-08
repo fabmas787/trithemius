@@ -6,6 +6,3 @@ numpy>=1.24.0
 # Modern Event-Driven Terminal UI & Telemetry
 rich>=13.0.0
 textual>=0.80.0
-
-# Persistent agent & semantic memory (v5+)
-supermemory>=5.0.0

@@ -224,7 +224,7 @@ def english_word_ratio(text: str, min_word_len: int = 3) -> float:
     """
     if not text:
         return 0.0
-    upper = text.upper()
+    upper = _wiki_reading(text).upper()
     raw_tokens = [t.strip(string.punctuation) for t in upper.split()]
     has_spaces = len(raw_tokens) > 1
     tokens = [t for t in raw_tokens if len(t) >= min_word_len]

@@ -333,7 +333,7 @@ def prime_totient_stream_decode(
 
     if skip_indices is None and f_skip:
         prefix_4 = "".join(runes[:4]) if n >= 4 else ""
-        if n == 85 or prefix_4 == "ᚫᛄᛟᛋ":
+        if n == 85 and prefix_4 == "ᚫᛄᛟᛋ":
             effective_skips = {56}
         else:
             effective_skips = {i for i, c in enumerate(runes) if c == "ᚠ"}

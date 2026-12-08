@@ -136,7 +136,8 @@ def walk_jpeg(data: bytes) -> Dict[str, Any]:
         # SOS (Start of Scan) - After SOS header comes compressed entropy stream
         if marker == 0xDA:
             pos = seg_payload_end
-            # Scan entropy stream until unescaped EOI (0xFF, 0xD9)
+            # Scan entropy stream until unescaped EOI (0xFF, 0xD9) or next structural marker (multi-scan/progressive)
+            found_inter_scan = False
             while pos < n - 1:
                 if data[pos] == 0xFF:
                     next_b = data[pos + 1]
@@ -154,11 +155,13 @@ def walk_jpeg(data: bytes) -> Dict[str, Any]:
                         pos += 1
                         continue
                     else:
-                        # Another marker inside scan, skip it
-                        pos += 2
-                        continue
+                        # Non-RST marker (e.g. DHT/DQT/SOS in progressive/multi-scan JPEG):
+                        # return to outer marker loop with pos at 0xFF so segment length is parsed.
+                        found_inter_scan = True
+                        break
                 pos += 1
-            break
+            if not found_inter_scan:
+                break
         else:
             pos = seg_payload_end
 
@@ -272,9 +275,11 @@ def walk_zip(data: bytes) -> Dict[str, Any]:
     """Locate ZIP End of Central Directory (EOCD: PK\x05\x06) and calculate logical end."""
     eocd_sig = b"\x50\x4B\x05\x06"
     n = len(data)
-    # EOCD is at least 22 bytes, search backwards up to 65535 + 22 bytes
+    # EOCD is at least 22 bytes; try standard tail window first, then full buffer for >64KB overlays.
     search_limit = max(0, n - 65557)
     idx = data.rfind(eocd_sig, search_limit)
+    if idx == -1 and search_limit > 0:
+        idx = data.rfind(eocd_sig)
     if idx == -1:
         return {"logical_end": -1, "error": "ZIP EOCD record (PK\x05\x06) not found"}
 

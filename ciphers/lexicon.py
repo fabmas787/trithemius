@@ -508,16 +508,15 @@ def _expand_sacred_morphology(roots: Sequence[str], english_set: frozenset[str])
 
 
 # Master combined and deduplicated dictionary
-_CACHED_MASTER_DICT: Optional[List[str]] = None
+_UNSET: Any = object()
 _CACHED_MASTER_DICTS: Dict[Tuple[bool, bool, bool, bool, bool, int, int], List[str]] = {}
-_CACHED_MASTER_FROZENSET: Optional[frozenset[str]] = None
 _CACHED_MASTER_FROZENSETS: Dict[Tuple[bool, bool, bool, bool, bool, int, int], frozenset[str]] = {}
 
 
 def get_master_dictionary(
     include_corpus: bool = True,
     include_references: Any = True,
-    min_len: int = 3,
+    min_len: Any = _UNSET,
     max_len: int = 24,
     include_wordlists: bool = False,
     *,
@@ -530,15 +529,16 @@ def get_master_dictionary(
     sacred morphology, followed by reference text vocabulary, corpus vocabulary,
     and optionally installed wordlists.
     """
-    global _CACHED_MASTER_DICT
-
-    # Handle backward-compatible positional arguments: (include_corpus, min_len, max_len)
+    # Handle backward-compatible positional arguments: (include_corpus, min_len[, max_len])
     if isinstance(include_references, int) and not isinstance(include_references, bool):
-        max_len = min_len
+        if min_len is not _UNSET:
+            max_len = int(min_len)
         min_len = include_references
         include_references = True
     else:
         include_references = bool(include_references)
+        if min_len is _UNSET:
+            min_len = 3
 
     cache_key = (
         bool(include_corpus),
@@ -596,24 +596,13 @@ def get_master_dictionary(
             _add_word(w)
 
     _CACHED_MASTER_DICTS[cache_key] = result
-    if (
-        include_corpus
-        and include_references
-        and not include_wordlists
-        and include_phrases
-        and include_morphology
-        and min_len == 3
-        and max_len == 24
-    ):
-        _CACHED_MASTER_DICT = result
-
     return list(result)
 
 
 def get_master_dictionary_set(
     include_corpus: bool = True,
     include_references: Any = True,
-    min_len: int = 3,
+    min_len: Any = _UNSET,
     max_len: int = 24,
     include_wordlists: bool = False,
     *,
@@ -624,14 +613,15 @@ def get_master_dictionary_set(
     Returns an immutable frozenset of the deduplicated master keyword dictionary
     for high-performance O(1) membership lookups.
     """
-    global _CACHED_MASTER_FROZENSET
-
     if isinstance(include_references, int) and not isinstance(include_references, bool):
-        max_len = min_len
+        if min_len is not _UNSET:
+            max_len = int(min_len)
         min_len = include_references
         include_references = True
     else:
         include_references = bool(include_references)
+        if min_len is _UNSET:
+            min_len = 3
 
     cache_key = (
         bool(include_corpus),
@@ -656,17 +646,6 @@ def get_master_dictionary_set(
     )
     fset = frozenset(word_list)
     _CACHED_MASTER_FROZENSETS[cache_key] = fset
-    if (
-        include_corpus
-        and include_references
-        and not include_wordlists
-        and include_phrases
-        and include_morphology
-        and min_len == 3
-        and max_len == 24
-    ):
-        _CACHED_MASTER_FROZENSET = fset
-
     return fset
 
 

@@ -987,9 +987,9 @@ def sweep_progressive_and_word_reset_z29(
         return []
 
     u_arr, b_arr, _ = _get_logp_arrays()
-    c_np = np.asarray([int(x) % M for x in indices], dtype=np.int16)
-    pos_vec = np.arange(n, dtype=np.int16)
-    d_vec = np.arange(1, M, dtype=np.int16)[:, None]  # (28, 1)
+    c_np = np.asarray([int(x) % M for x in indices], dtype=np.int32)
+    pos_vec = np.arange(n, dtype=np.int32)
+    d_vec = np.arange(1, M, dtype=np.int32)[:, None]  # (28, 1)
 
     buckets: Dict[int, List[Tuple[str, List[int]]]] = {}
     for word, shifts in _dedup_word_shifts(word_list, min_len=1, max_len=24):

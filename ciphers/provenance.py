@@ -52,23 +52,33 @@ def inspect_jpeg_structure(filepath: str) -> Dict[str, Any]:
             pos += 1
             continue
 
-        marker = data[pos + 1]
-        pos += 2
+        # Collapse ITU-T T.81 B.1.1.2 fill bytes (0xFF padding before marker).
+        while pos < data_len and data[pos] == 0xFF:
+            pos += 1
+        if pos >= data_len:
+            break
+        marker = data[pos]
+        pos += 1
+
+        # Stop before entropy-coded scan data (SOS) or end-of-image (EOI).
+        if marker in (0xDA, 0xD9):
+            break
 
         # Standalone markers with no payload
-        if marker in (0xD8, 0xD9, 0x00) or (0xD0 <= marker <= 0xD7):
+        if marker in (0xD8, 0x00) or (0xD0 <= marker <= 0xD7):
             continue
 
         if pos + 2 > data_len:
             break
 
         segment_len = struct.unpack(">H", data[pos:pos + 2])[0]
+        if segment_len < 2 or pos + segment_len > data_len:
+            break
         segment_data = data[pos + 2:pos + segment_len]
 
-        # APP0: JFIF marker
-        if marker == 0xE0 and segment_data.startswith(b"JFIF\x00"):
+        # APP0: JFIF marker (keep first before SOS)
+        if marker == 0xE0 and density_dpi is None and segment_data.startswith(b"JFIF\x00"):
             if len(segment_data) >= 12:
-                # version = segment_data[5:7]
                 unit = segment_data[7]
                 xdensity = struct.unpack(">H", segment_data[8:10])[0]
                 ydensity = struct.unpack(">H", segment_data[10:12])[0]
@@ -77,16 +87,14 @@ def inspect_jpeg_structure(filepath: str) -> Dict[str, Any]:
 
         # APP2: ICC Profile
         elif marker == 0xE2 and segment_data.startswith(b"ICC_PROFILE\x00"):
-            # Scan for human-readable ASCII tags inside the ICC profile
             if b"Artifex Software 2011" in segment_data:
                 icc_profile_strings.append("Artifex Software 2011")
             elif b"Artifex" in segment_data:
                 icc_profile_strings.append("Artifex")
 
-        # SOF0, SOF1, SOF2: Start of Frame (Baseline, Extended, Progressive)
-        elif marker in (0xC0, 0xC1, 0xC2):
+        # SOF0, SOF1, SOF2: Start of Frame (keep first primary frame before SOS)
+        elif marker in (0xC0, 0xC1, 0xC2) and width is None:
             if len(segment_data) >= 5:
-                # precision = segment_data[0]
                 h = struct.unpack(">H", segment_data[1:3])[0]
                 w = struct.unpack(">H", segment_data[3:5])[0]
                 height = h

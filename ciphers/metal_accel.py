@@ -32,7 +32,7 @@ SOURCE_PATH = os.path.join(CURRENT_DIR, "metal_engine.m")
 _LIB: Optional[ctypes.CDLL] = None
 _METAL_AVAILABLE: Optional[bool] = None
 _LOAD_LOCK = threading.Lock()
-_EXPECTED_ABI_VERSION = 2
+_EXPECTED_ABI_VERSION = 3
 
 
 def compile_metal_dylib() -> bool:
@@ -48,6 +48,7 @@ def compile_metal_dylib() -> bool:
         "clang",
         "-shared",
         "-fPIC",
+        "-fobjc-arc",
         "-framework", "Metal",
         "-framework", "Foundation",
         "-O3",
@@ -77,10 +78,14 @@ def _load_metal_lib() -> Optional[ctypes.CDLL]:
         return None
     if _LIB is not None:
         return _LIB
+    if _METAL_AVAILABLE is False:
+        return None
 
     with _LOAD_LOCK:
         if _LIB is not None:
             return _LIB
+        if _METAL_AVAILABLE is False:
+            return None
         needs_compile = not os.path.exists(DYLIB_PATH)
         if not needs_compile and os.path.exists(SOURCE_PATH):
             if os.path.getmtime(SOURCE_PATH) > os.path.getmtime(DYLIB_PATH):
@@ -292,8 +297,8 @@ def metal_score_keys_batch(
             return [0.0] * num_keys
         key_matrix = None
 
-    lib = _load_metal_lib()
-    if lib and is_metal_available():
+    lib = _load_metal_lib() if is_metal_available() else None
+    if lib:
         try:
             flat_table = np.ascontiguousarray(t_table, dtype=np.float32).reshape((period * 29,))
             if key_matrix is None:
@@ -327,7 +332,10 @@ def metal_score_keys_batch(
         col_idx = np.arange(period)[None, :]
         if key_matrix is not None:
             raw_scores = t_np[col_idx, key_matrix].mean(axis=1)
-            return [round(float(s), 4) for s in raw_scores]
+            res = [round(float(s), 4) for s in raw_scores]
+            for idx in empty_indices:
+                res[idx] = 0.0
+            return res
 
         cpu_matrix = np.zeros((num_keys, period), dtype=np.int64)
         valid_mask = np.ones(num_keys, dtype=bool)
@@ -371,11 +379,11 @@ def metal_sweep_2words(
     Returns list of (word1, word2, score) sorted descending by score.
     """
     num_words = len(words_shifts)
-    if num_words == 0:
+    if num_words == 0 or period <= 0 or max_hits <= 0:
         return []
 
-    lib = _load_metal_lib()
-    if lib and is_metal_available():
+    lib = _load_metal_lib() if is_metal_available() else None
+    if lib:
         try:
             words_names = [w[0] for w in words_shifts]
             shifts_list = [w[1] for w in words_shifts]
@@ -487,9 +495,9 @@ def metal_sweep_2words(
         results.sort(key=lambda x: -x[2])
         return results[:max_hits]
 
-    results = []
+    import heapq
+    heap_2w: List[Tuple[float, str, str]] = []
     for w1, s1 in words_shifts:
-        l1 = len(s1)
         for w2, s2 in words_shifts:
             comb = list(s1) + list(s2)
             c_len = len(comb)
@@ -498,13 +506,12 @@ def metal_sweep_2words(
             total = sum(t_table[i][comb[i % c_len] % 29] for i in range(period))
             sc = round(total / period, 4)
             if sc >= threshold:
-                results.append((w1, w2, sc))
-                if len(results) >= max_hits:
-                    break
-        if len(results) >= max_hits:
-            break
-    results.sort(key=lambda x: -x[2])
-    return results
+                if len(heap_2w) < max_hits:
+                    heapq.heappush(heap_2w, (sc, w1, w2))
+                elif sc > heap_2w[0][0]:
+                    heapq.heapreplace(heap_2w, (sc, w1, w2))
+    heap_2w.sort(key=lambda x: -x[0])
+    return [(w1, w2, sc) for sc, w1, w2 in heap_2w]
 
 
 def metal_sweep_3words(
@@ -519,11 +526,11 @@ def metal_sweep_3words(
     Returns list of (w1, w2, w3, score) sorted descending by score.
     """
     num_words = len(words_shifts)
-    if num_words == 0:
+    if num_words == 0 or period <= 0 or max_hits <= 0:
         return []
 
-    lib = _load_metal_lib()
-    if lib and is_metal_available():
+    lib = _load_metal_lib() if is_metal_available() else None
+    if lib:
         try:
             words_names = [w[0] for w in words_shifts]
             shifts_list = [w[1] for w in words_shifts]
@@ -581,7 +588,8 @@ def metal_sweep_3words(
             logger.warning(f"Metal 3-word sweep failed, using CPU fallback: {e}")
 
     # CPU Fallback
-    results = []
+    import heapq
+    heap_3w: List[Tuple[float, str, str, str]] = []
     for w1, s1 in words_shifts:
         for w2, s2 in words_shifts:
             for w3, s3 in words_shifts:
@@ -592,15 +600,12 @@ def metal_sweep_3words(
                 total = sum(t_table[i][comb[i % c_len] % 29] for i in range(period))
                 sc = round(total / period, 4)
                 if sc >= threshold:
-                    results.append((w1, w2, w3, sc))
-                    if len(results) >= max_hits:
-                        break
-            if len(results) >= max_hits:
-                break
-        if len(results) >= max_hits:
-            break
-    results.sort(key=lambda x: -x[3])
-    return results
+                    if len(heap_3w) < max_hits:
+                        heapq.heappush(heap_3w, (sc, w1, w2, w3))
+                    elif sc > heap_3w[0][0]:
+                        heapq.heapreplace(heap_3w, (sc, w1, w2, w3))
+    heap_3w.sort(key=lambda x: -x[0])
+    return [(w1, w2, w3, sc) for sc, w1, w2, w3 in heap_3w]
 
 
 def metal_surrogate_shuffles(
@@ -614,14 +619,16 @@ def metal_surrogate_shuffles(
     Run parallel Monte Carlo surrogate shuffles on the Metal GPU to calibrate exact empirical p-values.
     """
     n = len(ciphertext_indices)
-    if n == 0 or num_trials == 0:
+    if n == 0 or num_trials <= 0 or period <= 0:
         return []
+    if len(unigram_logp) != 29:
+        raise ValueError(f"unigram_logp must have length 29, got {len(unigram_logp)}")
 
-    lib = _load_metal_lib()
-    if lib and is_metal_available():
+    lib = _load_metal_lib() if is_metal_available() else None
+    if lib:
         try:
-            cipher_arr = np.array(ciphertext_indices, dtype=np.uint8)
-            logp_arr = np.array(unigram_logp, dtype=np.float32)
+            cipher_arr = np.ascontiguousarray(ciphertext_indices, dtype=np.uint8)
+            logp_arr = np.ascontiguousarray(unigram_logp, dtype=np.float32)
             out_scores = np.zeros(num_trials, dtype=np.float32)
 
             c_ptr = cipher_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
@@ -714,16 +721,18 @@ def metal_scan_running_key(
 
     c_len = len(cipher_bytes)
     k_len = len(key_bytes)
-    if c_len == 0 or k_len < c_len or step <= 0:
+    if c_len == 0 or k_len < c_len or step <= 0 or top_k <= 0 or chunk_size <= 0:
         return []
+    if len(unigram_flat) != 29 or len(bigram_flat) != 841:
+        raise ValueError("unigram_flat must have length 29 and bigram_flat must have length 841")
 
     max_offset = k_len - c_len
     total_offsets = (max_offset // step) + 1
 
-    c_np = np.frombuffer(cipher_bytes, dtype=np.uint8)
+    c_np = np.ascontiguousarray(np.frombuffer(cipher_bytes, dtype=np.uint8))
     k_np = np.frombuffer(key_bytes, dtype=np.uint8)
-    u_np = np.asarray(unigram_flat, dtype=np.float32)
-    b_np = np.asarray(bigram_flat, dtype=np.float32)
+    u_np = np.ascontiguousarray(unigram_flat, dtype=np.float32)
+    b_np = np.ascontiguousarray(bigram_flat, dtype=np.float32)
 
     c_ptr = c_np.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8))
     u_ptr = u_np.ctypes.data_as(ctypes.POINTER(ctypes.c_float))

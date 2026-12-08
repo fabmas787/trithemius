@@ -645,6 +645,8 @@ def extract_jpeg_dct_coeffs_pure_python(raw: bytes) -> Dict[str, Any]:
                     cur += 128
                 else:
                     raise ValueError(f"Unsupported DQT precision flag {pq}")
+                if any(v == 0 for v in vals_nat):
+                    raise ValueError(f"Invalid zero quantization step in DQT table {tq}")
                 qtables[tq] = np.array(vals_nat, dtype=np.int64).reshape(8, 8)
 
         elif marker == 0xC4:  # DHT
@@ -723,31 +725,37 @@ def extract_jpeg_dct_coeffs_pure_python(raw: bytes) -> Dict[str, Any]:
             if ns < 1 or cur + 2 * ns > seg_end:
                 raise ValueError("Invalid or truncated SOS component selectors")
             scan_tbls: Dict[int, Tuple[int, int]] = {}
-            valid_cids = {c[0] for c in comps}
+            scan_order: List[int] = []
+            comp_by_id = {c[0]: c for c in comps}
             for _ in range(ns):
                 cs = raw[cur]
                 td_ta = raw[cur + 1]
-                if cs not in valid_cids:
+                if cs not in comp_by_id:
                     raise ValueError(f"SOS references unknown component ID {cs}")
                 scan_tbls[cs] = ((td_ta >> 4) & 0x0F, td_ta & 0x0F)
+                scan_order.append(cs)
                 cur += 2
 
             max_h = max(c[1] for c in comps)
             max_v = max(c[2] for c in comps)
-            mcu_w = (width + 8 * max_h - 1) // (8 * max_h)
-            mcu_h = (height + 8 * max_v - 1) // (8 * max_v)
             luma_bh = (height + 7) // 8
             luma_bw = (width + 7) // 8
-
-            # Decode first component (luminance Y) and skip/consume chroma blocks if interleaved
+            scan_comps = [comp_by_id[cid] for cid in scan_order]
             y_cid, y_h, y_v, y_qt = comps[0]
-            y_blocks = np.zeros((mcu_h * y_v, mcu_w * y_h, 8, 8), dtype=np.int64)
+            if len(scan_comps) == 1:
+                c_only = scan_comps[0]
+                mcu_w = (width * c_only[1] + 8 * max_h - 1) // (8 * max_h)
+                mcu_h = (height * c_only[2] + 8 * max_v - 1) // (8 * max_v)
+                y_blocks = np.zeros((max(mcu_h, luma_bh), max(mcu_w, luma_bw), 8, 8), dtype=np.int64)
+            else:
+                mcu_w = (width + 8 * max_h - 1) // (8 * max_h)
+                mcu_h = (height + 8 * max_v - 1) // (8 * max_v)
+                y_blocks = np.zeros((mcu_h * y_v, mcu_w * y_h, 8, 8), dtype=np.int64)
             prev_dc = {c[0]: 0 for c in comps}
             br = _JpegBitReader(raw, seg_end)
 
             mcu_idx = 0
             rst_idx = 0
-            scan_comps = [c for c in comps if c[0] in scan_tbls]
             for cid, _, _, _ in scan_comps:
                 td, ta = scan_tbls[cid]
                 if td not in dc_tables or ta not in ac_tables:
@@ -855,7 +863,9 @@ def embed_outguess02_simulated(
     # 2-pass histogram correction reserves ~half the eligible pool as balance reserve
     embed_cap = max(1, min(int(0.45 * payload_fraction * n_elig), n_elig // 2))
 
-    deltas: Dict[Tuple[int, int], int] = {}
+    # Track net imbalance per unordered LSB pair (base = v & ~1):
+    # +1 means base -> base+1, -1 means base+1 -> base.
+    net_deltas: Dict[int, int] = {}
     for p_i in perm[:embed_cap]:
         b_idx, c_idx = eligible_coords[int(p_i)]
         v = int(flat_all[b_idx, c_idx])
@@ -863,8 +873,8 @@ def embed_outguess02_simulated(
         if (v & 1) != target_bit:
             v_new = v ^ 1
             flat_all[b_idx, c_idx] = v_new
-            pair = (v, v_new)
-            deltas[pair] = deltas.get(pair, 0) + 1
+            base = v & ~1
+            net_deltas[base] = net_deltas.get(base, 0) + (1 if v == base else -1)
 
     # Index remaining untouched pool by value for Pass-2 exact histogram restoration
     pools: Dict[int, List[Tuple[int, int]]] = {}
@@ -873,13 +883,20 @@ def embed_outguess02_simulated(
         v = int(flat_all[coord[0], coord[1]])
         pools.setdefault(v, []).append(coord)
 
-    for (v_old, v_new), count in deltas.items():
-        # Net imbalance: count elements left v_old and entered v_new -> compensate v_new -> v_old
-        avail = pools.get(v_new, [])
+    for base, net in net_deltas.items():
+        if net == 0:
+            continue
+        if net > 0:
+            # Excess moved base -> base+1; compensate by flipping base+1 -> base
+            v_from, v_to, count = base + 1, base, net
+        else:
+            # Excess moved base+1 -> base; compensate by flipping base -> base+1
+            v_from, v_to, count = base, base + 1, -net
+        avail = pools.get(v_from, [])
         take = min(count, len(avail))
         for _ in range(take):
             b_idx, c_idx = avail.pop()
-            flat_all[b_idx, c_idx] = v_old
+            flat_all[b_idx, c_idx] = v_to
 
     return out.reshape(nb_h, nb_w, 8, 8)
 

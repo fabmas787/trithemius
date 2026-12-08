@@ -84,6 +84,9 @@ echo -e "  Building optional native acceleration libraries (non-fatal if compile
 if [ "$(uname -s)" = "Darwin" ]; then
     "$VENV_DIR/bin/python" -c "from ciphers.metal_accel import compile_metal_dylib; print('  Apple Metal engine:', 'built' if compile_metal_dylib() else 'skipped (CPU fallback)')" || true
 fi
+if command -v cargo >/dev/null 2>&1 && "$VENV_DIR/bin/python" -m maturin --version >/dev/null 2>&1; then
+    VIRTUAL_ENV="$VENV_DIR" "$VENV_DIR/bin/python" -m maturin develop --release -m "$SCRIPT_DIR/trithemius_rs/Cargo.toml" && echo "  Rust Tier-2C engine: built" || echo "  Rust Tier-2C engine: skipped (Python fallback)"
+fi
 
 echo -e "\n${BOLD}${GREEN}======================================================================${NC}"
 echo -e "${BOLD}${GREEN}                   SETUP COMPLETED SUCCESSFULLY!                      ${NC}"

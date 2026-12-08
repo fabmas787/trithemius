@@ -118,6 +118,8 @@ def simulate(family: str, plaintext: Sequence[int], rng: Optional[random.Random]
         return [(x + rng.randrange(n)) % n for x in plaintext]
 
     if fam == "otp_norepeat":
+        if n <= 1:
+            raise ValueError("otp_norepeat requires alphabet size n >= 2")
         out = []
         prev = None
         for x in plaintext:
@@ -131,6 +133,10 @@ def simulate(family: str, plaintext: Sequence[int], rng: Optional[random.Random]
 
     if fam == "chain_mod29":
         # Chain cipher where difference is non-zero
+        if not plaintext:
+            return []
+        if n <= 1:
+            raise ValueError("chain_mod29 requires alphabet size n >= 2")
         out = []
         prev = rng.randrange(n)
         out.append(prev)

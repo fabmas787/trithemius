@@ -328,7 +328,7 @@ COMMAND_SPECS = (
         aliases=(),
         syntax='/opsec <text_or_filepath>',
         summary='Verify Cicada 3301 PGP 7A35090F signature & Shannon entropy',
-        description='Evaluates operational security and steganographic features of text or files.\nChecks for valid PGP message blocks and authenticates against the Cicada 3301\nPGP key (Key ID: 7A35090F, Fingerprint: 52C1 40A7 325F 33B4 7136 2950 20EE 2E87 7A35 090F).\nPerforms header inspection for file format markers and computes Shannon entropy\n(0-8 bits/byte) to identify encrypted payloads vs plain English text.',
+        description='Evaluates operational security and steganographic features of text or files.\nChecks for valid PGP message blocks and authenticates against the Cicada 3301\nPGP key (Key ID: 7A35090F, Fingerprint: 6D85 4CD7 9333 22A6 01C3 286D 181F 01E5 7A35 090F).\nPerforms header inspection for file format markers and computes Shannon entropy\n(0-8 bits/byte) to identify encrypted payloads vs plain English text.',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
         args=(Arg(name='target', kind='token', choices=(), optional=False, default=None, help='Text or file to inspect'),),
         options=(),

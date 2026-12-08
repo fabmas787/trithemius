@@ -115,8 +115,12 @@ def _packets(data: bytes):
 
 def _mpi(buf: bytes, i: int) -> Tuple[int, int]:
     """Parse OpenPGP Multi-Precision Integer (MPI) at offset i."""
+    if i + 2 > len(buf):
+        raise ValueError("truncated MPI length")
     bit_len = int.from_bytes(buf[i:i + 2], "big")
     n = (bit_len + 7) // 8
+    if i + 2 + n > len(buf):
+        raise ValueError("truncated MPI body")
     val = int.from_bytes(buf[i + 2:i + 2 + n], "big")
     return val, i + 2 + n
 
@@ -138,7 +142,7 @@ def _subpackets(b: bytes):
                 break
             l = int.from_bytes(b[i:i + 4], "big")
             i += 4
-        if i + l - 1 > b_len:
+        if l == 0 or i + l > b_len:
             break
         yield b[i] & 0x7F, b[i + 1:i + l]
         i += l
@@ -200,6 +204,9 @@ def parse_keys(block: str) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
     current_subkey_body: Optional[bytes] = None
 
     for t, body in _packets(dearmor(block)):
+        if t == 6 and primary is not None:
+            # Stop at a second primary key packet so appended keys cannot impersonate primary.
+            break
         if t in (6, 14) and len(body) > 6 and body[0] == 4 and body[5] == 1:
             n, i = _mpi(body, 6)
             e, _ = _mpi(body, i)
@@ -208,11 +215,10 @@ def parse_keys(block: str) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
             entry = {"fp": fp, "n": n, "e": e, "primary": (t == 6), "binding_ok": (t == 6)}
             keys[key_id16] = entry
             if t == 6:
-                if primary is None:
-                    primary = fp
-                    primary_body = body
-                    primary_key = entry
-                    primary_id16 = key_id16
+                primary = fp
+                primary_body = body
+                primary_key = entry
+                primary_id16 = key_id16
                 current_subkey_id16 = None
                 current_subkey_body = None
             else:
@@ -273,17 +279,27 @@ def parse_cleartext(message: str) -> Tuple[bytes, str, List[str]]:
     Returns (canonical_text_bytes, signature_block, declared_hash_names).
     """
     lines = message.replace("\r\n", "\n").split("\n")
-    start_idx = next(n for n, l in enumerate(lines) if l.strip() == "-----BEGIN PGP SIGNED MESSAGE-----") + 1
+    start_idx = next(
+        (n + 1 for n, l in enumerate(lines) if l.strip() == "-----BEGIN PGP SIGNED MESSAGE-----"),
+        None,
+    )
+    if start_idx is None:
+        raise ValueError("missing BEGIN PGP SIGNED MESSAGE header")
     declared: List[str] = []
     i = start_idx
     while i < len(lines) and lines[i].strip() != "":
-        line_clean = lines[i].lower().strip()
-        if line_clean.startswith("hash:"):
-            declared += [h.strip().lower() for h in lines[i][5:].split(",")]
+        line_clean = lines[i].strip()
+        if line_clean.lower().startswith("hash:"):
+            declared += [h.strip().lower() for h in line_clean[5:].split(",") if h.strip()]
         i += 1
     # Skip empty header separator
     i += 1
-    sig_idx = next(n for n in range(i, len(lines)) if lines[n].strip() == "-----BEGIN PGP SIGNATURE-----")
+    sig_idx = next(
+        (n for n in range(i, len(lines)) if lines[n].strip() == "-----BEGIN PGP SIGNATURE-----"),
+        None,
+    )
+    if sig_idx is None:
+        raise ValueError("missing BEGIN PGP SIGNATURE header")
     # Section 7 dash-unescaping and trailing whitespace strip
     text = [(l[2:] if l.startswith("- ") else l).rstrip(" \t\r") for l in lines[i:sig_idx]]
     canonical_text = "\r\n".join(text).encode("utf-8")
@@ -324,14 +340,20 @@ def _verify(sig: Dict[str, Any], data: bytes, pubkey_block: str, pinned_fp: Opti
     res["primary_fingerprint"] = primary
 
     issuer: Optional[str] = None
-    all_sub = list(_subpackets(sig["hashed"])) + list(_subpackets(sig["unhashed"]))
-    for t, v in all_sub:
+    # Trust hashed subpackets for creation time and prefer hashed issuer over unhashed.
+    for t, v in _subpackets(sig["hashed"]):
         if t == 33 and len(v) == 21:  # Issuer Fingerprint subpacket (v4)
             issuer = v[1:].hex().upper()[-16:]
         elif t == 16 and issuer is None and len(v) == 8:  # Issuer Key ID subpacket
             issuer = v.hex().upper()
-        elif t == 2 and len(v) == 4:  # Signature Creation Time
+        elif t == 2 and len(v) == 4:  # Signature Creation Time (hashed only)
             res["created"] = int.from_bytes(v, "big")
+    if issuer is None:
+        for t, v in _subpackets(sig["unhashed"]):
+            if t == 33 and len(v) == 21:
+                issuer = v[1:].hex().upper()[-16:]
+            elif t == 16 and issuer is None and len(v) == 8:
+                issuer = v.hex().upper()
 
     res["issuer_key_id"] = issuer
     key = keys.get(issuer) if issuer else None
@@ -360,7 +382,7 @@ def _verify(sig: Dict[str, Any], data: bytes, pubkey_block: str, pinned_fp: Opti
     if res["weak_hash"]:
         res["reasons"].append("SHA-1 signature: collision-weak hash, acceptable only for historical messages")
 
-    key_trusted = bool(key["primary"] or key.get("binding_ok", False))
+    key_trusted = bool((key["primary"] and key["fp"] == primary) or (not key["primary"] and key.get("binding_ok", False)))
     if not key["primary"] and not key_trusted:
         res["reasons"].append("signed by a subkey: binding signature missing or invalid")
 

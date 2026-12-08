@@ -224,17 +224,26 @@ def rune_vigenere_decode_dynamic(
     for char in ciphertext:
         if char in INDEX_BY_RUNE:
             c_val = INDEX_BY_RUNE[char]
-            is_interrupt = (
-                rune_pos in cfg.interrupt_positions or
-                char in cfg.interrupt_runes or
-                c_val in cfg.interrupt_indices
-            )
-
-            if is_interrupt and cfg.pass_through:
-                p_val = c_val
+            if cfg.pass_through:
+                is_interrupt = (
+                    rune_pos in cfg.interrupt_positions or
+                    char in cfg.interrupt_runes or
+                    c_val in cfg.interrupt_indices
+                )
+                if is_interrupt:
+                    p_val = c_val
+                else:
+                    k_val = (shifts[key_ptr % len(shifts)] + cumulative_offset) % 29
+                    p_val = (c_val - k_val) % 29
             else:
                 k_val = (shifts[key_ptr % len(shifts)] + cumulative_offset) % 29
                 p_val = (c_val - k_val) % 29
+                p_char = index_to_rune(p_val)
+                is_interrupt = (
+                    rune_pos in cfg.interrupt_positions or
+                    p_char in cfg.interrupt_runes or
+                    p_val in cfg.interrupt_indices
+                )
 
             result.append(index_to_rune(p_val))
 

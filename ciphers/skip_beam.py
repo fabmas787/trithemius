@@ -16,6 +16,15 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+try:
+    from ciphers.rust_accel import is_rust_available, rust_decode_skip_beam
+except ImportError:
+    try:
+        from rust_accel import is_rust_available, rust_decode_skip_beam  # type: ignore[no-redef]
+    except ImportError:
+        is_rust_available = lambda: False  # type: ignore[assignment]
+        rust_decode_skip_beam = None  # type: ignore[assignment]
+
 M = 29
 
 
@@ -149,7 +158,7 @@ def decode_skip_aware_beam(
     """
     n = len(cipher)
     k_len = len(keystream)
-    if n == 0 or k_len == 0:
+    if n == 0 or k_len == 0 or beam_width <= 0:
         return {
             "dec_indices": [],
             "skip_trace": [],
@@ -161,10 +170,41 @@ def decode_skip_aware_beam(
         }
     if skip_model not in ("strict_rejection", "unconstrained"):
         raise ValueError(f"Unsupported skip_model: {skip_model!r}")
+    if mode not in ("sub", "add", "beaufort"):
+        raise ValueError(f"Unsupported mode: {mode!r}")
 
     u_tbl, b_tbl, t_tbl = _get_lm_tables()
     c_list = [int(x) % M for x in cipher]
     k_list = [int(x) % M for x in keystream]
+
+    if progress_callback is None and rust_decode_skip_beam is not None and is_rust_available():
+        rust_res = rust_decode_skip_beam(
+            cipher=c_list,
+            keystream=k_list,
+            beam_width=beam_width,
+            max_skip=max_skip,
+            skip_penalty=skip_penalty,
+            lm_order=lm_order,
+            mode=mode,
+            skip_model=skip_model,
+            periodic=periodic,
+            u_tbl=u_tbl,
+            b_tbl=b_tbl,
+            t_tbl=t_tbl,
+            cancel_event=cancel_event,
+        )
+        if rust_res is not None:
+            dec, skips, total_skips, norm_sc, cancelled = rust_res
+            return {
+                "dec_indices": dec,
+                "skip_trace": skips,
+                "total_skips": total_skips,
+                "score": round(norm_sc, 4),
+                "mode": mode,
+                "skip_model": skip_model,
+                "cancelled": cancelled,
+            }
+
     ctx_len = max(0, min(2, lm_order - 1))
 
     def _k_at(ptr: int) -> Optional[int]:
@@ -314,6 +354,8 @@ def _advance_fst_state(
         return k_ptr + 1, cum_offset, a_pow, b_shift
     if rule.action == "reset":
         next_ptr = 0
+    elif rule.action == "advance":
+        next_ptr = k_ptr + 2
     elif rule.action != "pause":
         next_ptr = k_ptr + 1
     else:

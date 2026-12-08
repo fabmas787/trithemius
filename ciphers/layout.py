@@ -199,9 +199,10 @@ def extract_layout_stream(page_or_text: Union[str, int, os.PathLike], prefer_sol
             with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
                 raw_content = f.read()
 
-    elif isinstance(page_or_text, str) and os.path.exists(page_or_text):
-        page_id = os.path.basename(page_or_text)
-        with open(page_or_text, "r", encoding="utf-8", errors="ignore") as f:
+    elif isinstance(page_or_text, (str, os.PathLike)) and os.path.exists(page_or_text):
+        fs_path = os.fspath(page_or_text)
+        page_id = os.path.basename(fs_path)
+        with open(fs_path, "r", encoding="utf-8", errors="ignore") as f:
             raw_content = f.read()
     else:
         raw_content = str(page_or_text)

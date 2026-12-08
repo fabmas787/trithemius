@@ -126,14 +126,20 @@ def main():
         is_dec = args.mode in ("dec", "decode")
         preserve = not args.no_separators
 
+        if args.offset < 0:
+            parser.error(f"--offset must be a non-negative integer, got {args.offset}")
+
         skips = None
-        if args.skip_indices:
+        if args.skip_indices is not None:
+            tokens = [tok.strip() for tok in args.skip_indices.split(",")]
+            if not tokens or any(tok == "" for tok in tokens):
+                parser.error(f"invalid --skip-indices value: {args.skip_indices!r}")
             skips = set()
-            for x in args.skip_indices.split(","):
+            for tok in tokens:
                 try:
-                    skips.add(int(x.strip()))
+                    skips.add(int(tok))
                 except ValueError:
-                    pass
+                    parser.error(f"invalid integer {tok!r} in --skip-indices")
 
         has_runes = any(c in INDEX_BY_RUNE for c in raw_text)
         input_runes = raw_text if has_runes else latin_to_rune(raw_text)

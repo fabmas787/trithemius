@@ -3,12 +3,12 @@ OpSec — Cryptographic Verification & Authenticity Module for Cicada 3301.
 
 Validates authentic communications, signatures, and file structures:
 - Official Cicada 3301 PGP Key ID: 7A35090F
-- Full fingerprint: 853F 5664 D046 F538 E6FD 93DC A14E 2928 7A35 090F
+- Primary key fingerprint: 6D85 4CD7 9333 22A6 01C3 286D 181F 01E5 7A35 090F
 - Distinguishes authentic official releases from community hoaxes, unverified leaks, and noise
 - Magic bytes detection for files (JPEG, PNG, audio, PGP blocks)
 
 Usage:
-    from opsec import verify_pgp_block, inspect_file_headers, is_authentic_cicada
+    from ciphers.opsec import inspect_pgp_text, verify_cicada_message, inspect_file_headers
 """
 
 import re
@@ -20,11 +20,6 @@ CICADA_KEY_ID = "7A35090F"
 CICADA_PRIMARY_FINGERPRINT = "6D854CD7933322A601C3286D181F01E57A35090F"
 CICADA_FINGERPRINT = CICADA_PRIMARY_FINGERPRINT
 CICADA_7A35090F_PUBLIC_KEY = ""
-LEGACY_FINGERPRINTS = {
-    "853F5664D046F538E6FD93DCA14E29287A35090F",
-    "853F5664D046F538E6F56F144D2A92E87A35090F",
-    "52C140A7325F33B47136295020EE2E877A35090F",
-}
 
 PGP_SIGNED_REGEX = re.compile(
     r"-----BEGIN PGP SIGNED MESSAGE-----[\s\S]+?-----BEGIN PGP SIGNATURE-----[\s\S]+?-----END PGP SIGNATURE-----",
@@ -53,9 +48,7 @@ def inspect_pgp_text(
     Examine text for PGP signatures and optionally verify cryptographically against
     Cicada's pinned primary key fingerprint (6D854CD7933322A601C3286D181F01E57A35090F).
     """
-    has_pgp = "-----BEGIN PGP SIGNED MESSAGE-----" in text
-    has_signature = "-----BEGIN PGP SIGNATURE-----" in text
-    has_pgp_block = has_pgp and has_signature
+    has_pgp_block = bool(PGP_SIGNED_REGEX.search(text))
 
     upper = text.upper()
     mentions_key = CICADA_KEY_ID in upper
@@ -139,7 +132,7 @@ except ImportError:
         inspect_container_file = None
 
 
-def inspect_file_headers(filepath: str) -> Dict[str, any]:
+def inspect_file_headers(filepath: str) -> Dict[str, Any]:
     """
     Inspect magic bytes and walk container grammar to logical EOF.
     Isolates overlay data, computes overlay entropy, and flags polyglot/steg targets.

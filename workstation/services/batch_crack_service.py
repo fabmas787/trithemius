@@ -191,9 +191,11 @@ def compute_solver_digest(repo_root: Optional[Union[str, Path]] = None) -> str:
     patterns = (
         "ciphers/*.py",
         "ciphers/*.c",
-        "ciphers/*.metal",
+        "ciphers/*.m",
         "ciphers/*.dylib",
+        "ciphers/*.so",
         "*.dylib",
+        "trithemius_rs/src/*.rs",
         "agents/ledger.py",
     )
     files: Set[Path] = set()

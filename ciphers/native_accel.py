@@ -28,7 +28,7 @@ DYLIB_PATH = os.path.join(CURRENT_DIR, "native_engine.dylib")
 _LIB: Optional[ctypes.CDLL] = None
 _LOAD_ATTEMPTED = False
 _LOAD_LOCK = threading.Lock()
-_EXPECTED_ABI_VERSION = 3
+_EXPECTED_ABI_VERSION = 4
 
 
 def compile_native_dylib() -> bool:
@@ -164,6 +164,8 @@ def _load_native_lib() -> Optional[ctypes.CDLL]:
                 ctypes.POINTER(ctypes.c_int32),
                 ctypes.POINTER(ctypes.c_double),
                 ctypes.c_int32,
+                ctypes.c_int32,
+                ctypes.c_int32,
                 ctypes.POINTER(ctypes.c_double),
             ]
             lib.z29_score_trigram_batch.restype = ctypes.c_int32
@@ -220,8 +222,10 @@ def native_rk_scan_z29(
 ) -> Optional[list[float]]:
     """Run Stage-1 Z29 running-key scan in C99; returns None if unavailable."""
     lib = _load_native_lib()
-    if lib is None or num_offsets <= 0:
+    if lib is None or num_offsets <= 0 or start_offset < 0 or step <= 0:
         return None
+    if len(unigram_flat) != 29 or len(bigram_flat) != 841:
+        raise ValueError("unigram_flat must have length 29 and bigram_flat must have length 841")
 
     c_len = len(cipher_bytes)
     k_len = len(key_bytes)
@@ -312,10 +316,15 @@ def _as_u8_ptr(
 ) -> tuple[Any, int, Any, Optional[int]]:
     """Return (ctypes_u8_ptr, byte_len, keepalive_obj, max_val_or_none)."""
     if np is not None and isinstance(data, np.ndarray):
+        if data.size == 0:
+            return (ctypes.c_uint8 * 1)(0), 0, data, None
+        if data.dtype != np.uint8:
+            min_v = int(data.min())
+            max_v = int(data.max())
+            if min_v < 0 or max_v > 255:
+                raise ValueError(f"Array values must be in 0..255, got range [{min_v}, {max_v}]")
         buf = np.ascontiguousarray(data, dtype=np.uint8)
         nbytes = int(buf.nbytes)
-        if nbytes == 0:
-            return (ctypes.c_uint8 * 1)(0), 0, buf, None
         return buf.ctypes.data_as(ctypes.POINTER(ctypes.c_uint8)), nbytes, buf, int(buf.max())
     if isinstance(data, bytearray):
         nbytes = len(data)
@@ -464,11 +473,21 @@ def native_score_trigram_batch(
     if ac_next is not None and num_words > 0:
         if ac_out_off is None or ac_out_words is None or word_weights is None:
             raise ValueError("ac_out_off, ac_out_words, and word_weights are required when ac_next is set")
+        ac_next_len = int(ac_next.size) if (np is not None and isinstance(ac_next, np.ndarray)) else len(ac_next)
+        ac_off_len = int(ac_out_off.size) if (np is not None and isinstance(ac_out_off, np.ndarray)) else len(ac_out_off)
+        ac_words_len = int(ac_out_words.size) if (np is not None and isinstance(ac_out_words, np.ndarray)) else len(ac_out_words)
+        if ac_next_len == 0 or ac_next_len % 29 != 0:
+            raise ValueError(f"ac_next length must be a positive multiple of 29, got {ac_next_len}")
+        num_states = ac_next_len // 29
+        if ac_off_len < num_states + 1:
+            raise ValueError(f"ac_out_off length must be >= {num_states + 1}, got {ac_off_len}")
         ac_next_ptr, _acn_keep = _as_i32_ptr(ac_next)
         ac_off_ptr, _aco_keep = _as_i32_ptr(ac_out_off)
         ac_words_ptr, _acw_keep = _as_i32_ptr(ac_out_words)
         ww_ptr, _ww_keep = _as_f64_ptr(word_weights, num_words, "word_weights")
     else:
+        num_states = 0
+        ac_words_len = 0
         ac_next_ptr = ctypes.POINTER(ctypes.c_int32)()
         ac_off_ptr = ctypes.POINTER(ctypes.c_int32)()
         ac_words_ptr = ctypes.POINTER(ctypes.c_int32)()
@@ -491,6 +510,8 @@ def native_score_trigram_batch(
         ac_words_ptr,
         ww_ptr,
         ctypes.c_int32(num_words),
+        ctypes.c_int32(num_states),
+        ctypes.c_int32(ac_words_len),
         out_arr,
     )
     if rc < 0:
@@ -553,7 +574,10 @@ def native_masc_sa_kernel(
     if lib is None:
         return None
 
-    map_buf = (ctypes.c_uint8 * 29)(*(int(x) for x in map_init))
+    map_vals = [int(x) for x in map_init]
+    if any(v < 0 or v >= 29 for v in map_vals):
+        raise ValueError("map_init entries must be in 0..28")
+    map_buf = (ctypes.c_uint8 * 29)(*map_vals)
     out_best = ctypes.c_double(0.0)
 
     rc = lib.z29_masc_sa_kernel(

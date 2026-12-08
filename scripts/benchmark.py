@@ -20,12 +20,14 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 try:
-    from ciphers import agrippa, kasiski, entropy, taxonomy
+    from ciphers import agrippa, kasiski, entropy, taxonomy, skip_beam, spectral_masc
 except ImportError:
     import agrippa
     import kasiski
     import entropy
     import taxonomy
+    import skip_beam
+    import spectral_masc
 
 DB_DIR = os.path.join(BASE_DIR, "vectordb")
 BENCH_DIR = os.environ.get("TRITHEMIUS_BENCH_DIR", DB_DIR)
@@ -178,6 +180,32 @@ def run_benchmark() -> Dict[str, Any]:
     def bench_sliding_1mb():
         entropy.sliding_window_entropy(large_1mb_buffer, window_size=256, step=64)
     results["entropy_sliding_1mb"] = time_callable(bench_sliding_1mb, iterations=5, warmup=1)
+
+    # 6. Micro-benchmark: Exact F-skip Viterbi decoding
+    fskip_indices = [(i * 7 + (0 if i % 9 == 0 else 1)) % 29 for i in range(180)]
+    fskip_key = [3, 11, 19, 2, 17, 23, 5, 13]
+    def bench_viterbi_fskip():
+        taxonomy.viterbi_f_skip_decode(fskip_indices, fskip_key)
+    results["viterbi_f_skip"] = time_callable(bench_viterbi_fskip, iterations=15, warmup=2)
+
+    # 7. Micro-benchmark: Skip-aware anti-repeat beam decoder
+    skip_ct, _ = skip_beam.simulate_anti_repeat_cipher(
+        fskip_indices[:120], fskip_key, p_keep=0.18, mode="sub", seed=3301
+    )
+    def bench_skip_beam():
+        skip_beam.decode_skip_aware_beam(
+            skip_ct, fskip_key, beam_width=96, max_skip=4, lm_order=3, mode="sub", skip_model="strict_rejection"
+        )
+    results["skip_aware_beam"] = time_callable(bench_skip_beam, iterations=8, warmup=1)
+
+    # 8. Micro-benchmark: MASC 5-gram beam search + 2-opt polish
+    masc_lm = spectral_masc.build_high_order_z29_lm(order=5, cache_dir=None)
+    masc_ct = [(x * 5 + 3) % 29 for x in fskip_indices]
+    def bench_masc_beam():
+        spectral_masc.solve_masc_beam_search(
+            masc_ct, lm=masc_lm, beam_width=160, polish_with_sa=False, seed=3301
+        )
+    results["masc_beam_search"] = time_callable(bench_masc_beam, iterations=5, warmup=1)
 
     return results
 

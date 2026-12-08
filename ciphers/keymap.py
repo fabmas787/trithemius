@@ -12,7 +12,7 @@ Screens candidate keystreams in both raw and cumulative chain forms with both si
 
 from __future__ import annotations
 from collections import Counter
-from typing import Dict, List, Sequence, Tuple, Any, Callable
+from typing import Dict, List, Optional, Sequence, Tuple, Any, Callable
 
 N = 29
 REJECT_LIMIT = (256 // N) * N  # 232: bytes below it map uniformly with b % 29
@@ -76,7 +76,7 @@ def screen(cipher: Sequence[int], key: Sequence[int]) -> Tuple[float, Optional[T
         s = (s + k) % N
         chain.append(s)
 
-    best_score = 0.0
+    best_score = -1.0
     best_config: Optional[Tuple[str, int]] = None
 
     for form, ks in (("raw", key_trunc), ("chain", chain)):

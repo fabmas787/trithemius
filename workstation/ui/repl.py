@@ -648,14 +648,39 @@ def dispatch_repl_command(
             os.system("clear" if os.name != "nt" else "cls")
 
         elif cmd == "/bench":
-            profile = "--profile" in args
+            usage = "Usage: /bench [--profile] [--compare BASELINE] [--save-baseline NAME]\n"
+            profile = False
             compare = None
             save_baseline = None
-            for i, a in enumerate(args):
-                if a == "--compare" and i + 1 < len(args):
-                    compare = args[i + 1]
-                if a == "--save-baseline" and i + 1 < len(args):
-                    save_baseline = args[i + 1]
+            parse_err = None
+            i = 0
+            while i < len(args):
+                a = args[i]
+                i += 1
+                if a.startswith("-"):
+                    nf, has_in, in_val = a.lstrip("-").lower().partition("=")
+                    if nf == "profile":
+                        if has_in:
+                            parse_err = "--profile does not take a value"
+                            break
+                        profile = True
+                    elif nf == "compare":
+                        compare, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                        if parse_err:
+                            break
+                    elif nf == "save-baseline":
+                        save_baseline, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                        if parse_err:
+                            break
+                    else:
+                        parse_err = f"unknown option '--{nf}'"
+                        break
+                else:
+                    parse_err = f"unexpected argument {a!r}"
+                    break
+            if parse_err:
+                print(f"[!] {parse_err}\n{usage}")
+                return None
             self.run_bench(
                 profile=profile,
                 compare=compare,
@@ -730,6 +755,9 @@ def dispatch_repl_command(
                 return None
             else:
                 mode = args[0]
+                if mode.lower() not in ("enc", "dec", "encode", "decode", "encrypt", "decrypt"):
+                    print(f"[!] invalid mode {mode!r} (expected enc or dec)\n{usage}")
+                    return None
                 text = args[1]
                 key = args[2]
                 f_skip = False
@@ -784,6 +812,9 @@ def dispatch_repl_command(
                 return None
             else:
                 mode = args[0]
+                if mode.lower() not in ("enc", "dec", "encode", "decode", "encrypt", "decrypt"):
+                    print(f"[!] invalid mode {mode!r} (expected enc or dec)\n{usage}")
+                    return None
                 offset = 0
                 explicit_offset = False
                 f_skip = False
@@ -1210,24 +1241,33 @@ def dispatch_repl_command(
             )
 
         elif cmd == "/stego-dct":
+            usage = "Usage: /stego-dct <filepath> [--no-native] [--incompat]\n"
             if not args:
-                print("Usage: /stego-dct <filepath> [--no-native] [--incompat]\n")
+                print(usage)
                 return None
             prefer_native = True
             include_incompat = False
             clean_stego = []
             for a in args:
-                if a == "--no-native":
-                    prefer_native = False
-                elif a == "--incompat":
-                    include_incompat = True
-                elif a.startswith("-"):
-                    print(f"[!] unknown option '{a}'\nUsage: /stego-dct <filepath> [--no-native] [--incompat]\n")
-                    return None
+                if a.startswith("-"):
+                    nf, has_in, _ = a.lstrip("-").lower().partition("=")
+                    if has_in:
+                        print(f"[!] --{nf} does not take a value\n{usage}")
+                        return None
+                    if nf == "no-native":
+                        prefer_native = False
+                    elif nf == "incompat":
+                        include_incompat = True
+                    else:
+                        print(f"[!] unknown option '{a}'\n{usage}")
+                        return None
                 else:
                     clean_stego.append(a)
             if not clean_stego:
-                print("[!] missing filepath\nUsage: /stego-dct <filepath> [--no-native] [--incompat]\n")
+                print(f"[!] missing filepath\n{usage}")
+                return None
+            if len(clean_stego) > 1:
+                print(f"[!] unexpected argument {clean_stego[1]!r}\n{usage}")
                 return None
             target_p = clean_stego[0]
             _run_recorded_repl(

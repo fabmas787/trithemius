@@ -491,7 +491,10 @@ def _dispatch_cli_subcommand(
         page_val = parsed_args.page or parsed_args.pos_page
         text_val = parsed_args.text or parsed_args.pos_text
         if not page_val or not text_val:
-            parser.error("running-key requires --page and --text (or positional arguments: page text)")
+            msg = "running-key requires --page and --text (or positional arguments: page text)"
+            if parser is not None:
+                parser.error(msg)
+            raise ValueError(msg)
         res = ws.run_running_key(
             page_target=page_val,
             text_path=text_val,
@@ -504,7 +507,10 @@ def _dispatch_cli_subcommand(
     elif parsed_args.subcommand == "running-key-scan":
         page_val = parsed_args.page or parsed_args.pos_page
         if not page_val:
-            parser.error("running-key-scan requires --page (or positional page argument)")
+            msg = "running-key-scan requires --page (or positional page argument)"
+            if parser is not None:
+                parser.error(msg)
+            raise ValueError(msg)
         effective_top_k = parsed_args.limit if parsed_args.limit is not None else parsed_args.top_k
         res = ws.run_running_key_scan(
             page_target=page_val,

@@ -397,90 +397,139 @@ def transcription_uncertainty_score(
             opts.append((c_cand, p_sym, math.log(p_prior)))
         pos_options.append(opts)
 
-    def _edge_score(i: int, p_prev: int, p_cur: int, log_prior_cur: float) -> float:
-        sc = RUNIC_BIGRAM_LOGP[p_prev][p_cur] + log_prior_cur
-        # Add exact trigram evidence whenever left context i-2 is deterministic (O(1))
-        if i >= 2 and len(pos_options[i - 2]) == 1:
-            p_prev2 = pos_options[i - 2][0][1]
-            sc = 0.40 * RUNIC_BIGRAM_LOGP[p_prev][p_cur] + 0.60 * RUNIC_TRIGRAM_LOGP[p_prev2][p_prev][p_cur] + log_prior_cur
-        # Add deterministic right-context bigram & trigram lookahead when i+1 is unambiguous
-        if i + 1 < n and len(pos_options[i]) > 1 and len(pos_options[i + 1]) == 1:
-            p_nxt = pos_options[i + 1][0][1]
-            sc += 0.60 * RUNIC_TRIGRAM_LOGP[p_prev][p_cur][p_nxt]
-            if i + 2 < n and len(pos_options[i + 2]) == 1:
-                p_nxt2 = pos_options[i + 2][0][1]
-                sc += 0.60 * RUNIC_TRIGRAM_LOGP[p_cur][p_nxt][p_nxt2]
-        return sc
+    # Exact 2nd-order (trigram) Forward-Backward + Viterbi over option pairs (prev_idx, cur_idx)
+    # so every unigram (i=0), bigram (i=1), and trigram (i>=2) factor is counted exactly once.
+    if n == 1:
+        fwd0 = [lp + RUNIC_UNIGRAM_LOGP[p] for (_, p, lp) in pos_options[0]]
+        marginal_ll = _logsumexp(fwd0)
+        best_idx = max(range(len(fwd0)), key=lambda k: fwd0[k])
+        posterior: Dict[int, List[Tuple[int, float]]] = {}
+        if 0 in uncertain_positions:
+            posterior[0] = [
+                (pos_options[0][k][0], round(math.exp(fwd0[k] - marginal_ll), 6))
+                for k in range(len(pos_options[0]))
+            ]
+        return {
+            "map_cipher": [pos_options[0][best_idx][0]],
+            "map_plain": [pos_options[0][best_idx][1]],
+            "map_score": round(fwd0[best_idx], 4),
+            "marginal_log_likelihood": round(marginal_ll, 4),
+            "posterior_choices": posterior,
+        }
 
-    # Exact Forward-Backward log-sum-exp + Viterbi MAP in O(N * k^2)
-    fwd: List[List[float]] = []
-    vit: List[List[float]] = []
-    back: List[List[int]] = []
+    # Layer t (for t in 1..n-1) has states (j_prev, j_cur) indexed flat as j_prev * len(opts[t]) + j_cur.
+    def _pair_states(t: int) -> List[Tuple[int, int]]:
+        return [(a, b) for a in range(len(pos_options[t - 1])) for b in range(len(pos_options[t]))]
 
-    fwd0 = [lp + RUNIC_UNIGRAM_LOGP[p] for (_, p, lp) in pos_options[0]]
-    fwd.append(fwd0)
-    vit.append(list(fwd0))
-    back.append([-1] * len(pos_options[0]))
+    fwd_layers: List[List[float]] = []
+    vit_layers: List[List[float]] = []
+    back_layers: List[List[int]] = []
 
-    for i in range(1, n):
-        cur_opts = pos_options[i]
-        prev_opts = pos_options[i - 1]
+    # Layer 1 (positions 0 -> 1): unigram(0) + bigram(0, 1)
+    states_1 = _pair_states(1)
+    fwd1: List[float] = []
+    for a, b in states_1:
+        _, p0, lp0 = pos_options[0][a]
+        _, p1, lp1 = pos_options[1][b]
+        fwd1.append(lp0 + RUNIC_UNIGRAM_LOGP[p0] + lp1 + RUNIC_BIGRAM_LOGP[p0][p1])
+    fwd_layers.append(fwd1)
+    vit_layers.append(list(fwd1))
+    back_layers.append([-1] * len(states_1))
+
+    # Layers 2..n-1: exact trigram transition (p_{t-2}, p_{t-1}) -> (p_{t-1}, p_t)
+    for t in range(2, n):
+        n_prev2 = len(pos_options[t - 2])
+        n_prev1 = len(pos_options[t - 1])
+        n_cur = len(pos_options[t])
+        prev_fwd = fwd_layers[-1]
+        prev_vit = vit_layers[-1]
         cur_fwd: List[float] = []
         cur_vit: List[float] = []
         cur_back: List[int] = []
-        for _, pi, lpi in cur_opts:
-            trans_f = []
-            best_v = -1e18
-            best_prev = 0
-            for pj_idx, (_, pp, _) in enumerate(prev_opts):
-                tr = _edge_score(i, pp, pi, lpi)
-                trans_f.append(fwd[i - 1][pj_idx] + tr)
-                cand_v = vit[i - 1][pj_idx] + tr
-                if cand_v > best_v:
-                    best_v = cand_v
-                    best_prev = pj_idx
-            cur_fwd.append(_logsumexp(trans_f))
-            cur_vit.append(best_v)
-            cur_back.append(best_prev)
-        fwd.append(cur_fwd)
-        vit.append(cur_vit)
-        back.append(cur_back)
+        for a in range(n_prev1):
+            _, p_prev1, _ = pos_options[t - 1][a]
+            for b in range(n_cur):
+                _, p_cur, lp_cur = pos_options[t][b]
+                bi_sc = RUNIC_BIGRAM_LOGP[p_prev1][p_cur]
+                trans_f: List[float] = []
+                best_v = -1e18
+                best_prev_state = 0
+                for g in range(n_prev2):
+                    prev_state = g * n_prev1 + a
+                    _, p_prev2, _ = pos_options[t - 2][g]
+                    tr = 0.40 * bi_sc + 0.60 * RUNIC_TRIGRAM_LOGP[p_prev2][p_prev1][p_cur] + lp_cur
+                    trans_f.append(prev_fwd[prev_state] + tr)
+                    cand_v = prev_vit[prev_state] + tr
+                    if cand_v > best_v:
+                        best_v = cand_v
+                        best_prev_state = prev_state
+                cur_fwd.append(_logsumexp(trans_f))
+                cur_vit.append(best_v)
+                cur_back.append(best_prev_state)
+        fwd_layers.append(cur_fwd)
+        vit_layers.append(cur_vit)
+        back_layers.append(cur_back)
 
-    marginal_ll = _logsumexp(fwd[-1])
-    end_idx = max(range(len(vit[-1])), key=lambda k: vit[-1][k])
-    map_score = vit[-1][end_idx]
+    marginal_ll = _logsumexp(fwd_layers[-1])
+    end_state = max(range(len(vit_layers[-1])), key=lambda k: vit_layers[-1][k])
+    map_score = vit_layers[-1][end_state]
 
-    # Backward pass solely for posterior marginals on uncertain positions
-    bwd: List[List[float]] = [[0.0] * len(opts) for opts in pos_options]
-    for i in range(n - 2, -1, -1):
-        cur_opts = pos_options[i]
-        nxt_opts = pos_options[i + 1]
-        for ci, (_, pp, _) in enumerate(cur_opts):
-            terms = [
-                _edge_score(i + 1, pp, pn, lpn) + bwd[i + 1][ni]
-                for ni, (_, pn, lpn) in enumerate(nxt_opts)
-            ]
-            bwd[i][ci] = _logsumexp(terms)
+    # Backward pass over pair layers for exact marginal posteriors
+    bwd_layers: List[List[float]] = [[0.0] * len(layer) for layer in fwd_layers]
+    for t in range(n - 1, 1, -1):
+        # Transitions from layer (t-2) [positions t-2, t-1] to layer (t-1) [positions t-1, t]
+        n_prev2 = len(pos_options[t - 2])
+        n_prev1 = len(pos_options[t - 1])
+        n_cur = len(pos_options[t])
+        nxt_bwd = bwd_layers[t - 1]
+        cur_bwd = bwd_layers[t - 2]
+        for g in range(n_prev2):
+            _, p_prev2, _ = pos_options[t - 2][g]
+            for a in range(n_prev1):
+                _, p_prev1, _ = pos_options[t - 1][a]
+                terms: List[float] = []
+                for b in range(n_cur):
+                    _, p_cur, lp_cur = pos_options[t][b]
+                    tr = 0.40 * RUNIC_BIGRAM_LOGP[p_prev1][p_cur] + 0.60 * RUNIC_TRIGRAM_LOGP[p_prev2][p_prev1][p_cur] + lp_cur
+                    terms.append(tr + nxt_bwd[a * n_cur + b])
+                cur_bwd[g * n_prev1 + a] = _logsumexp(terms)
 
-    posterior: Dict[int, List[Tuple[int, float]]] = {}
+    posterior = {}
     for pos in sorted(uncertain_positions):
-        if 0 <= pos < n:
-            logs = [fwd[pos][k] + bwd[pos][k] for k in range(len(pos_options[pos]))]
-            z = _logsumexp(logs)
-            posterior[pos] = [
-                (pos_options[pos][k][0], round(math.exp(logs[k] - z), 6))
-                for k in range(len(pos_options[pos]))
-            ]
+        if not (0 <= pos < n):
+            continue
+        k_pos = len(pos_options[pos])
+        logs: List[float] = []
+        if pos == 0:
+            n_1 = len(pos_options[1])
+            for a in range(k_pos):
+                logs.append(_logsumexp([fwd_layers[0][a * n_1 + b] + bwd_layers[0][a * n_1 + b] for b in range(n_1)]))
+        else:
+            layer_idx = pos - 1
+            n_prev = len(pos_options[pos - 1])
+            for b in range(k_pos):
+                logs.append(
+                    _logsumexp([fwd_layers[layer_idx][a * k_pos + b] + bwd_layers[layer_idx][a * k_pos + b] for a in range(n_prev)])
+                )
+        z = _logsumexp(logs)
+        posterior[pos] = [
+            (pos_options[pos][k][0], round(math.exp(logs[k] - z), 6))
+            for k in range(k_pos)
+        ]
 
     # Reconstruct Viterbi MAP sequence
     map_c = [0] * n
     map_p = [0] * n
-    cur = end_idx
-    for i in range(n - 1, -1, -1):
-        c_sym, p_sym, _ = pos_options[i][cur]
-        map_c[i] = c_sym
-        map_p[i] = p_sym
-        cur = back[i][cur]
+    cur_state = end_state
+    for t in range(n - 1, 0, -1):
+        n_cur = len(pos_options[t])
+        a = cur_state // n_cur
+        b = cur_state % n_cur
+        map_c[t], map_p[t], _ = pos_options[t][b]
+        if t == 1:
+            map_c[0], map_p[0], _ = pos_options[0][a]
+        else:
+            cur_state = back_layers[t - 1][cur_state]
 
     return {
         "map_cipher": map_c,
@@ -538,8 +587,17 @@ def calibrated_control_gap(
     shuf_words, boundary_diag = boundary_preserving_word_shuffle(words, rng=rng)
     boundary_shuffled = [r for w in shuf_words for r in w]
 
-    # Planted encrypted control from en_modern / en_archaic
-    en_source = _to_indices(_EMBEDDED_LATIN_CORPUS)
+    # Planted encrypted control from en_modern / en_archaic (Liber Primus solved English)
+    try:
+        from ciphers.taxonomy import SOLVED_LP_PLAINTEXTS
+        en_raw = " ".join(SOLVED_LP_PLAINTEXTS)
+    except Exception:
+        en_raw = (
+            "WELCOME PILGRIM TO THE GREAT JOURNEY TOWARD THE END OF ALL THINGS "
+            "BELIEVE NOTHING FROM THIS BOOK EXCEPT WHAT YOU KNOW TO BE TRUE "
+            "TEST THE KNOWLEDGE FIND YOUR TRUTH EXPERIENCE YOUR DEATH"
+        )
+    en_source = _to_indices(en_raw)
     if not en_source:
         en_source = [i % M for i in range(max(1, n_tok))]
     planted_pt = [en_source[i % len(en_source)] for i in range(n_tok)]

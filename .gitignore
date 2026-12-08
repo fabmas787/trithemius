@@ -47,6 +47,7 @@ vectordb/*.bak
 build/
 dist/
 *.egg-info/
+trithemius_rs/target/
 
 # Virtual environments
 venv/

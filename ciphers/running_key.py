@@ -137,9 +137,9 @@ def running_key_decrypt(
         k_val = key_stream[k_ptr % k_len]
         if mode_norm == "sub":
             p_val = (c_val - k_val) % M
-        elif mode_norm == "add":
+        elif mode_norm in ("add", "variant_beaufort"):
             p_val = (c_val + k_val) % M
-        elif mode_norm in ("beaufort", "variant_beaufort"):
+        elif mode_norm == "beaufort":
             p_val = (k_val - c_val) % M
         else:
             raise ValueError(f"Unsupported decryption mode '{mode}'. Use 'sub', 'add', or 'beaufort'.")
@@ -191,9 +191,9 @@ def running_key_encrypt(
         k_val = key_stream[k_ptr % k_len]
         if mode_norm == "sub":
             c_val = (p_val + k_val) % M
-        elif mode_norm == "add":
+        elif mode_norm in ("add", "variant_beaufort"):
             c_val = (p_val - k_val) % M
-        elif mode_norm in ("beaufort", "variant_beaufort"):
+        elif mode_norm == "beaufort":
             c_val = (k_val - p_val) % M
         else:
             raise ValueError(f"Unsupported encryption mode '{mode}'. Use 'sub', 'add', or 'beaufort'.")
@@ -261,7 +261,7 @@ def scan_keystream(
     mode_norm = mode.lower().strip()
     if mode_norm not in ("sub", "add", "beaufort", "variant_beaufort"):
         raise ValueError(f"Unsupported decryption mode '{mode}'. Use 'sub', 'add', or 'beaufort'.")
-    mode_code = 0 if mode_norm == "sub" else (1 if mode_norm == "add" else 2)
+    mode_code = 0 if mode_norm == "sub" else (1 if mode_norm in ("add", "variant_beaufort") else 2)
 
     step_val = max(1, step)
     num_offsets = (max_offset // step_val) + 1
@@ -546,6 +546,8 @@ def scan_reference_file(
     key_stream = text_to_rune_indices(content)
     if not key_stream or len(key_stream) < len(cipher_indices):
         return []
+    shift_mod = int(alphabet_shift) % M
+    scan_stream = [(k + shift_mod) % M for k in key_stream] if shift_mod != 0 else key_stream
 
     if modes is None:
         modes = ["sub", "add", "beaufort"]
@@ -606,7 +608,7 @@ def scan_reference_file(
             t_start = time.perf_counter()
             res = scan_keystream(
                 cipher_indices=cipher_indices,
-                key_stream=key_stream,
+                key_stream=scan_stream,
                 mode=m,
                 f_skip=fs,
                 step=step,
@@ -680,6 +682,10 @@ def scan_reference_directory(
     files = [f for f in sorted(os.listdir(ref_dir)) if f.endswith(".txt")]
     total_files = len(files)
     cumulative_trials = 0
+    eff_modes = modes if modes is not None else ["sub", "add", "beaufort"]
+    eff_f_skips = f_skips if f_skips is not None else [False]
+    n_passes_per_file = len(eff_modes) * len(eff_f_skips)
+    step_val = max(1, step)
 
     for f_idx, fname in enumerate(files):
         if cancel_event is not None and cancel_event.is_set():
@@ -713,15 +719,27 @@ def scan_reference_directory(
             page_id=page_id,
             alphabet_shift=alphabet_shift,
         )
+        # Count total trials across all (mode, f_skip) passes for Bonferroni correction.
         if file_results:
-            # Accumulate unique trials evaluated across this file's scans
-            seen_passes = set()
+            seen_passes: Dict[Tuple[Any, Any], int] = {}
             for c in file_results:
                 pk = (c.get("mode"), c.get("f_skip"))
                 if pk not in seen_passes:
-                    seen_passes.add(pk)
-                    cumulative_trials += int(c.get("trials_N", 0) or 0)
+                    seen_passes[pk] = int(c.get("trials_N", 0) or 0)
+            reported_sum = sum(seen_passes.values())
+            missing_passes = max(0, n_passes_per_file - len(seen_passes))
+            if missing_passes > 0 and seen_passes:
+                reported_sum += missing_passes * max(seen_passes.values())
+            cumulative_trials += reported_sum
             all_candidates.extend(file_results)
+        elif not dedup_db_path or force_rerun:
+            try:
+                with open(fpath, "r", encoding="utf-8", errors="ignore") as _rf:
+                    _klen = len(text_to_rune_indices(_rf.read()))
+                if _klen >= len(cipher_indices):
+                    cumulative_trials += (((_klen - len(cipher_indices)) // step_val) + 1) * n_passes_per_file
+            except OSError:
+                pass
 
     if cumulative_trials > 0:
         for cand in all_candidates:

@@ -247,13 +247,15 @@ def to_wiki_reading(text: str) -> str:
 def direct_translation(text: str, preserve_punctuation: bool = True) -> str:
     """
     Direct Gematria Primus identity cipher for unencrypted solved pages.
-    Preserves runes and punctuation unaltered for direct transliteration:
+    Preserves runes and (optionally) punctuation unaltered for direct transliteration:
     - Page 05 ('Some wisdom')
     - Pages 10-13 ('The loss of divinity')
     - Page 16 ('An instruction')
     - Page 57/72 ('Parable')
     """
-    return text
+    if preserve_punctuation:
+        return text
+    return "".join(c for c in text if c in INDEX_BY_RUNE)
 
 
 # --- Sacred Arithmetic / Number Theory Tools for Cicada ---
@@ -322,10 +324,11 @@ def is_emirp_mr64(n: int, allow_probabilistic: bool = False) -> bool:
 
 
 @functools.lru_cache(maxsize=8192)
-def prime_factors(n: int) -> List[int]:
-    """Return prime factorization of n using accelerated odd-step trial division."""
-    factors = []
+def _prime_factors_cached(n: int) -> Tuple[int, ...]:
     temp = abs(n)
+    if temp < 2:
+        return ()
+    factors: List[int] = []
     while temp % 2 == 0:
         factors.append(2)
         temp //= 2
@@ -337,7 +340,16 @@ def prime_factors(n: int) -> List[int]:
         d += 2
     if temp > 1:
         factors.append(temp)
-    return factors
+    return tuple(factors)
+
+
+def prime_factors(n: int) -> List[int]:
+    """Return prime factorization of n using accelerated odd-step trial division."""
+    return list(_prime_factors_cached(n))
+
+
+prime_factors.cache_clear = _prime_factors_cached.cache_clear  # type: ignore[attr-defined]
+prime_factors.cache_info = _prime_factors_cached.cache_info  # type: ignore[attr-defined]
 
 
 @functools.lru_cache(maxsize=8192)

@@ -217,6 +217,21 @@ except ImportError:
         native_rk_scan_z29 = None
 
 try:
+    from ciphers.rust_accel import (
+        is_rust_available,
+        rust_viterbi_f_skip,
+    )
+except ImportError:
+    try:
+        from rust_accel import (  # type: ignore[no-redef]
+            is_rust_available,
+            rust_viterbi_f_skip,
+        )
+    except ImportError:
+        is_rust_available = lambda: False  # type: ignore[assignment]
+        rust_viterbi_f_skip = None  # type: ignore[assignment]
+
+try:
     from ciphers.difference import (
         generate_sequence as diff_generate_sequence,
     )
@@ -1206,6 +1221,7 @@ def hill_climbing_coupled(
     start_key: Optional[List[int]] = None,
     restarts: int = 3,
     steps_per_restart: int = 120,
+    seed: int = 3301,
 ) -> Tuple[List[int], float]:
     """
     Coupled hill climbing with random restarts and bigram/composite scoring.
@@ -1216,6 +1232,7 @@ def hill_climbing_coupled(
     if n < 2:
         return [0] * period, -999.0
 
+    rng = random.Random(seed)
     use_native_batch = (
         np is not None
         and native_score_z29_batch is not None
@@ -1233,7 +1250,7 @@ def hill_climbing_coupled(
         if r == 0 and start_key is not None:
             current_key = list(start_key)
         else:
-            current_key = [random.randint(0, M - 1) for _ in range(period)]
+            current_key = [rng.randint(0, M - 1) for _ in range(period)]
 
         cur_dec = [(indices[i] - current_key[i % period]) % M for i in range(n)]
         current_score = score_composite_runes(cur_dec)
@@ -1734,34 +1751,6 @@ def solve_interrupter_bigram_exact(
                     best_score = score
                     best_k = [x, y]
         return best_k, round(best_score, 4)
-
-    if np is not None:
-        V_np = np.asarray(V, dtype=np.float64)
-        S_fwd_np = np.asarray(S_fwd, dtype=np.float64)
-        S_reset_np = np.asarray(S_reset, dtype=np.float64)
-        ar29 = np.arange(M, dtype=np.int64)
-        dp = V_np[0][:, None] + S_fwd_np[0] + V_np[1][None, :] + S_reset_np[1].T  # (a, y)
-        backtrack = np.zeros((m, M, M), dtype=np.int64)
-        for j in range(1, m - 1):
-            nxt_col = (j + 1) % m
-            bonus = V_np[nxt_col][None, :] + (S_reset_np[nxt_col].T if (j + 1) < m - 1 else 0.0)
-            cand = dp[:, :, None] + S_fwd_np[j][None, :, :] + bonus[:, None, :]
-            best_prev = np.argmax(cand, axis=1)
-            dp = np.take_along_axis(cand, best_prev[:, None, :], axis=1)[:, 0, :]
-            backtrack[j] = best_prev
-        closure = dp + S_fwd_np[m - 1].T + S_reset_np[m - 1].T
-        best_last_per_a = np.argmax(closure, axis=1)
-        scores_per_a = closure[ar29, best_last_per_a]
-        best_a = int(np.argmax(scores_per_a))
-        global_best_score = float(scores_per_a[best_a])
-        path = [0] * m
-        path[0] = best_a
-        curr = int(best_last_per_a[best_a])
-        path[m - 1] = curr
-        for j in range(m - 2, 0, -1):
-            curr = int(backtrack[j, best_a, curr])
-            path[j] = curr
-        return path, round(global_best_score, 4)
 
     global_best_score = -1e9
     global_best_path = [0] * m
@@ -2322,7 +2311,6 @@ def _get_deterministic_streams(min_len: int) -> Dict[str, List[int]]:
         "TOTIENT_STREAM": totient_stream,
         "PRIME_STREAM": prime_stream,
         "FIBONACCI_STREAM": fib_stream,
-        "PRIME_MINUS1_STREAM": [(x - 1) % M for x in prime_stream],
     }
     for step in range(1, 6):
         streams[f"COUNTER_STEP_{step}"] = [(i * step) % M for i in range(min_len)]
@@ -3073,6 +3061,13 @@ def viterbi_f_skip_decode(indices: Sequence[int], key_shifts: Sequence[int]) -> 
 
     L2 = RUNIC_BIGRAM_LOGP
     L1 = RUNIC_UNIGRAM_LOGP
+
+    if rust_viterbi_f_skip is not None and is_rust_available():
+        rust_res = rust_viterbi_f_skip(indices, key_shifts, L1, L2)
+        if rust_res is not None:
+            dec_rs, skips_rs, best_sc_rs = rust_res
+            return dec_rs, skips_rs, round(best_sc_rs, 4)
+
     c0 = indices[0]
     states: Dict[Tuple[int, int], Tuple[float, bool, Optional[Tuple[int, int]]]] = {}
     back: List[Dict[Tuple[int, int], Tuple[bool, Optional[Tuple[int, int]]]]] = [{} for _ in range(n)]
@@ -3906,7 +3901,7 @@ def crack_liber_primus(
 
     # Step 1: Triage
     if _check_cancelled(1, "Triage & Statistical Classification"):
-        return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": [], "winner": None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
+        return _attach_deferred_payload({"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": [], "winner": None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms})
 
     _t0 = time.perf_counter()
     if emitter:
@@ -3929,7 +3924,7 @@ def crack_liber_primus(
 
     # Step 2: Period estimation
     if _check_cancelled(2, "Key Length Consensus & Periodogram Comb"):
-        return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": [], "winner": None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
+        return _attach_deferred_payload({"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": [], "winner": None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms})
 
     _t0 = time.perf_counter()
     if emitter:
@@ -4290,7 +4285,7 @@ def crack_liber_primus(
     canonical_solved_keys: Set[Tuple[int, ...]] = set()
     if not skip_baseline:
         if _check_cancelled(3, "Canonical Solved Methods"):
-            return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": [], "winner": None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
+            return _attach_deferred_payload({"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": [], "winner": None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms})
 
         _t0 = time.perf_counter()
         if emitter:
@@ -4503,7 +4498,7 @@ def crack_liber_primus(
 
     # Step 4: Periodic Solvers on candidate periods (Unicity cap + Sinkov pre-gate applied ONLY here)
     if _check_cancelled(4, "Periodic Solvers & Coupled Hill Climbing"):
-        return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
+        return _attach_deferred_payload({"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms})
 
     _t0 = time.perf_counter()
     if emitter:
@@ -4577,7 +4572,7 @@ def crack_liber_primus(
         sep_key = solve_separable_key(t_table)
         mic_key, _ = align_columns_mic(indices, p)
         exact_key, _ = solve_periodic_bigram_exact(indices, p)
-        hc_key, _ = hill_climbing_coupled(indices, p, start_key=exact_key, restarts=2)
+        hc_key, _ = hill_climbing_coupled(indices, p, start_key=exact_key, restarts=2, seed=effective_seed + p)
         hypothesis_counts["periodic_free"] += 4
 
         for k_type, k_shifts in [
@@ -4632,7 +4627,7 @@ def crack_liber_primus(
 
     # Step 5: Vectorized Natural-Length Dictionary Matching + Opt-In F-Skip
     if _check_cancelled(5, "Fast T-Table Dictionary Matching"):
-        return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
+        return _attach_deferred_payload({"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms})
 
     _t0 = time.perf_counter()
     if emitter:
@@ -4825,7 +4820,7 @@ def crack_liber_primus(
 
     # Step 6: Beaufort Dictionary Matching via Natural-Length Bucketing
     if _check_cancelled(6, "Beaufort T-Table Dictionary Matching"):
-        return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
+        return _attach_deferred_payload({"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms})
 
     _t0 = time.perf_counter()
     if emitter:
@@ -4884,7 +4879,7 @@ def crack_liber_primus(
 
     # Step 7: Apple Silicon Metal GPU / Vectorized NumPy Compound Key Sweeps (w1 + w2)
     if _check_cancelled(7, "Apple Silicon Metal GPU Compound Key Sweeps"):
-        return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
+        return _attach_deferred_payload({"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms})
 
     _t0 = time.perf_counter()
     if emitter:
@@ -5031,7 +5026,7 @@ def crack_liber_primus(
 
     # Step 8: Deterministic stream sweeps
     if _check_cancelled(8, "Deterministic Stream Sweeps"):
-        return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
+        return _attach_deferred_payload({"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms})
 
     _t0 = time.perf_counter()
     if emitter:
@@ -5058,7 +5053,7 @@ def crack_liber_primus(
 
     # Step 9: Crib dragging & Promotion + Deep / Extended Solvers (9b)
     if _check_cancelled(9, "Known-Plaintext Crib Dragging"):
-        return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
+        return _attach_deferred_payload({"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": candidates[:top_k], "winner": candidates[0] if candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms})
 
     _t0 = time.perf_counter()
     if emitter:
@@ -5403,7 +5398,13 @@ def crack_liber_primus(
             for k_label, k_seq in key_seeds[:4]:
                 if not k_seq or (cancel_event is not None and cancel_event.is_set()):
                     break
-                fst_res = unified_fst_sweep(indices, k_seq, cancel_event=cancel_event)
+                fst_word_ends = [b - 1 for b in word_bounds_9b if b > 0] if word_bounds_9b else None
+                fst_res = unified_fst_sweep(
+                    indices,
+                    k_seq,
+                    word_end_positions=fst_word_ends,
+                    cancel_event=cancel_event,
+                )
                 hypothesis_counts["anti_repeat_beam"] += int(fst_res.get("n_tested_hypotheses", 0))
                 for fhit in fst_res.get("candidates", [])[:2]:
                     if float(fhit.get("score", -999.0)) >= -3.35:
@@ -5417,13 +5418,16 @@ def crack_liber_primus(
                             tier=1,
                         )
                 if anti_repeat:
+                    rust_on = is_rust_available()
+                    sb_beam = 256 if rust_on else 64
+                    sb_max_skip = (6 if deep else 4) if rust_on else 4
                     for s_mode in ("sub", "add"):
                         hypothesis_counts["anti_repeat_beam"] += 1
                         bhit = decode_skip_aware_beam(
                             indices,
                             k_seq,
-                            beam_width=64,
-                            max_skip=4,
+                            beam_width=sb_beam,
+                            max_skip=sb_max_skip,
                             mode=s_mode,
                             skip_model="strict_rejection",
                             cancel_event=cancel_event,
@@ -5512,9 +5516,10 @@ def crack_liber_primus(
             from ciphers.spectral_masc import solve_masc_beam_search
 
             hypothesis_counts["spectral_masc"] += 1
+            masc_beam_w = (1024 if deep else 512) if is_rust_available() else (160 if deep else 96)
             sm_hit = solve_masc_beam_search(
                 indices,
-                beam_width=160 if deep else 96,
+                beam_width=masc_beam_w,
                 polish_with_sa=bool(deep),
                 seed=effective_seed,
                 cancel_event=cancel_event,
@@ -5592,7 +5597,7 @@ def crack_liber_primus(
 
     # Step 10: Uniform Validation & Significance across ALL top_candidates[:top_k]
     if _check_cancelled(10, "Surrogate Shuffle Significance Validation"):
-        return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": top_candidates, "winner": top_candidates[0] if top_candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
+        return _attach_deferred_payload({"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": top_candidates, "winner": top_candidates[0] if top_candidates else None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms})
 
     _t10 = time.perf_counter()
     if emitter:
