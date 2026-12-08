@@ -19,31 +19,32 @@ The codebase is organized into modular libraries, each named after a historical 
 ```mermaid
 flowchart TD
     subgraph UI ["Interface Layer"]
-        CLI["CLI Subcommands (trithemius.py)"]
+        CLI["CLI Subcommands & Batch Runner (trithemius.py, batch_crack_service.py)"]
         REPL["Interactive Terminal REPL (workstation/ui/repl.py)"]
         TUI["Textual TUI Dashboard (workstation/ui/tui_dashboard.py)"]
     end
 
-    subgraph CoreEngine ["Cryptanalytic & Math Engines (CPU / Metal GPU / ANE / C99)"]
-        Agrippa["Agrippa (ciphers/agrippa.py)\nGematria Primus & Sacred Math"]
+    subgraph CoreEngine ["Cryptanalytic & Math Engines (CPU / Metal GPU / ANE / C99 / Rust)"]
+        Agrippa["Agrippa (ciphers/agrippa.py)\nGematria Primus, Wiki Dual-Reading & Sacred Math"]
         Kasiski["Kasiski (ciphers/kasiski.py)\nMod-29/26 Vigenère & Keystreams"]
         AlKindi["Al-Kindi (ciphers/al_kindi.py)\nKL Divergence, Chi-Squared & N-Gram Gatekeeper"]
-        Taxonomy["Taxonomy & Ciphers (ciphers/taxonomy.py + 26 modules)\nGF(29) Solver Suite & Hardware Accel"]
-        OpSec["OpSec & Entropy (ciphers/opsec.py, entropy.py)\nPGP 7A35090F & Signal Analysis"]
+        Taxonomy["Taxonomy & Ciphers (ciphers/taxonomy.py + 39 modules + trithemius_rs)\nGF(29) Solver Suite & Hardware Accel"]
+        OpSec["OpSec & Entropy (ciphers/opsec.py, zimmermann.py, entropy.py)\nPGP 7A35090F & Signal Analysis"]
     end
 
     subgraph CorpusLayer ["Offline Corpus & Persistence"]
-        Corpus["Corpus Files (corpus/*.md, *.txt)"]
+        Corpus["Corpus Files (corpus/page_XX_runes.md, page_XX_solved.md)"]
         Porta["Porta (scripts/porta.py)\nLibrarian, Classifier & SHA-256 Dedup"]
         SplitMaster["SplitMaster (scripts/split_master_transcript.py)\nRunic Master Partitioning"]
         Normalize["Normalize (scripts/normalize_runes.py)\nFuthorc Standardization"]
-        Ledger["SQLite Ledger (agents/ledger.py, evidence.py)\nTestedKeySet & Detector Power"]
+        Ledger["SQLite Ledger & Journal (agents/ledger.py, evidence.py, experiment_journal.py)\nTestedKeySet, Batch Checkpoints & Obsidian Export"]
     end
 
-    subgraph Solvers ["Standalone Solvers & Benchmarks"]
+    subgraph Solvers ["Standalone Solvers, Exports & Benchmarks"]
         SolveCanonical["Solve Canonical (scripts/solve_canonical.py)\n9 Solved Pages Suite"]
         TotientStream["Totient Stream (scripts/totient_stream.py)\nPrime Totient F-Skip Engine"]
         Page56["Page 56 (scripts/cryptanalyze_page56.py)\nCascade Solver Pipeline"]
+        ExportExp["Export Experiments (scripts/export_experiments.py)\nObsidian Vault Exporter"]
         Bench["Benchmark (scripts/benchmark.py)\ncProfile & Latency Suite"]
     end
 
@@ -66,11 +67,12 @@ The `scripts/` directory houses corpus transformation utilities, standalone cryp
   - `scripts/porta.py`: Corpus librarian and normalizer executing SHA-256 deduplication, automatic document classification, standardized naming, and cryptographic metadata injection.
   - `scripts/split_master_transcript.py`: Liber Primus runic master partitioning utility parsing master transcription (`corpus/liber-primus__transcription--master.txt`) into standardized individual page files (`corpus/page_{XX}_runes.md`) with delimiter preservation (interpuncts `᛫`, triple dots `᛭`, clause colons `᛬`, paragraph breaks `&`, section separators `$`, and line breaks `/`).
   - `scripts/normalize_runes.py`: Futhorc rune standardization and OCR cleaning utility that resolves inconsistent Unicode transliterations and validates characters against the official 29 Gematria Primus runes.
-- **Standalone Cryptanalytic Solvers & Benchmarks**:
+- **Standalone Cryptanalytic Solvers, Exports & Benchmarks**:
   - `scripts/solve_canonical.py`: Verification and automated solving suite faithfully reproducing the exact mathematical decryptions for all 9 historically solved Liber Primus pages against official Uncovering Cicada wiki reference plaintexts.
-  - `scripts/totient_stream.py`: Standalone CLI decoder/encoder for the Liber Primus Prime Totient Stream cipher ($\phi(p_i) = p_i - 1 \bmod 29$) with cleartext Fehu pause (F-skip) handling.
+  - `scripts/totient_stream.py`: Standalone CLI decoder/encoder for the Liber Primus Prime Totient Stream cipher ($\phi(p_i) = p_i - 1 \bmod 29$) with cleartext Fehu pause (F-skip) handling and strict flag validation.
   - `scripts/cryptanalyze_page56.py`: Automated cascade cryptanalysis pipeline targeting the authentic 273-rune transcript of Page 56 / 73, evaluating offset Euler totient streams, Pisano recurrence orbits in $\mathbb{F}_{29}$, and syntactic interrupters.
-  - `scripts/benchmark.py`: Performance benchmark suite and profiling harness measuring cryptographic primitive latencies with microsecond precision, GC-safe execution, baseline persistence, and Python `cProfile` hotspot analysis.
+  - `scripts/export_experiments.py`: Exports recorded `experiment_runs` and `sweep_summaries` from the SQLite ledger into idempotent Markdown notes inside the `Trithemius-Knowledge/` Obsidian vault.
+  - `scripts/benchmark.py`: Performance benchmark suite and profiling harness measuring cryptographic primitive latencies (including F-skip Viterbi, skip-aware beam, and 5-gram MASC beam micro-benchmarks) with microsecond precision, GC-safe execution, atomic baseline persistence, and Python `cProfile` hotspot analysis.
 
 ---
 
@@ -78,14 +80,16 @@ The `scripts/` directory houses corpus transformation utilities, standalone cryp
 
 All core cryptographic algorithms are implemented in native Python with LRU caching, operating in sub-millisecond execution times with zero mandatory external or GPU dependencies, ensuring full portability across Linux, macOS, and Windows. 
 
-For high-throughput combinatorial key searches, compound phrase sweeps, and real-time neural plaintext scoring, Trithemius incorporates an optional hardware acceleration layer:
-- **Apple Silicon Metal GPU Compute Engine** (`ciphers/metal_accel.py`, `ciphers/metal_engine.m`, `ciphers/metal_engine.dylib`): Leverages Apple Silicon Metal compute shaders and Unified Memory Architecture (UMA) for parallel multi-candidate scoring and Monte Carlo surrogate shuffles.
-- **Apple Neural Engine (ANE) Interface** (`ciphers/ane_engine.py`): Utilizes the 16-core NPU via ONNX Runtime `CoreMLExecutionProvider` for local, zero-network candidate semantic scoring.
-- **Transparent CPU Fallback**: On Linux, Windows, or non-Apple environments, all modules automatically and transparently fall back to pure-Python and NumPy CPU execution paths with identical mathematical semantics and zero behavioral divergence.
+For high-throughput combinatorial key searches, compound phrase sweeps, beam search, and local neural plaintext scoring, Trithemius incorporates a multi-tier optional hardware acceleration stack:
+- **Tier-1 Apple Silicon Metal GPU Compute Engine** (`ciphers/metal_accel.py`, `ciphers/metal_engine.m`, compiled with `-fobjc-arc`, ABI v3): Leverages Apple Silicon Metal compute shaders and Unified Memory Architecture (UMA) for parallel T-table key scoring, 2-word/3-word compound sweeps, Stage-1 running-key scans, and Monte Carlo surrogate shuffles.
+- **Tier-1 Apple Neural Engine (ANE) Interface** (`ciphers/ane_engine.py`): Utilizes the 16-core NPU via ONNX Runtime `CoreMLExecutionProvider` for local, zero-network candidate semantic reranking.
+- **Tier-2 C99 Native CPU Engine** (`ciphers/native_accel.py`, `ciphers/native_engine.c`, ABI v4): GIL-free, thread-safe clang shared library providing running-key scans, $O(1)$ sliding-window entropy, batch bigram/trigram + bounded Aho-Corasick lexical scoring, and MASC simulated annealing kernels, compiled atomically via temp file + `os.replace`.
+- **Tier-2C Rust Native Extension** (`ciphers/rust_accel.py`, `trithemius_rs/`, PyO3 `abi3-py310` + rayon, ABI v1): GIL-free parallel Rust kernels for packed-`u32` high-order Stupid Backoff N-gram LMs (`ngram_lm.rs`), MASC beam search + 2-opt polish (`masc_beam.rs`), skip-aware anti-repeat beam decoding (`skip_beam.rs`), and exact $O(n \cdot p)$ F-skip Viterbi decoding (`viterbi_fskip.rs`). Disable via `TRITHEMIUS_NO_RUST=1`.
+- **Transparent CPU Fallback**: On Linux, Windows, or non-Apple environments (or when `numpy` / native libraries are absent), all modules automatically and transparently fall back to pure-Python and NumPy CPU execution paths with identical mathematical semantics.
 
 ### 3.1 Agrippa: Gematria Primus & Number Theory (`ciphers/agrippa.py`)
 Agrippa encodes the official 29-rune Anglo-Saxon Futhorc alphabet used by Cicada 3301 in the *Liber Primus*, where each rune maps to an index ($0$ to $28$) and a sacred prime number ($2$ to $109$).
-- **Bidirectional Transliteration**: Converts Latin text to runes and runes to Latin, preserving runic word separators (`᛫`), clause dividers (`᛬`), and section breaks (`᛭`). Handles multi-character English digraphs (`TH` $\to$ `ᚦ`, `ING` $\to$ `ᛝ`, `EO` $\to$ `ᛇ`, `OE` $\to$ `ᛟ`, `AE` $\to$ `ᚫ`, `IA`/`IO` $\to$ `ᛡ`, `EA` $\to$ `ᛠ`).
+- **Bidirectional Transliteration & Dual-Reading Orthography**: Converts Latin text to runes and runes to Latin, preserving runic word separators (`᛫`), clause dividers (`᛬`), and section breaks (`᛭`). Handles multi-character English digraphs (`TH` $\to$ `ᚦ`, `ING` $\to$ `ᛝ`, `EO` $\to$ `ᛇ`, `OE` $\to$ `ᛟ`, `AE` $\to$ `ᚫ`, `IA`/`IO` $\to$ `ᛡ`, `EA` $\to$ `ᛠ`), and projects canonical `IA` decodes to the Uncovering Cicada wiki orthography (`to_wiki_reading()`, e.g., `INSTRUCTIAN` $\to$ `INSTRUCTION`).
 - **Gematria Prime Sums**: Calculates prime value sums for entire texts and individual words ($\sum \text{prime}(r)$).
 - **Runic Atbash**: Applies runic alphabet inversion ($\text{index} \to 28 - \text{index}$).
 - **Sacred Arithmetic**:
@@ -236,15 +240,29 @@ Combinatorial search engine targeting the 512-bit digest on Page 56 / 73:
   - **ICC Profile Segments**: Validates APP2 segment containing profile description string `'Artifex Software 2011'`.
   - **Integrity & Re-encoding Detection**: Computes SHA-1 and SHA-256 digests against published pristine scan hashes; detects altered quantization tables, dimension scaling, or stripped ICC markers.
 
+### 3.20 Extended Solvers, Algebraic/Spectral Cryptanalysis & Steganalysis
+Beyond the core taxonomy cascade, `ciphers/` provides dedicated modules wired directly into `/crack` flags and standalone subcommands:
+- **`ciphers/solvers_ext.py`**: Selective Fehu-skip Viterbi DP, autokey sweeps, columnar & rail-fence transposition, MASC simulated annealing (with C99 kernel), and Trithemius progressive-shift / word-reset sweeps.
+- **`ciphers/hill29.py`**: Ciphertext-only projective $\text{GL}_d(\mathbb{F}_{29})$ Hill and Affine Hill solver ($d \in \{2, 3, 4\}$) using chunked projective IoC screening and directed bigram-graph beam assembly.
+- **`ciphers/spectral_sbox.py`**: Vectorized sweep across 31,668 disjoint non-linear $\mathbb{F}_{29}$ bijections (inverse, power, Möbius) with Walsh-Hadamard spectral diagnostics and $Z_{\text{crit}}(N_{\text{eff}})$ gating.
+- **`ciphers/spectral_masc.py`**: High-order (up to 6-gram) Stupid Backoff and Generalized Skip Kneser-Ney (`GeneralizedSkipKneserNeyLM`) $\mathbb{Z}_{29}$ language models, spectral vowel-consonant partitioning, and A*-bounded MASC beam search + 2-opt polish (accelerated by `trithemius_rs`).
+- **`ciphers/skip_beam.py`**: Anti-repeat skip-aware beam/Viterbi decoder (`strict_rejection` and `unconstrained` models) and unified FST sweep (`unified_fst_sweep`) for Fehu, collision, and word-end state transitions.
+- **`ciphers/transposition_2d.py`**: 2D grid/route transposition sweeps, Largo split routes, repeating-bigram period scans, and lag-repulsion diagnostics.
+- **`ciphers/book_xor.py` & `ciphers/lattice29.py`**: Book-cipher indexing, Chu-Valenti-Knight Beta-interpolated `AnchorWordLattice`, multi-stream XOR/modular combiners, SHAKE/SHA3 XOF keystreams, exact integer LLL lattice reduction, Gematria linear-relation search, and truncated LCG mod-29 recovery.
+- **`ciphers/eprocess.py`**: Anytime-valid binomial-mixture betting e-processes (`--betting-mc`), exact incomplete beta utilities, and Donation e-LOND sequential FDR helpers (`--fdr`).
+- **`ciphers/nist_f29.py`, `ciphers/oracle_eval.py`, `ciphers/segmentation.py`**: $\text{GF}(29)$ matrix-rank binomial & AR(1) blue-noise FFT diagnostics; 5-register runic statistical oracle (Modern/Archaic English, Latin, Vowel-Dropped, Greek) with exact 2nd-order trigram transcription-uncertainty marginalization and calibrated control gaps; and word-boundary segmentation scoring.
+- **`ciphers/stego_dct.py` (`ciphers/stego_dct_native.c`)**: Fridrich OutGuess 0.2 self-calibrating JPEG DCT blockiness ($\hat{\beta}$), JSteg PoV, F5 shrinkage, incompatible $8\times 8$ block detection (`--incompat`), pure-Python SOF0 / optional `libjpeg` C bridge, and text whitespace steganalysis.
+- **`ciphers/telemetry.py`**: Thread-safe structured telemetry events (`PhaseEvent`, `CalcStepEvent`, `CandidateEvent`, `CandidateUpdateEvent`) powering the Textual TUI live calculation trace.
+
 ---
 
 ## 4. Signal Intelligence & OpSec Verification
 
 ### 4.1 Cicada 3301 PGP Signature Verification (`ciphers/opsec.py`)
 Cicada 3301 established that any communication not signed with their official PGP key is counterfeit.
-- **PGP Block Inspection**: Detects armored ASCII PGP messages and signatures.
-- **Key Authentication**: Verifies references and signatures against the official Cicada 3301 PGP Key ID `7A35090F` and full fingerprint `853F 5664 D046 F538 E6F5 6F14 4D2A 92E8 7A35 090F`.
-- **File Header Magic Bytes**: Inspects file headers to identify file formats (PNG, JPEG, GIF, PDF, ZIP, ELF, Mach-O, Windows PE) and flags potential steganography containers.
+- **PGP Block Inspection**: Detects complete armored ASCII PGP signed blocks (`PGP_SIGNED_REGEX`) and validates signatures via `ciphers/zimmermann.py` (enforcing single-primary-key pinning and hashed-subpacket integrity).
+- **Key Authentication**: Verifies references and signatures against the official Cicada 3301 PGP Key ID `7A35090F` and pinned primary key fingerprint `6D85 4CD7 9333 22A6 01C3 286D 181F 01E5 7A35 090F`.
+- **File Header Magic Bytes**: Inspects file headers to identify file formats (PNG, JPEG, GIF, PDF, ZIP, ELF, Mach-O, Windows PE) and delegates container EOF / overlay analysis to `ciphers/container.py`.
 
 ### 4.2 Shannon Entropy & Signal Profiling (`ciphers/entropy.py`)
 Calculates information density to distinguish plaintext from encrypted or compressed data.
@@ -274,7 +292,7 @@ Calculates information density to distinguish plaintext from encrypted or compre
 ### 5.1 Porta: Corpus Librarian & Normalizer (`scripts/porta.py`)
 Named after Giambattista della Porta, author of *De Furtivis Literarum Notis* (1563).
 - **Deduplication**: Generates SHA-256 digests to identify and clean redundant or duplicate files.
-- **Automatic Classification & Renaming**: Inspects document contents, detects Liber Primus page numbers, and standardizes file names (`page_00_welcome.md`, `page_56_loss_of_innocence.md`).
+- **Automatic Classification & Renaming**: Inspects document contents, detects Liber Primus page numbers, and standardizes corpus page files (`page_XX_runes.md`, `page_XX_solved.md` for `00`–`73`, with external scrapes prefixed `harvest_...`).
 - **Header Enrichment**: Injects standardized metadata (page number, rune counts, Gematria prime sum, PGP verification status).
 
 ### 5.2 Low-Spec Hardware Profile
@@ -297,14 +315,16 @@ Trithemius records explored hypotheses, statistical power, and negative-trial ex
     $$\text{Posterior Odds} = \text{Prior Odds} \times (1 - \text{detector\_power})$$
     $$P(H \mid \text{negative}) = \frac{\frac{P(H)}{1 - P(H)} \times (1 - \text{detector\_power})}{1 + \frac{P(H)}{1 - P(H)} \times (1 - \text{detector\_power})}$$
   - **Persistent Evidence Schema**: Manages the `detector_power` table (`detector_id`, `family`, `n_symbols`, `power`, `trials`, `measured_at`), tracking detector sensitivity across cipher families and text lengths.
-- **`agents/ledger.py` (Persistent SQLite Cryptanalytic Ledger)**: Stores historical decryption attempts (`attempts` and `canonical_attempts` tables), sweep summaries (`sweep_summaries` with `batch_digest`), and zlib-compressed `TestedKeySet` SHA-256 prefix chunks (`tested_key_chunks`) to prevent redundant sweeps across sessions.
+- **`agents/ledger.py` (Persistent SQLite Cryptanalytic Ledger)**: Stores historical decryption attempts (`attempts` and `canonical_attempts` tables), sweep summaries (`sweep_summaries` with `batch_digest`), zlib-compressed `TestedKeySet` SHA-256 prefix chunks (`tested_key_chunks`), Donation e-LOND sequential streams (`online_e_stream`), experiment audit rows (`experiment_runs`), and crash-safe batch checkpoints (`batch_runs`, `batch_page_checkpoints`).
+- **`agents/experiment_journal.py` (Reproducible Experiment Journal & Obsidian Sync)**: Records CLI, REPL, and script cryptanalysis runs with signal-safe interruption handling, path/command sanitization, git revision capture, and idempotent Markdown export to `Trithemius-Knowledge/`.
+- **`workstation/services/batch_crack_service.py` (Adaptive Escalation & Unattended Batch Runner)**: Implements 4-tier signal-driven adaptive escalation (`--auto`), `spawn` process isolation with two-stage timeout deadlines (`--timeout`), parent-only SQLite checkpoint commits, cross-page Benjamini-Hochberg FDR reconciliation, and atomic JSON/Markdown reports in `reports/`.
 
 ---
 
 ## 7. User Interfaces & Command Reference
 
-### 7.1 Interactive TUI & REPL Commands (27 Registered Commands)
-Launching `python3 trithemius.py` or `./start.sh` opens the Textual TUI (on interactive TTYs) or classic REPL (`--no-tui`):
+### 7.1 Registered Workstation Commands (32 Canonical Commands)
+Launching `python3 trithemius.py` or `./start.sh` opens the Textual TUI (on interactive TTYs) or classic REPL (`--no-tui`). All 32 canonical commands are registered in `workstation/commands.py` (with `crack-batch` CLI-only):
 
 | Command | Syntax | Description |
 |---|---|---|
@@ -313,23 +333,28 @@ Launching `python3 trithemius.py` or `./start.sh` opens the Textual TUI (on inte
 | `/gematria` | `/gematria <runes_or_latin>` | Gematria Primus prime sum, totient, prime check & Atbash reflection |
 | `/atbash` | `/atbash <text_filepath_or_page> [--shift N]` | Modulo-29 Atbash and Caesar-shifted Atbash reflection cipher |
 | `/vigenere` | `/vigenere <enc\|dec> <text_filepath_or_page> <key> [--f-skip] [--skip-indices ...]` | Modulo-29 (Futhorc) or Modulo-26 (Latin) Vigenère cipher solver with cleartext Fehu pause |
-| `/totient-stream` | `/totient-stream <enc\|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]` | Liber Primus Prime Totient Stream Cipher ($\phi(p_i) = p_i - 1 \bmod 29$) with Fehu skip |
-| `/totient` | `/totient <enc\|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]` | Prime Totient Stream Cipher alias and single-value totient evaluation |
-| `/solve` | `/solve [page_id\|all]` | Solve and verify canonical Liber Primus solved pages from official wiki |
-| `/crack` | `/crack <target> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane]` | Automated Liber Primus $\text{GF}(29)$ Cryptanalytic Cascade Solver |
-| `/key-sweep` | `/key-sweep <page_or_file> [--wordlist FILE] [--mode sub\|add\|beaufort] [--period N] [--f-skip] [--rotations] [--variants] [--top-k N] [--force] [--no-metal]` | Batch-test large wordlists or the 1.25M-word extended dictionary with Metal GPU & compressed `TestedKeySet` dedup |
+| `/totient-stream` | `/totient-stream <enc\|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]` | Liber Primus Prime Totient Stream Cipher ($\phi(p_i) = p_i - 1 \bmod 29$, alias `/totient`) with Fehu skip |
+| `/solve` | `/solve [page_id\|all]` | Solve and verify all 9 canonical Liber Primus solved pages from official wiki |
+| `/crack` | `/crack <target> [--auto] [--timeout SEC] [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--anti-repeat] [--hill-dim N] [--sbox] [--route-2d] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane] [--zlead] [--betting-mc] [--glm] [--fdr] [--json]` | Automated 10-stage Liber Primus $\text{GF}(29)$ cryptanalytic cascade solver & 4-tier adaptive escalation |
+| `crack-batch` | `crack-batch [--timeout SEC] [--pages SPEC] [--dry-run] [--max-pages N] [--resume] [--batch-id ID] [--retry-timed-out] [--export-report] [--seed N] [--no-metal] [--no-ane] [--json]` | CLI-only unattended sequential batch sweep across unsolved corpus pages with SQLite checkpoints & BH FDR |
+| `/key-sweep` | `/key-sweep <page_or_file> [--wordlist FILE] [--mode sub\|add\|beaufort] [--period N] [--f-skip] [--rotations] [--variants] [--top-k N] [--force] [--no-metal]` | Batch-test large wordlists or the 1.25M-word extended dictionary (alias `/keysweep`) |
 | `/hardware` | `/hardware (aliases: /gpu, /metal, /ane)` | Query and benchmark Apple Silicon Metal GPU and Apple Neural Engine acceleration |
-| `/ledger` | `/ledger [page_id_or_word]` | Inspect recorded cryptanalytic attempts in the SQLite ledger |
+| `/ledger` | `/ledger [page_id_or_word]` | Inspect recorded cryptanalytic attempts in the SQLite ledger (alias `/attempts`) |
 | `/triage` | `/triage <text_filepath_or_page>` | Statistical triage & cipher family classification (IC, kappa, entropy) |
 | `/period` | `/period <text_filepath_or_page> [max_period]` | Key length consensus & difference periodogram comb filter estimation |
 | `/crib` | `/crib <text_filepath_or_page> <crib_word>` | Slide crib word to extract & analyze implied key fragments (Berlekamp-Massey, stream hash bank) |
 | `/layout` | `/layout [target\|calibrate]` | Layout side-channel mutual information analysis & calibration |
-| `/opsec` | `/opsec <text_or_filepath>` | Verify Cicada 3301 PGP 7A35090F signature & Shannon entropy |
+| `/opsec` | `/opsec <text_or_filepath>` | Verify Cicada 3301 PGP `7A35090F` signature, container headers & Shannon entropy |
 | `/running-key` | `/running-key <page> <text_file> [--mode sub\|add\|beaufort] [--f-skip] [--offset N]` | $\text{GF}(29)$ running-key decryption against reference text |
 | `/running-key-scan` | `/running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N] [--force] [--f-skip]` | Sliding window running-key scan across canonical reference texts |
 | `/lexicon` | `/lexicon [phrases\|words\|extended\|all] [--limit N]` | Inspect master vocabulary, philosophical phrases, and extended wordlists |
+| `/hill` | `/hill <text_filepath_or_page> [--dim N] [--no-affine] [--phase-all] [--top-k N]` | Ciphertext-only projective $\text{GL}_d(\mathbb{F}_{29})$ Hill & Affine Hill solver |
+| `/sbox` | `/sbox <text_filepath_or_page> [--top-k N]` | Disjoint non-linear $\mathbb{F}_{29}$ S-Box sweep (31,668 maps) |
+| `/stego-dct` | `/stego-dct <filepath> [--no-native] [--incompat]` | Fridrich OutGuess 0.2 JPEG DCT, incompatible blocks & text whitespace steganalysis |
+| `/nist-f29` | `/nist-f29 <text_filepath_or_page> [--dim N] [--perm N]` | Calibrated $\text{GF}(29)$ matrix-rank binomial & AR(1) blue-noise FFT suite |
+| `/oracle` | `/oracle <text_filepath_or_page> [--surrogates N] [--calibrated-controls]` | 5-register runic statistical oracle & calibrated control gaps |
 | `/profile` | `/profile [standard\|low-spec]` | Toggle hardware profile between standard and low-spec memory footprint |
-| `/status` | `/status` | Display offline system telemetry, corpus count & PGP identity |
+| `/status` | `/status [--json]` | Display offline system telemetry, corpus count & PGP identity |
 | `/bench` | `/bench [--profile] [--compare BASELINE] [--save-baseline NAME]` | Run microsecond latency benchmark suite & hotspot profiling |
 | `/clear` | `/clear` | Clear terminal screen buffer |
 | `/help` | `/help [command]` | Display command manual or detailed help for a specific command |
@@ -339,64 +364,37 @@ Launching `python3 trithemius.py` or `./start.sh` opens the Textual TUI (on inte
 ### 7.2 Direct CLI Subcommands
 Individual commands can be executed directly from shell scripts without entering the REPL or TUI:
 ```bash
-# Automated Cryptanalytic Taxonomy Solvers
-python3 trithemius.py crack 56 --deep
-python3 trithemius.py triage 56
-python3 trithemius.py period 56
-python3 trithemius.py crib 56 DIVINITY
+# Automated Cryptanalytic Taxonomy & Autonomous Batch Solvers
+./venv/bin/python trithemius.py crack 56 --auto --timeout 180
+./venv/bin/python trithemius.py crack-batch --dry-run
+./venv/bin/python trithemius.py triage 56
+./venv/bin/python trithemius.py period 56
+./venv/bin/python trithemius.py crib 56 DIVINITY
 
 # Classical & Runic Cipher Analysis
-python3 trithemius.py gematria "ᚹᛖᛚᚳᚩᛗᛖ"
-python3 trithemius.py vigenere dec "ᚹᛖᛚᚳᚩᛗᛖ" "DIVINITY"
-python3 trithemius.py opsec corpus/page_73_an_end.md
+./venv/bin/python trithemius.py gematria "ᚹᛖᛚᚳᚩᛗᛖ"
+./venv/bin/python trithemius.py vigenere dec "ᚹᛖᛚᚳᚩᛗᛖ" "DIVINITY"
+./venv/bin/python trithemius.py opsec corpus/page_71_solved.md
 
 # Low-spec headless status in JSON
-python3 trithemius.py --low-spec --json status
+./venv/bin/python trithemius.py --low-spec --json status
 ```
 
 ---
 
 ## 8. Automated Test & Regression Baseline
 
-The test suite contains **379 automated unit and integration tests** executing across 40 test modules in `tests/`:
-- **Canonical Solvers & Solved Pages**:
-  - `tests/test_canonical_solved_pages.py` (35 tests): Validates exact solutions for all 9 historically solved Liber Primus pages against wiki reference plaintext.
-  - `tests/test_solved_pages.py` (33 tests): Validates deterministic end-to-end execution of canonical Liber Primus solvers.
-  - `tests/test_exact_solver_and_statistical_rigor.py` (10 tests): Validates exact mathematical bounds and statistical rigor.
-  - `tests/test_cryptanalyze_page56.py` (9 tests): Validates Page 56 cascade cryptanalysis and totient stream pipelines.
-- **Advanced Cryptanalysis, Statistical Rigor & GF(29) Taxonomy**:
-  - `tests/test_cryptanalysis_taxonomy.py` (13 tests): Validates calibrated GF(29) language models, statistical triage, consensus period detection, difference periodograms, separable T-tables, Berlekamp–Massey linear complexity, stream hash bank matching, surrogate shuffle tests, and full cascade solvers.
-  - `tests/test_taxonomy_hybrid_model.py` (3 tests): Validates hybrid GF(29) language models and smoothed transition matrices.
-  - `tests/test_al_kindi_statistical_rigor.py` (5 tests): Validates chi-squared goodness-of-fit, English n-gram likelihoods, and composite verdicts.
-  - `tests/test_sprt.py` (4 tests): Validates Wald's Sequential Probability Ratio Test early-stopping decision boundaries.
-  - `tests/test_difference.py` (6 tests): Validates difference-domain constraint satisfaction and extended sacred sequences.
-  - `tests/test_lagcoinc.py` (3 tests): Validates 29 indicator-channel FFT coincidence spectrums with NumPy and pure-Python modes.
-  - `tests/test_unicity.py` (4 tests): Validates Shannon unicity distance and language redundancy bounds.
-  - `tests/test_affine.py` (5 tests): Validates canonical reduction of modular transformations over $\text{Aff}(\mathbb{Z}_{29})$.
-  - `tests/test_entropy_z29.py` (4 tests): Validates entropy profiling and signal classification.
-- **Ciphers, Keystreams, Interrupters & Key Management**:
-  - `tests/test_interrupter.py` (11 tests): Validates canonical 29-rune alphabet integrity, mathematical key shifts (DIVINITY, FIRFUMFERENFE), and bidirectional dynamic interrupter execution.
-  - `tests/test_running_key.py` (17 tests): Validates GF(29) running key and book cipher engines with Fehu-skip support.
-  - `tests/test_keymap.py` (3 tests): Validates byte-to-$\mathbb{Z}_{29}$ mapping modes (mod29, reject232, base29).
-  - `tests/test_lexicon_rotation.py` (7 tests): Validates candidate keyword transforms and dictionary rotation.
-  - `tests/test_fingerprint.py` (4 tests): Validates statistical fingerprint forward simulations.
-  - `tests/test_hash_hunt.py` (4 tests): Validates 512-bit hash combinatorial normalization lattices.
-  - `tests/test_zimmermann.py` (5 tests): Validates native OpenPGP RFC 4880 v4 and RSA signature verification.
-- **Hardware Acceleration & Optimizations**:
-  - `tests/test_metal_accel.py` (10 tests): Validates Apple Silicon Metal GPU compute engine with graceful CPU fallback.
-  - `tests/test_level1_optimizations.py` (15 tests): Validates Level 1 canonical deduplication and SQLite ledger migrations.
-- **Containers, Layout & Forensic Metadata**:
-  - `tests/test_container_and_metadata.py` (10 tests): Validates JPEG/PNG/GIF/ZIP/PDF container grammar and overlay extraction.
-  - `tests/test_layout.py` (11 tests): Validates layout side-channel mutual information and permutation testing.
-  - `tests/test_provenance.py` (4 tests) & `tests/test_evidence.py` (3 tests): Validates forensic metadata provenance.
-  - `tests/test_corpus_enumeration.py` & `tests/test_vector_attempts.py`: Validates corpus integrity, SQLite ledger deduplication, and benchmark CLI execution.
-- **Workstation UI, Telemetry & Commands**:
-  - `tests/test_terminal_workstation.py`, `tests/test_telemetry_and_tui.py`, `tests/test_commands.py`, `tests/test_settings.py`, `tests/test_results_and_renderers.py`: Validates Gematria arithmetic roundtrips, Mod-29/26 Vigenère solvers, CLI/REPL/TUI command parity, Textual headless widgets, and ANSI/JSON formatting.
-- **Architecture, Determinism & Golden Masters**:
-  - `tests/test_golden_master.py`: Validates byte-level output consistency across CLI and REPL sessions against golden master references.
-  - `tests/test_architecture.py`, `tests/test_domain_services.py`, `tests/test_import_determinism.py`: Validates clean architectural boundaries, zero circular dependencies, and deterministic imports.
+The test suite contains **554 automated unit and integration tests** executing across **63 test modules** in `tests/`:
+- **Canonical Solvers & Solved Pages**: `test_canonical_solved_pages.py`, `test_solved_pages.py`, `test_exact_solver_and_statistical_rigor.py`, `test_cryptanalyze_page56.py`, `test_futhorc_orthography.py`.
+- **Advanced Cryptanalysis, Statistical Rigor & $\text{GF}(29)$ Taxonomy**: `test_cryptanalysis_taxonomy.py`, `test_taxonomy_hybrid_model.py`, `test_crack_optimizations_and_rigor.py`, `test_al_kindi_statistical_rigor.py`, `test_sprt.py`, `test_eprocess.py`, `test_donation_elond.py`, `test_difference.py`, `test_lagcoinc.py`, `test_unicity.py`, `test_affine.py`, `test_entropy_z29.py`, `test_nist_f29.py`, `test_oracle_eval.py`, `test_calibrated_controls.py`, `test_arxiv_integration.py`.
+- **Algebraic, Spectral, Beam, Lattice & Steganalysis Engines**: `test_hill29.py`, `test_spectral_sbox.py`, `test_spectral_masc.py`, `test_glm_and_segmentation.py`, `test_skip_beam.py`, `test_transposition_2d.py`, `test_book_xor_and_lattice.py`, `test_book_lattice_and_incompat.py`, `test_stego_dct.py`.
+- **Ciphers, Keystreams, Interrupters & Key Management**: `test_interrupter.py`, `test_running_key.py`, `test_keymap.py`, `test_lexicon_rotation.py`, `test_lexicon_wordlists.py`, `test_fingerprint.py`, `test_hash_hunt.py`, `test_zimmermann.py`.
+- **Hardware Acceleration, Differential Parity & Optimizations**: `test_metal_accel.py`, `test_differential_accel.py`, `test_rust_accel.py`, `test_level1_optimizations.py`, `test_audit_regressions.py`.
+- **Containers, Layout, Epistemic Ledger & Experiment Journal**: `test_container_and_metadata.py`, `test_layout.py`, `test_provenance.py`, `test_evidence.py`, `test_epistemic_and_mr64.py`, `test_experiment_journal.py`, `test_corpus_enumeration.py`, `test_corpus_scripts.py`, `test_vector_attempts.py`.
+- **Workstation UI, Batch Runner, Telemetry & Commands**: `test_terminal_workstation.py`, `test_telemetry_and_tui.py`, `test_commands.py`, `test_wave4_cli_wiring.py`, `test_batch_crack.py`, `test_settings.py`, `test_results_and_renderers.py`.
+- **Architecture, Determinism & Golden Masters**: `test_golden_master.py`, `test_architecture.py`, `test_domain_services.py`, `test_import_determinism.py`.
 
-Running the full suite across all 40 test modules:
+Running the full suite across all 63 test modules:
 ```bash
 ./venv/bin/python -m unittest discover -s tests
 # Alternatively, via system Python:
