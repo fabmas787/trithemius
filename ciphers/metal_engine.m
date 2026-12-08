@@ -100,18 +100,17 @@ static NSString *const kMetalSource = @""
 "    constant float &threshold          [[buffer(5)]],\n"
 "    constant uint &max_hits            [[buffer(6)]],\n"
 "    device atomic_uint *hit_count      [[buffer(7)]],\n"
-"    device uint3 *out_triplets         [[buffer(8)]],\n"
+"    device uint *out_triplets          [[buffer(8)]],\n"
 "    device float *out_scores           [[buffer(9)]],\n"
-"    uint id                            [[thread_position_in_grid]])\n"
+"    uint2 gid                          [[thread_position_in_grid]])\n"
 "{\n"
-"    uint w_sq = num_words * num_words;\n"
-"    uint total_triplets = w_sq * num_words;\n"
-"    if (id >= total_triplets) return;\n"
+"    ulong w_cnt = (ulong)num_words;\n"
+"    ulong w_sq = w_cnt * w_cnt;\n"
+"    if ((ulong)gid.x >= w_cnt || (ulong)gid.y >= w_sq) return;\n"
 "\n"
-"    uint i = id / w_sq;\n"
-"    uint rem = id % w_sq;\n"
-"    uint j = rem / num_words;\n"
-"    uint l = rem % num_words;\n"
+"    uint i = gid.x;\n"
+"    uint j = (uint)((ulong)gid.y / w_cnt);\n"
+"    uint l = (uint)((ulong)gid.y % w_cnt);\n"
 "\n"
 "    WordMeta w1 = word_metas[i];\n"
 "    WordMeta w2 = word_metas[j];\n"
@@ -137,7 +136,10 @@ static NSString *const kMetalSource = @""
 "    if (score >= threshold) {\n"
 "        uint slot = atomic_fetch_add_explicit(hit_count, 1, memory_order_relaxed);\n"
 "        if (slot < max_hits) {\n"
-"            out_triplets[slot] = uint3(i, j, l);\n"
+"            uint base = slot * 3u;\n"
+"            out_triplets[base] = i;\n"
+"            out_triplets[base + 1u] = j;\n"
+"            out_triplets[base + 2u] = l;\n"
 "            out_scores[slot] = score;\n"
 "        }\n"
 "    }\n"
@@ -517,11 +519,19 @@ int metal_sweep_3words(
         [enc setBuffer:bufTriplets offset:0 atIndex:8];
         [enc setBuffer:bufScores offset:0 atIndex:9];
 
-        uint64_t total_triplets = (uint64_t)num_words * (uint64_t)num_words * (uint64_t)num_words;
-        MTLSize grid = MTLSizeMake((NSUInteger)total_triplets, 1, 1);
-        NSUInteger maxThreads = g_pipe_sweep_3words.maxTotalThreadsPerThreadgroup;
-        if (maxThreads > total_triplets) maxThreads = (NSUInteger)total_triplets;
-        MTLSize tg = MTLSizeMake(maxThreads, 1, 1);
+        uint64_t w_sq = (uint64_t)num_words * (uint64_t)num_words;
+        if (w_sq > (uint64_t)UINT32_MAX) {
+            free(metas);
+            return -2;
+        }
+        MTLSize grid = MTLSizeMake((NSUInteger)num_words, (NSUInteger)w_sq, 1);
+        NSUInteger tgW = g_pipe_sweep_3words.threadExecutionWidth;
+        if (tgW == 0) tgW = 32;
+        if (tgW > (NSUInteger)num_words) tgW = (NSUInteger)num_words;
+        NSUInteger tgH = g_pipe_sweep_3words.maxTotalThreadsPerThreadgroup / (tgW > 0 ? tgW : 1);
+        if (tgH == 0) tgH = 1;
+        if (tgH > (NSUInteger)w_sq) tgH = (NSUInteger)w_sq;
+        MTLSize tg = MTLSizeMake(tgW, tgH, 1);
 
         [enc dispatchThreads:grid threadsPerThreadgroup:tg];
         [enc endEncoding];

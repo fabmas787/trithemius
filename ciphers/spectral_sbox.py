@@ -10,9 +10,19 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 M = 29
+
+
+def _require_numpy(fn_name: str) -> Any:
+    """Return numpy module or raise a clear ImportError when numpy is unavailable."""
+    if np is None:
+        raise ImportError(f"numpy is required for {fn_name}")
+    return np
 _COPRIME_MOD_28_NONTRIVIAL: Tuple[int, ...] = (3, 5, 9, 11, 13, 15, 17, 19, 23, 25)
 _COPRIME_MOD_28_ALL: Tuple[int, ...] = (1, 3, 5, 9, 11, 13, 15, 17, 19, 23, 25, 27)
 
@@ -20,6 +30,7 @@ _COPRIME_MOD_28_ALL: Tuple[int, ...] = (1, 3, 5, 9, 11, 13, 15, 17, 19, 23, 25, 
 @functools.lru_cache(maxsize=1)
 def _inv_lut_f29() -> np.ndarray:
     """Multiplicative inverse table over GF(29) with 0 -> 0."""
+    _require_numpy("_inv_lut_f29")
     inv = np.zeros(M, dtype=np.int64)
     for x in range(1, M):
         inv[x] = pow(x, M - 2, M)
@@ -29,6 +40,7 @@ def _inv_lut_f29() -> np.ndarray:
 @functools.lru_cache(maxsize=1)
 def _zeta29_matrix() -> np.ndarray:
     """29th roots of unity power table W[k] = exp(2j*pi*k/29) for k in 0..28."""
+    _require_numpy("_zeta29_matrix")
     return np.exp(2j * np.pi * np.arange(M, dtype=np.float64) / M)
 
 
@@ -57,6 +69,7 @@ def generate_power_affine_maps(
     Strictly non-linear, non-inverse power-affine bijections S(x) = u * x^k + a (mod 29).
     By default uses k in {3,5,9,11,13,15,17,19,23,25} -> 10 * 812 = 8,120 disjoint maps.
     """
+    _require_numpy("generate_power_affine_maps")
     exps = _COPRIME_MOD_28_ALL if include_trivial else _COPRIME_MOD_28_NONTRIVIAL
     x = np.arange(M, dtype=np.int64)
     rows: List[np.ndarray] = []
@@ -100,6 +113,7 @@ def mattson_solomon_f29(sbox: Sequence[int]) -> Dict[str, Any]:
     Compute exact univariate polynomial coefficients c_0..c_{28} in F_29[x]
     representing S(x) = sum_{j=0}^{28} c_j * x^j (mod 29) via Mattson-Solomon.
     """
+    _require_numpy("mattson_solomon_f29")
     s = np.asarray([int(v) % M for v in sbox], dtype=np.int64)
     if s.shape != (M,):
         raise ValueError(f"Expected 29-element S-Box, got shape {s.shape}")
@@ -139,6 +153,7 @@ def profile_z29_bijection(sbox: Sequence[int]) -> Dict[str, Any]:
     - p-ary Differential-Linear Connectivity Table DLCT^(29) (arXiv:2609.15445)
     - Univariate F_29[x] polynomial degree and Hermite invariant via Mattson-Solomon
     """
+    _require_numpy("profile_z29_bijection")
     s = np.asarray([int(v) % M for v in sbox], dtype=np.int64)
     if s.shape != (M,) or len(set(s.tolist())) != M:
         raise ValueError("sbox must be a bijection of {0, ..., 28}")
@@ -193,6 +208,7 @@ def profile_z29_bijection(sbox: Sequence[int]) -> Dict[str, Any]:
 
 @functools.lru_cache(maxsize=1)
 def _get_scoring_arrays() -> Tuple[np.ndarray, np.ndarray, List[float], List[float], Any, Any]:
+    _require_numpy("_get_scoring_arrays")
     from ciphers.taxonomy import (
         RUNIC_BIGRAM_NP,
         RUNIC_UNIGRAM_NP,
@@ -249,6 +265,7 @@ def sweep_nonlinear_z29(
     and native/NumPy bigram batch scoring with calibrated Z_crit(N_eff) gating.
     direction='decrypt_sbox' applies S^{-1} (decrypts c = S(p)); 'direct' applies S directly.
     """
+    _require_numpy("sweep_nonlinear_z29")
     if not cipher:
         return {
             "candidates": [],

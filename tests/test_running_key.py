@@ -417,6 +417,23 @@ class TestPhilosophicalCorpusAndLexicon(unittest.TestCase):
         self.assertIsInstance(d_kl, float)
         self.assertTrue(math.isfinite(d_kl))
 
+    def test_scan_reference_directory_no_trial_double_count_when_modes_interleave(self):
+        """Bonferroni trials_N must count each distinct (mode, f_skip) pass once even after score interleaving."""
+        fake_results = [
+            {"mode": "sub", "f_skip": False, "trials_N": 100, "p_value_raw": 1e-4, "score": -2.0, "stage2_metrics": {"z_score": 4.0}, "passed": True},
+            {"mode": "add", "f_skip": False, "trials_N": 100, "p_value_raw": 1e-4, "score": -2.1, "stage2_metrics": {"z_score": 4.0}, "passed": True},
+            {"mode": "sub", "f_skip": False, "trials_N": 100, "p_value_raw": 1e-4, "score": -2.2, "stage2_metrics": {"z_score": 4.0}, "passed": True},
+            {"mode": "add", "f_skip": False, "trials_N": 100, "p_value_raw": 1e-4, "score": -2.3, "stage2_metrics": {"z_score": 4.0}, "passed": True},
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dummy_txt = os.path.join(tmpdir, "ref.txt")
+            with open(dummy_txt, "w", encoding="utf-8") as fh:
+                fh.write("sample reference text\n")
+            with patch("ciphers.running_key.scan_reference_file", return_value=list(fake_results)):
+                res = scan_reference_directory([1, 2, 3], ref_dir=tmpdir, modes=("sub", "add"), f_skips=(False,))
+        self.assertEqual(len(res), 4)
+        self.assertEqual(res[0]["trials_N"], 200)
+
 
 if __name__ == "__main__":
     unittest.main()

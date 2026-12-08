@@ -23,9 +23,19 @@ import subprocess
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 from ciphers.container import _chi2_sf, shannon_entropy_bytes
+
+
+def _require_numpy(fn_name: str) -> Any:
+    """Return numpy module or raise a clear ImportError when numpy is unavailable."""
+    if np is None:
+        raise ImportError(f"numpy is required for {fn_name}")
+    return np
 
 
 class UnsupportedJpegModeError(ValueError):
@@ -45,19 +55,17 @@ _ZIGZAG: Tuple[int, ...] = (
 )
 
 # ITU-T T.81 Annex K.1 standard luminance quantization table (natural 8x8 order)
-_STD_LUMA_QTABLE = np.array(
-    [
-        [16, 11, 10, 16, 24, 40, 51, 61],
-        [12, 12, 14, 19, 26, 58, 60, 55],
-        [14, 13, 16, 24, 40, 57, 69, 56],
-        [14, 17, 22, 29, 51, 87, 80, 62],
-        [18, 22, 37, 56, 68, 109, 103, 77],
-        [24, 35, 55, 64, 81, 104, 113, 92],
-        [49, 64, 78, 87, 103, 121, 120, 101],
-        [72, 92, 95, 98, 112, 100, 103, 99],
-    ],
-    dtype=np.int64,
+_STD_LUMA_QTABLE_ROWS: Tuple[Tuple[int, ...], ...] = (
+    (16, 11, 10, 16, 24, 40, 51, 61),
+    (12, 12, 14, 19, 26, 58, 60, 55),
+    (14, 13, 16, 24, 40, 57, 69, 56),
+    (14, 17, 22, 29, 51, 87, 80, 62),
+    (18, 22, 37, 56, 68, 109, 103, 77),
+    (24, 35, 55, 64, 81, 104, 113, 92),
+    (49, 64, 78, 87, 103, 121, 120, 101),
+    (72, 92, 95, 98, 112, 100, 103, 99),
 )
+_STD_LUMA_QTABLE = np.array(_STD_LUMA_QTABLE_ROWS, dtype=np.int64) if np is not None else _STD_LUMA_QTABLE_ROWS
 
 # ITU-T T.81 Annex K.3 luminance DC Huffman specification
 _STD_DC_LUM_BITS: Tuple[int, ...] = (0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0)
@@ -97,6 +105,7 @@ _NATIVE_TRIED = False
 
 
 def _scale_qtable(quality: int) -> np.ndarray:
+    _require_numpy("_scale_qtable")
     q = max(1, min(100, int(quality)))
     scale = (5000 // q) if q < 50 else (200 - 2 * q)
     scaled = np.floor((_STD_LUMA_QTABLE * scale + 50) / 100).astype(np.int64)
@@ -106,6 +115,7 @@ def _scale_qtable(quality: int) -> np.ndarray:
 @functools.lru_cache(maxsize=1)
 def _dct_basis_1d() -> np.ndarray:
     """Orthonormal 8-point Type-II DCT transform matrix C."""
+    _require_numpy("_dct_basis_1d")
     n = np.arange(8, dtype=np.float64)[None, :]
     k = np.arange(8, dtype=np.float64)[:, None]
     c = np.cos(np.pi * (2.0 * n + 1.0) * k / 16.0)
@@ -116,6 +126,7 @@ def _dct_basis_1d() -> np.ndarray:
 
 def _fdct_2d_blocks(img_u8: np.ndarray, qtable: np.ndarray) -> np.ndarray:
     """Compute quantized 8x8 DCT blocks (nb_h, nb_w, 8, 8) from spatial uint8 luminance."""
+    _require_numpy("_fdct_2d_blocks")
     h, w = img_u8.shape
     nb_h, nb_w = h // 8, w // 8
     trimmed = img_u8[: nb_h * 8, : nb_w * 8].astype(np.float64) - 128.0
@@ -127,6 +138,7 @@ def _fdct_2d_blocks(img_u8: np.ndarray, qtable: np.ndarray) -> np.ndarray:
 
 def _idct_2d_blocks(blocks: np.ndarray, qtable: np.ndarray, height: int, width: int) -> np.ndarray:
     """Reconstruct uint8 spatial luminance g in [0, 255]^(height x width) via exact 2D IDCT."""
+    _require_numpy("_idct_2d_blocks")
     c = _dct_basis_1d()
     deq = blocks.astype(np.float64) * qtable.astype(np.float64)[None, None, :, :]
     spatial = np.einsum("ui,abuv,vj->abij", c, deq, c, optimize=True) + 128.0
@@ -293,6 +305,7 @@ def encode_minimal_baseline_jpeg(
     Can encode from spatial uint8 luma_u8 OR directly from pre-quantized DCT blocks
     (allowing lossless serialization of JSteg / F5 / OutGuess 0.2 DCT fixtures).
     """
+    _require_numpy("encode_minimal_baseline_jpeg")
     qt = np.asarray(qtable, dtype=np.int64) if qtable is not None else _scale_qtable(quality)
     if qt.shape != (8, 8):
         raise ValueError(f"Expected 8x8 quantization table, got {qt.shape}")
@@ -575,6 +588,7 @@ def extract_jpeg_dct_coeffs_pure_python(raw: bytes) -> Dict[str, Any]:
     DQT (8/16-bit), DHT, DRI/RSTm, grayscale and YCbCr (4:4:4, 4:2:2, 4:2:0).
     Explicitly raises UnsupportedJpegModeError for SOF2 progressive or non-baseline frames.
     """
+    _require_numpy("extract_jpeg_dct_coeffs_pure_python")
     n = len(raw)
     if n < 4 or raw[0:2] != b"\xFF\xD8":
         raise ValueError("Input bytes do not begin with JPEG SOI marker (0xFF 0xD8)")
@@ -785,6 +799,7 @@ def extract_jpeg_dct_coeffs(
     Automatically detects SOF2 progressive JPEGs and routes to lazy libjpeg bridge if available,
     otherwise raises UnsupportedJpegModeError cleanly.
     """
+    _require_numpy("extract_jpeg_dct_coeffs")
     raw = _read_jpeg_bytes(filepath_or_bytes)
     if prefer_native:
         native_res = _extract_dct_native(raw)
@@ -819,6 +834,7 @@ def embed_outguess02_simulated(
       of eligible AC coefficients, then restores the first-order AC histogram on remaining
       untouched eligible coefficients via pass-2 counter-flips.
     """
+    _require_numpy("embed_outguess02_simulated")
     out = blocks.copy()
     nb_h, nb_w = out.shape[0], out.shape[1]
 
@@ -908,6 +924,7 @@ def fridrich_outguess02_blockiness(
     - Computes S_0 (clean slope) and S_1 (maximally stegoed calibrated slope) -> beta_hat = (S_0 - S) / (S_0 - S_1)
     - Reports dual-histogram disparity, inter-block AC co-occurrence disparity, and small-image guard.
     """
+    _require_numpy("fridrich_outguess02_blockiness")
     dct = extract_jpeg_dct_coeffs(filepath_or_bytes, prefer_native=prefer_native)
     blocks = dct["blocks"]
     qtable = dct["qtable"]
@@ -989,6 +1006,7 @@ def jpeg_pov_chi2_jsteg(
     Westfeld-Pfitzmann Pairs-of-Values (PoV) chi^2 test on non-zero JPEG AC DCT coefficients.
     Explicitly targets JSteg / OutGuess 0.1 (sequential/uncorrected LSB PoV equalization).
     """
+    _require_numpy("jpeg_pov_chi2_jsteg")
     dct = (
         filepath_or_dct
         if isinstance(filepath_or_dct, dict) and "blocks" in filepath_or_dct
@@ -1045,6 +1063,7 @@ def jpeg_f5_shrinkage_test(
     F5 matrix-encoding shrinkage detector: measures excess AC=0 fraction relative
     to the 4-px-crop calibrated reference cover compressed with the same DQT.
     """
+    _require_numpy("jpeg_f5_shrinkage_test")
     dct = extract_jpeg_dct_coeffs(filepath_or_bytes, prefer_native=prefer_native)
     blocks = dct["blocks"]
     qtable = dct["qtable"]
@@ -1249,6 +1268,7 @@ def detect_incompatible_jpeg_blocks(
     """
     Levecque-Butora-Bas (2402.13660v2) QF100 Incompatible JPEG Block Steganalysis.
     """
+    _require_numpy("detect_incompatible_jpeg_blocks")
     import math
 
     info = extract_jpeg_dct_coeffs(filepath_or_bytes, prefer_native=prefer_native)

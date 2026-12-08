@@ -55,6 +55,7 @@ def _init_ane_session():
         if _ANE_INITIALIZED:
             return
         try:
+            os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
             import onnxruntime as ort
             from tokenizers import Tokenizer
 

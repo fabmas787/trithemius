@@ -20,16 +20,23 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 M = 29
 
 
 @functools.lru_cache(maxsize=1)
-def _get_scorers() -> Tuple[np.ndarray, np.ndarray, Any]:
-    from ciphers.taxonomy import RUNIC_BIGRAM_NP, RUNIC_UNIGRAM_NP, score_composite_runes
+def _get_scorers() -> Tuple[Any, Any, Any]:
+    from ciphers.taxonomy import RUNIC_BIGRAM_LOGP, RUNIC_UNIGRAM_LOGP, score_composite_runes
 
-    return RUNIC_UNIGRAM_NP, RUNIC_BIGRAM_NP, score_composite_runes
+    if np is not None:
+        from ciphers.taxonomy import RUNIC_BIGRAM_NP, RUNIC_UNIGRAM_NP
+
+        return RUNIC_UNIGRAM_NP, RUNIC_BIGRAM_NP, score_composite_runes
+    return RUNIC_UNIGRAM_LOGP, RUNIC_BIGRAM_LOGP, score_composite_runes
 
 
 def _as_indices(runes: Union[str, Sequence[int]]) -> Tuple[List[int], Optional[str]]:
@@ -330,12 +337,13 @@ def sweep_2d_routes_z29(
                     base_widths.append(lw)
     eff_widths = [w for w in dict.fromkeys(base_widths) if 2 <= w < n]
 
-    u_np, b_np, score_composite_runes = _get_scorers()
-    seq_arr = np.asarray(seq, dtype=np.int64)
-    shifts = np.arange(M, dtype=np.int64)[:, None]
+    u_tab, b_tab, score_composite_runes = _get_scorers()
+    use_np = np is not None
+    seq_arr = np.asarray(seq, dtype=np.int64) if use_np else None
+    shifts = np.arange(M, dtype=np.int64)[:, None] if use_np else None
 
     # Collect unique permutations (both direct readout and inverse writeout)
-    seen_perms: set[bytes] = set()
+    seen_perms: set[Any] = set()
     named_perms: List[Tuple[str, List[int]]] = []
     for w in eff_widths:
         h = math.ceil(n / w)
@@ -346,9 +354,9 @@ def sweep_2d_routes_z29(
             )
         for name, perm in base_routes:
             for suffix, p_cand in (("", perm), ("_inv", _invert_perm(perm))):
-                key_b = np.asarray(p_cand, dtype=np.int32).tobytes()
-                if key_b not in seen_perms:
-                    seen_perms.add(key_b)
+                key_obj = np.asarray(p_cand, dtype=np.int32).tobytes() if use_np else tuple(p_cand)
+                if key_obj not in seen_perms:
+                    seen_perms.add(key_obj)
                     named_perms.append((f"{name}{suffix}", p_cand))
 
     n_tested = 0
@@ -370,30 +378,68 @@ def sweep_2d_routes_z29(
                 except Exception:
                     pass
 
-        cand = seq_arr[perm]
-        if not downstream_caesar:
-            n_tested += 1
-            fast = float(0.30 * u_np[cand].mean() + 0.70 * b_np[cand[:-1], cand[1:]].mean())
-            candidates.append({"method": name, "shift": 0, "atbash": False, "fast_score": fast, "dec_indices": cand.tolist()})
+        if use_np and seq_arr is not None:
+            cand = seq_arr[perm]
+            if not downstream_caesar:
+                n_tested += 1
+                fast = float(0.30 * u_tab[cand].mean() + 0.70 * b_tab[cand[:-1], cand[1:]].mean())
+                candidates.append({"method": name, "shift": 0, "atbash": False, "fast_score": fast, "dec_indices": cand.tolist()})
+            else:
+                # 29 shifts + 29 Atbash-then-shift in vectorized NumPy
+                sub_vars = (cand[None, :] - shifts) % M
+                atb_vars = ((28 - cand)[None, :] - shifts) % M
+                all_vars = np.concatenate([sub_vars, atb_vars], axis=0)
+                n_tested += len(all_vars)
+                sc_vec = 0.30 * u_tab[all_vars].mean(axis=1) + 0.70 * b_tab[all_vars[:, :-1], all_vars[:, 1:]].mean(axis=1)
+                best_i = int(np.argmax(sc_vec))
+                is_atb = best_i >= M
+                sh = best_i - M if is_atb else best_i
+                candidates.append(
+                    {
+                        "method": name,
+                        "shift": int(sh),
+                        "atbash": is_atb,
+                        "fast_score": float(sc_vec[best_i]),
+                        "dec_indices": all_vars[best_i].tolist(),
+                    }
+                )
         else:
-            # 29 shifts + 29 Atbash-then-shift in vectorized NumPy
-            sub_vars = (cand[None, :] - shifts) % M
-            atb_vars = ((28 - cand)[None, :] - shifts) % M
-            all_vars = np.concatenate([sub_vars, atb_vars], axis=0)
-            n_tested += len(all_vars)
-            sc_vec = 0.30 * u_np[all_vars].mean(axis=1) + 0.70 * b_np[all_vars[:, :-1], all_vars[:, 1:]].mean(axis=1)
-            best_i = int(np.argmax(sc_vec))
-            is_atb = best_i >= M
-            sh = best_i - M if is_atb else best_i
-            candidates.append(
-                {
-                    "method": name,
-                    "shift": int(sh),
-                    "atbash": is_atb,
-                    "fast_score": float(sc_vec[best_i]),
-                    "dec_indices": all_vars[best_i].tolist(),
-                }
-            )
+            cand_list = [seq[p] for p in perm]
+            n_c = len(cand_list)
+            denom_b = max(1, n_c - 1)
+            if not downstream_caesar:
+                n_tested += 1
+                u_m = sum(u_tab[x] for x in cand_list) / n_c
+                b_m = sum(b_tab[cand_list[k]][cand_list[k + 1]] for k in range(n_c - 1)) / denom_b if n_c > 1 else 0.0
+                fast = float(0.30 * u_m + 0.70 * b_m)
+                candidates.append({"method": name, "shift": 0, "atbash": False, "fast_score": fast, "dec_indices": cand_list})
+            else:
+                best_fast = -1e18
+                best_sh = 0
+                best_atb = False
+                best_vec = cand_list
+                for is_atb in (False, True):
+                    base_seq = [28 - x for x in cand_list] if is_atb else cand_list
+                    for sh in range(M):
+                        n_tested += 1
+                        vec = [(x - sh) % M for x in base_seq]
+                        u_m = sum(u_tab[x] for x in vec) / n_c
+                        b_m = sum(b_tab[vec[k]][vec[k + 1]] for k in range(n_c - 1)) / denom_b if n_c > 1 else 0.0
+                        sc_val = float(0.30 * u_m + 0.70 * b_m)
+                        if sc_val > best_fast:
+                            best_fast = sc_val
+                            best_sh = sh
+                            best_atb = is_atb
+                            best_vec = vec
+                candidates.append(
+                    {
+                        "method": name,
+                        "shift": best_sh,
+                        "atbash": best_atb,
+                        "fast_score": best_fast,
+                        "dec_indices": best_vec,
+                    }
+                )
 
     candidates.sort(key=lambda item: -item["fast_score"])
     shortlist = candidates[: max(top_k * 3, 20)]

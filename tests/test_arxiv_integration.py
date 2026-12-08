@@ -125,6 +125,53 @@ class TestArxivIntegration(unittest.TestCase):
         self.assertIn("Calibrated Controls: gap=", ora_txt)
         self.assertIn("exceeds_ceiling=", ora_txt)
 
+    def test_glm_reranking_top_k_1_tier2_winner_and_fdr_read_only(self) -> None:
+        import sqlite3
+        from ciphers.agrippa import INDEX_BY_RUNE, index_to_rune, latin_to_rune
+
+        plain = (
+            "WELCOME PILGRIMS WE MUST FIND THE DIVINITY WITHIN AND SEEK TRUTH IN LIGHT "
+            "BEWARE FALSE PATHS ALWAYS TEST EVERY HYPOTHESIS WITH STRICT PROOF AND WISDOM "
+            "BELIEVE NOTHING EXCEPT WHAT YOU KNOW TO BE TRUE FROM DIRECT EXPERIENCE"
+        )
+        p_idx = [INDEX_BY_RUNE[ch] for ch in latin_to_rune(plain) if ch in INDEX_BY_RUNE]
+        non_dict_key = [3, 17, 11]
+        ct_runes = "".join(
+            index_to_rune((p_idx[i] + non_dict_key[i % len(non_dict_key)]) % 29)
+            for i in range(len(p_idx))
+        )
+
+        res = crack_liber_primus(
+            ct_runes,
+            page_id="test_tier2_top1",
+            top_k=1,
+            crib_limit=0,
+            seed=3301,
+            use_metal=False,
+            use_ane=False,
+            use_glm=True,
+            use_donation_fdr=False,
+        )
+        winner = res["winner"]
+        self.assertIsNotNone(winner)
+        self.assertEqual(len(res["top_candidates"]), 1)
+        self.assertEqual(winner["tier"], 2)
+        self.assertIn("glm_score", winner)
+        self.assertIn("glm_coherent", winner)
+        self.assertIn("blended_score", winner)
+        self.assertTrue(winner["glm_coherent"])
+        self.assertGreater(winner["score"], -2.75)
+
+        # Ensure use_donation_fdr=False wrote zero rows to online_e_stream
+        db_path = os.environ["TRITHEMIUS_LEDGER_DB"]
+        if os.path.exists(db_path):
+            conn = sqlite3.connect(db_path)
+            try:
+                cnt = conn.execute("SELECT COUNT(*) FROM online_e_stream").fetchone()[0]
+                self.assertEqual(cnt, 0)
+            finally:
+                conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

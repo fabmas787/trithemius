@@ -144,22 +144,113 @@ def _subpackets(b: bytes):
         i += l
 
 
+def _parse_sig_body(body: bytes) -> Optional[Dict[str, Any]]:
+    """Parse a v4 Tag-2 signature packet body, returning None if malformed."""
+    if len(body) < 10 or body[0] != 4:
+        return None
+    sigtype = body[1]
+    pub = body[2]
+    hash_id = body[3]
+    hl = int.from_bytes(body[4:6], "big")
+    if 6 + hl + 2 > len(body):
+        return None
+    hashed = body[6:6 + hl]
+    j = 6 + hl
+    ul = int.from_bytes(body[j:j + 2], "big")
+    if j + 2 + ul + 4 > len(body):
+        return None
+    unhashed = body[j + 2:j + 2 + ul]
+    k = j + 2 + ul
+    left16 = body[k:k + 2]
+    s, _ = _mpi(body, k + 2)
+    return {
+        "sigtype": sigtype,
+        "pub": pub,
+        "hash": hash_id,
+        "hashed": hashed,
+        "unhashed": unhashed,
+        "left16": left16,
+        "sig": s,
+    }
+
+
+def _sig_issuer_id16(sig: Dict[str, Any]) -> Optional[str]:
+    """Extract the 16-hex-char issuer key ID from a parsed v4 signature packet."""
+    issuer: Optional[str] = None
+    for t, v in list(_subpackets(sig["hashed"])) + list(_subpackets(sig["unhashed"])):
+        if t == 33 and len(v) == 21:  # Issuer Fingerprint subpacket (v4)
+            issuer = v[1:].hex().upper()[-16:]
+        elif t == 16 and issuer is None and len(v) == 8:  # Issuer Key ID subpacket
+            issuer = v.hex().upper()
+    return issuer
+
+
 def parse_keys(block: str) -> Tuple[Dict[str, Dict[str, Any]], Optional[str]]:
     """
     Parse an ASCII-armored public key block.
-    Returns (keys_by_id16, primary_fingerprint) for every v4 RSA key packet.
+    Returns (keys_by_id16, primary_fingerprint) for every v4 RSA key packet,
+    validating RFC 4880 0x18 subkey binding signatures on tag-14 subkeys.
     """
     keys: Dict[str, Dict[str, Any]] = {}
     primary: Optional[str] = None
+    primary_body: Optional[bytes] = None
+    primary_key: Optional[Dict[str, Any]] = None
+    primary_id16: Optional[str] = None
+    current_subkey_id16: Optional[str] = None
+    current_subkey_body: Optional[bytes] = None
+
     for t, body in _packets(dearmor(block)):
         if t in (6, 14) and len(body) > 6 and body[0] == 4 and body[5] == 1:
             n, i = _mpi(body, 6)
             e, _ = _mpi(body, i)
             fp = hashlib.sha1(b"\x99" + len(body).to_bytes(2, "big") + body).hexdigest().upper()
-            if t == 6 and primary is None:
-                primary = fp
             key_id16 = fp[-16:]
-            keys[key_id16] = {"fp": fp, "n": n, "e": e, "primary": (t == 6)}
+            entry = {"fp": fp, "n": n, "e": e, "primary": (t == 6), "binding_ok": (t == 6)}
+            keys[key_id16] = entry
+            if t == 6:
+                if primary is None:
+                    primary = fp
+                    primary_body = body
+                    primary_key = entry
+                    primary_id16 = key_id16
+                current_subkey_id16 = None
+                current_subkey_body = None
+            else:
+                current_subkey_id16 = key_id16
+                current_subkey_body = body
+        elif (
+            t == 2
+            and primary_key is not None
+            and primary_body is not None
+            and current_subkey_id16 is not None
+            and current_subkey_body is not None
+        ):
+            b_sig = _parse_sig_body(body)
+            if (
+                b_sig is not None
+                and b_sig["sigtype"] == 0x18
+                and b_sig["pub"] == 1
+                and b_sig["hash"] in _HASHES
+            ):
+                b_issuer = _sig_issuer_id16(b_sig)
+                if b_issuer is None or b_issuer == primary_id16:
+                    bind_data = (
+                        b"\x99" + len(primary_body).to_bytes(2, "big") + primary_body
+                        + b"\x99" + len(current_subkey_body).to_bytes(2, "big") + current_subkey_body
+                    )
+                    trailer = (
+                        bytes([4, b_sig["sigtype"], b_sig["pub"], b_sig["hash"]])
+                        + len(b_sig["hashed"]).to_bytes(2, "big")
+                        + b_sig["hashed"]
+                        + b"\x04\xff"
+                        + (6 + len(b_sig["hashed"])).to_bytes(4, "big")
+                    )
+                    digest = hashlib.new(_HASHES[b_sig["hash"]][0], bind_data + trailer).digest()
+                    if digest[:2] == b_sig["left16"] and _rsa_pkcs1_ok(b_sig["sig"], primary_key, b_sig["hash"], digest):
+                        keys[current_subkey_id16]["binding_ok"] = True
+        elif t in (13, 17):
+            current_subkey_id16 = None
+            current_subkey_body = None
     return keys, primary
 
 
@@ -167,28 +258,12 @@ def parse_signature(block: str) -> Dict[str, Any]:
     """Extract and parse the first v4 signature packet from an ASCII-armored signature block."""
     for t, body in _packets(dearmor(block)):
         if t == 2:
-            if body[0] != 4:
+            if len(body) < 10 or body[0] != 4:
                 raise ValueError("only v4 signatures are supported")
-            sigtype = body[1]
-            pub = body[2]
-            hash_id = body[3]
-            hl = int.from_bytes(body[4:6], "big")
-            hashed = body[6:6 + hl]
-            j = 6 + hl
-            ul = int.from_bytes(body[j:j + 2], "big")
-            unhashed = body[j + 2:j + 2 + ul]
-            k = j + 2 + ul
-            left16 = body[k:k + 2]
-            s, _ = _mpi(body, k + 2)
-            return {
-                "sigtype": sigtype,
-                "pub": pub,
-                "hash": hash_id,
-                "hashed": hashed,
-                "unhashed": unhashed,
-                "left16": left16,
-                "sig": s,
-            }
+            parsed = _parse_sig_body(body)
+            if parsed is None:
+                raise ValueError("malformed v4 signature packet")
+            return parsed
     raise ValueError("no signature packet found")
 
 
@@ -285,12 +360,13 @@ def _verify(sig: Dict[str, Any], data: bytes, pubkey_block: str, pinned_fp: Opti
     if res["weak_hash"]:
         res["reasons"].append("SHA-1 signature: collision-weak hash, acceptable only for historical messages")
 
-    if not key["primary"]:
-        res["reasons"].append("signed by a subkey: binding signature not verified")
+    key_trusted = bool(key["primary"] or key.get("binding_ok", False))
+    if not key["primary"] and not key_trusted:
+        res["reasons"].append("signed by a subkey: binding signature missing or invalid")
 
     if pinned_fp is not None:
         clean_pinned = pinned_fp.replace(" ", "").upper()
-        res["authentic"] = bool(res["valid_signature"] and primary == clean_pinned)
+        res["authentic"] = bool(res["valid_signature"] and key_trusted and primary == clean_pinned)
         if primary != clean_pinned:
             res["reasons"].append("key block primary fingerprint differs from the pinned fingerprint")
 

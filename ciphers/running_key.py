@@ -715,11 +715,12 @@ def scan_reference_directory(
         )
         if file_results:
             # Accumulate unique trials evaluated across this file's scans
-            cumulative_trials += sum(
-                c.get("trials_N", 0)
-                for idx_c, c in enumerate(file_results)
-                if idx_c == 0 or (c.get("mode"), c.get("f_skip")) != (file_results[idx_c - 1].get("mode"), file_results[idx_c - 1].get("f_skip"))
-            )
+            seen_passes = set()
+            for c in file_results:
+                pk = (c.get("mode"), c.get("f_skip"))
+                if pk not in seen_passes:
+                    seen_passes.add(pk)
+                    cumulative_trials += int(c.get("trials_N", 0) or 0)
             all_candidates.extend(file_results)
 
     if cumulative_trials > 0:

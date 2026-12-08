@@ -11,9 +11,19 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 M = 29
+
+
+def _require_numpy(fn_name: str) -> Any:
+    """Return numpy module or raise a clear ImportError when numpy is unavailable."""
+    if np is None:
+        raise ImportError(f"numpy is required for {fn_name}")
+    return np
 
 
 @functools.lru_cache(maxsize=8)
@@ -25,6 +35,7 @@ def projective_rows_f29(dim: int) -> np.ndarray:
     - dim=3: 871 vectors
     - dim=4: 25,260 vectors
     """
+    _require_numpy("projective_rows_f29")
     if dim < 1:
         raise ValueError("dim must be >= 1")
     rows: List[Tuple[int, ...]] = []
@@ -38,6 +49,7 @@ def projective_rows_f29(dim: int) -> np.ndarray:
 
 def f29_matrix_det_inv(mat: Sequence[Sequence[int]]) -> Tuple[int, Optional[np.ndarray]]:
     """Compute exact determinant mod 29 and Gauss-Jordan inverse over GF(29) if invertible."""
+    _require_numpy("f29_matrix_det_inv")
     from ciphers.taxonomy import mod_inverse_gf29
 
     d = len(mat)
@@ -103,6 +115,7 @@ def _rank_f29(rows: Sequence[Sequence[int]], dim: int) -> int:
 
 @functools.lru_cache(maxsize=1)
 def _get_scoring_tables() -> Tuple[np.ndarray, np.ndarray]:
+    _require_numpy("_get_scoring_tables")
     from ciphers.taxonomy import RUNIC_BIGRAM_LOGP, RUNIC_UNIGRAM_LOGP
 
     return (
@@ -184,6 +197,7 @@ def sweep_hill_ciphertext_only(
     Stage 2: Recover scalar lambda in 1..28 and shift v in 0..28 on top projective rows.
     Stage 3: Directed bigram graph assembly into invertible K^{-1} in GL_dim(F_29).
     """
+    _require_numpy("sweep_hill_ciphertext_only")
     from ciphers.taxonomy import score_composite_runes
 
     n = len(cipher)
@@ -330,6 +344,7 @@ def solve_hill_known_plaintext(
     Known-plaintext solver for Hill (C = K*P mod 29) and Affine Hill (C = K*P + v mod 29)
     via exact Gaussian elimination over GF(29).
     """
+    _require_numpy("solve_hill_known_plaintext")
     n_c = len(cipher)
     n_p = len(crib)
     min_blocks = (dim + 1) if allow_affine else dim

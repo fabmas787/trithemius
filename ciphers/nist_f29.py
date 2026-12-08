@@ -15,7 +15,10 @@ import random
 import threading
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 M = 29
 
@@ -275,11 +278,22 @@ def nist_binary_overlay_suite(data: bytes) -> Dict[str, Any]:
     if n < 1000:
         results["tests"]["spectral_dft"] = {"status": "INSUFFICIENT_BITS", "min_bits": 1000}
     else:
-        arr = np.where(np.asarray(bits, dtype=np.float64) > 0.5, 1.0, -1.0)
-        mag = np.abs(np.fft.rfft(arr)[1 : n // 2 + 1])
         t_thresh = math.sqrt(math.log(1.0 / 0.05) * n)
         n0 = 0.95 * n / 2.0
-        n1 = float((mag < t_thresh).sum())
+        if np is not None:
+            arr = np.where(np.asarray(bits, dtype=np.float64) > 0.5, 1.0, -1.0)
+            mag = np.abs(np.fft.rfft(arr)[1 : n // 2 + 1])
+            n1 = float((mag < t_thresh).sum())
+        else:
+            arr_py = [1.0 if float(b) > 0.5 else -1.0 for b in bits]
+            half_n = n // 2
+            n1 = 0.0
+            for k_bin in range(1, half_n + 1):
+                omega = 2.0 * math.pi * k_bin / float(n)
+                re = sum(val * math.cos(omega * t) for t, val in enumerate(arr_py))
+                im = -sum(val * math.sin(omega * t) for t, val in enumerate(arr_py))
+                if math.hypot(re, im) < t_thresh:
+                    n1 += 1.0
         d_stat = (n1 - n0) / math.sqrt(n * 0.95 * 0.05 / 4.0)
         results["tests"]["spectral_dft"] = {
             "status": "OK",
@@ -433,22 +447,49 @@ def f29_spectral_blue_noise_test(
     rho1 = max(-0.92, min(0.92, (M * d1 - 1.0) / (M - 1)))
 
     # Frequencies 1..n//2 (excluding DC=0)
-    k_bins = np.arange(1, n // 2 + 1, dtype=np.float64)
-    omegas = 2.0 * np.pi * k_bins / float(n)
-    raw_psd = (1.0 - rho1 * rho1) / (1.0 - 2.0 * rho1 * np.cos(omegas) + rho1 * rho1)
-    s_null = raw_psd / float(raw_psd.mean())
+    half_n = n // 2
+    if np is not None:
+        k_bins = np.arange(1, half_n + 1, dtype=np.float64)
+        omegas = 2.0 * np.pi * k_bins / float(n)
+        raw_psd = (1.0 - rho1 * rho1) / (1.0 - 2.0 * rho1 * np.cos(omegas) + rho1 * rho1)
+        s_null = raw_psd / float(raw_psd.mean())
 
-    def _whitened_peak_ratio(arr_list: Sequence[int]) -> Tuple[float, int]:
-        arr = np.asarray(arr_list, dtype=np.int64)
-        # 29 indicator rows (29, N) centered around marginal means
-        ind = np.zeros((M, n), dtype=np.float64)
-        ind[arr, np.arange(n)] = 1.0
-        ind -= ind.mean(axis=1, keepdims=True)
-        fft_pow = np.sum(np.abs(np.fft.rfft(ind, axis=1)[:, 1 : n // 2 + 1]) ** 2, axis=0)
-        whitened = fft_pow / s_null
-        max_idx = int(np.argmax(whitened))
-        peak_ratio = float(whitened[max_idx]) / max(1e-12, float(whitened.mean()))
-        return peak_ratio, max_idx + 1
+        def _whitened_peak_ratio(arr_list: Sequence[int]) -> Tuple[float, int]:
+            arr = np.asarray(arr_list, dtype=np.int64)
+            # 29 indicator rows (29, N) centered around marginal means
+            ind = np.zeros((M, n), dtype=np.float64)
+            ind[arr, np.arange(n)] = 1.0
+            ind -= ind.mean(axis=1, keepdims=True)
+            fft_pow = np.sum(np.abs(np.fft.rfft(ind, axis=1)[:, 1 : half_n + 1]) ** 2, axis=0)
+            whitened = fft_pow / s_null
+            max_idx = int(np.argmax(whitened))
+            peak_ratio = float(whitened[max_idx]) / max(1e-12, float(whitened.mean()))
+            return peak_ratio, max_idx + 1
+    else:
+        raw_psd_py = [
+            (1.0 - rho1 * rho1) / (1.0 - 2.0 * rho1 * math.cos(2.0 * math.pi * k_bin / float(n)) + rho1 * rho1)
+            for k_bin in range(1, half_n + 1)
+        ]
+        psd_mean = sum(raw_psd_py) / len(raw_psd_py)
+        s_null_py = [v / psd_mean for v in raw_psd_py]
+
+        def _whitened_peak_ratio(arr_list: Sequence[int]) -> Tuple[float, int]:
+            whitened: List[float] = []
+            for idx_k in range(half_n):
+                omega = 2.0 * math.pi * (idx_k + 1) / float(n)
+                re = [0.0] * M
+                im = [0.0] * M
+                for t, sym in enumerate(arr_list):
+                    theta = omega * t
+                    s_idx = int(sym) % M
+                    re[s_idx] += math.cos(theta)
+                    im[s_idx] -= math.sin(theta)
+                pow_k = sum(re[a] * re[a] + im[a] * im[a] for a in range(M))
+                whitened.append(pow_k / s_null_py[idx_k])
+            max_idx = max(range(len(whitened)), key=lambda i: whitened[i])
+            w_mean = sum(whitened) / len(whitened)
+            peak_ratio = float(whitened[max_idx]) / max(1e-12, float(w_mean))
+            return peak_ratio, max_idx + 1
 
     obs_peak, peak_bin = _whitened_peak_ratio(seq)
     dominant_period = round(n / peak_bin, 3) if peak_bin > 0 else 0.0

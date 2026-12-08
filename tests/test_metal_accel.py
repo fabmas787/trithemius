@@ -314,6 +314,19 @@ class TestSolverHardwareIntegration(unittest.TestCase):
         self.assertIsInstance(res["top_candidates"], list)
         self.assertGreater(len(res["top_candidates"]), 0)
 
+    def test_metal_sweep_3words_above_32bit_grid_and_packed_stride(self):
+        """Verify 2D grid sweep handles num_words >= 1626 (> 2^32 triplets) and packed triplet stride."""
+        from ciphers.metal_accel import is_metal_available, metal_sweep_3words
+
+        if not is_metal_available():
+            self.skipTest("Metal GPU not available on host")
+        t_table = [[-5.0] * 29]
+        t_table[0][0] = -0.1
+        words = [(f"w{k}", [1]) for k in range(1625)] + [("TARGET", [0])]
+        res = metal_sweep_3words(t_table, words, period=1, threshold=-0.5, max_hits=10)
+        self.assertEqual(len(res), 10)
+        self.assertTrue(all(w1 == "TARGET" for w1, _, _, _ in res), f"Corrupted 3-word hits: {res}")
+
 
 if __name__ == "__main__":
     unittest.main()

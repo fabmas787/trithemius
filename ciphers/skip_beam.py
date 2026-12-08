@@ -16,8 +16,6 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from ciphers.interrupter import InterrupterConfig
-
 M = 29
 
 
@@ -392,16 +390,6 @@ def _apply_fst_rule(
     """Apply a single deterministic FST key-scheduler rule across ciphertext c_list."""
     if rule.trigger == "fehu_pt" and rule.pass_through:
         return _apply_fehu_passthrough_beam(c_list, k_list, rule, mode)
-
-    # Reuse canonical InterrupterConfig when rule matches its pure pause/reset semantics.
-    if rule.trigger == "fehu_ct" and rule.action in ("pause", "reset") and mode == "sub" and rule.affine_a == 1 and rule.affine_b == 0:
-        _ = InterrupterConfig(
-            interrupt_indices={0},
-            pause_on_interrupt=(rule.action == "pause"),
-            reset_on_interrupt=(rule.action == "reset"),
-            offset_step=rule.offset_step,
-            pass_through=rule.pass_through,
-        )
 
     k_len = len(k_list)
     k_ptr = 0

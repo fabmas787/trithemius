@@ -18,7 +18,10 @@ import math
 import sys
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 from ciphers.agrippa import decode_runes, index_to_rune
 from ciphers.lexicon import word_to_rune_indices
@@ -29,6 +32,13 @@ from ciphers.native_accel import (
 )
 
 M = 29
+
+
+def _require_numpy(fn_name: str) -> Any:
+    """Return numpy module or raise a clear ImportError when numpy is unavailable."""
+    if np is None:
+        raise ImportError(f"numpy is required for {fn_name}")
+    return np
 
 
 def _is_cancelled(cancel_event: Any) -> bool:
@@ -42,6 +52,7 @@ def _get_logp_arrays(
     trigram_logp: Optional[Any] = None,
 ) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]:
     """Normalize unigram (29,), bigram (29, 29), and optional trigram (29, 29, 29) tables."""
+    _require_numpy("_get_logp_arrays")
     tax_mod = sys.modules.get("ciphers.taxonomy")
     if tax_mod is None and (unigram_logp is None or bigram_logp is None):
         try:
@@ -265,6 +276,7 @@ def solve_stream_selective_fskip(
     Uses batched NumPy/C99 prefiltering so large max_offset values (200..4000) stay fast,
     while always running exact DP on offsets 0..min(60, max_offset) plus top prefiltered offsets.
     """
+    _require_numpy("solve_stream_selective_fskip")
     n = len(indices)
     if n == 0 or len(stream) < n or max_offset < 0:
         return []
@@ -358,6 +370,7 @@ def sweep_autokey_z29(
     grouped by primer length L, batch-scored with native_score_z29_batch and re-ranked
     with score_fn on top survivors.
     """
+    _require_numpy("sweep_autokey_z29")
     n = len(indices)
     if n < 2 or not primer_words:
         return []
@@ -518,6 +531,7 @@ def sweep_transposition_z29(
     Sweep Columnar transposition (exhaustive w=2..7 + keyword-ordered w=8..12),
     Rail-Fence (r=2..12 across phase offsets), and global/block/word-segment reversals.
     """
+    _require_numpy("sweep_transposition_z29")
     n = len(indices)
     if n < 4:
         return []
@@ -751,6 +765,7 @@ def solve_masc_z29(
     Test keyword-derived monoalphabetic substitution alphabets (forward/reversed, tier=1),
     plus NumPy-accelerated simulated annealing over 29-symbol permutations (tier=2).
     """
+    _require_numpy("solve_masc_z29")
     n = len(indices)
     if n < 2:
         return []
@@ -964,6 +979,7 @@ def sweep_progressive_and_word_reset_z29(
     - Trithemius progressive shifts per-block: K_i = (k_{i % L} + (i // L) * d) % 29, d in 1..28
     - Word-Reset and Word-Step on word_bounds in Vigenère (sub) and Beaufort (beaufort).
     """
+    _require_numpy("sweep_progressive_and_word_reset_z29")
     n = len(indices)
     if n < 2 or not word_list:
         return []
