@@ -157,6 +157,44 @@ class TestGLMAndSegmentation(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
 
+    def test_numpy_none_subprocess_optional_modules_and_fallbacks(self) -> None:
+        code = "\n".join([
+            "import sys",
+            "sys.modules['numpy'] = None",
+            "import ciphers.transposition_2d as t2d",
+            "import ciphers.nist_f29 as nf29",
+            "import ciphers.stego_dct as sdct",
+            "import ciphers.hill29 as h29",
+            "import ciphers.spectral_sbox as sb",
+            "import ciphers.solvers_ext as sext",
+            "assert t2d.np is None and nf29.np is None and sdct.np is None",
+            "assert h29.np is None and sb.np is None and sext.np is None",
+            "r_text = sdct.extract_text_stego_channels(b'alpha  \\nbeta\\t\\n')",
+            "assert r_text['trailing_ws_lines'] == 2",
+            "r_2d = t2d.sweep_2d_routes_z29([i % 29 for i in range(40)], top_k=2)",
+            "assert len(r_2d['candidates']) <= 2",
+            "r_blue = nf29.f29_spectral_blue_noise_test([i % 29 for i in range(48)], n_perm=10)",
+            "assert r_blue['status'] == 'OK'",
+            "for fn, args in (",
+            "    (h29.projective_rows_f29, (2,)),",
+            "    (sb.sweep_nonlinear_z29, ([1, 2, 3, 4],)),",
+            "    (sext.sweep_autokey_z29, ([1, 2, 3, 4], ['A'], lambda x: 0.0)),",
+            "):",
+            "    try:",
+            "        fn(*args)",
+            "        raise AssertionError(f'Expected ImportError for {fn}')",
+            "    except ImportError:",
+            "        pass",
+        ])
+        proc = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=str(Path(__file__).resolve().parent.parent),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

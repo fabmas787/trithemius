@@ -227,13 +227,33 @@ class TrithemiusApp(App):
             self.live_candidates.clear()
             self.current_candidate_count = 0
 
+    def _safe_call_from_thread(self, fn: Any, *args: Any, **kwargs: Any) -> None:
+        """Invoke a UI callback safely from a background worker while the app is running."""
+        if not self.is_running:
+            return
+        try:
+            self.call_from_thread(fn, *args, **kwargs)
+        except RuntimeError:
+            pass
+
+    def _reset_solver_view(self, lb_title: str, sort_by_z: bool = False) -> None:
+        """Reset solver leaderboard UI and backing state safely on the Textual main thread."""
+        self.leaderboard_sort_by_z = sort_by_z
+        self.query_one("#leaderboard_title", Label).update(lb_title)
+        self.action_show_solver()
+        self.query_one("#calc_trace", RichLog).clear()
+        self.query_one("#leaderboard", DataTable).clear()
+        self.active_candidates_map.clear()
+        self.live_candidates.clear()
+        self.current_candidate_count = 0
+
     # -------------------------------------------------------------------------
     # Telemetry Event Handlers (Called safely via call_from_thread)
     # -------------------------------------------------------------------------
 
     def _handle_telemetry(self, event: TelemetryEvent) -> None:
         """Thread-safe telemetry bridge routing events from cipher solvers to UI."""
-        self.call_from_thread(self._apply_telemetry_event, event)
+        self._safe_call_from_thread(self._apply_telemetry_event, event)
 
     def _apply_telemetry_event(self, event: TelemetryEvent) -> None:
         if isinstance(event, PhaseEvent):
@@ -450,21 +470,13 @@ class TrithemiusApp(App):
             solver_cmds = ("/crack", "/running-key-scan", "/key-sweep", "/keysweep")
 
             if cmd_name in solver_cmds and args and validate_solver_command(command) is None:
-                self.leaderboard_sort_by_z = any(a.lower() in ("--zlead", "--z-lead") for a in args)
+                sort_by_z = any(a.lower() in ("--zlead", "--z-lead") for a in args)
                 lb_title = (
                     "[bold cyan]Live Decryption Leaderboard (Z-Score)[/]"
-                    if self.leaderboard_sort_by_z
+                    if sort_by_z
                     else "[bold cyan]Live Decryption Leaderboard[/]"
                 )
-                self.call_from_thread(
-                    lambda t=lb_title: self.query_one("#leaderboard_title", Label).update(t)
-                )
-                self.call_from_thread(self.action_show_solver)
-                self.call_from_thread(lambda: self.query_one("#calc_trace", RichLog).clear())
-                self.call_from_thread(lambda: self.query_one("#leaderboard", DataTable).clear())
-                self.active_candidates_map.clear()
-                self.live_candidates.clear()
-                self.current_candidate_count = 0
+                self._safe_call_from_thread(self._reset_solver_view, lb_title, sort_by_z)
 
                 with redirect_stdout(out_stream), redirect_stderr(err_stream):
                     res = dispatch_repl_command(
@@ -476,15 +488,15 @@ class TrithemiusApp(App):
                 out_stream.flush()
                 err_stream.flush()
                 if res is None:
-                    self.call_from_thread(self.action_show_console)
+                    self._safe_call_from_thread(self.action_show_console)
                 elif cmd_name == "/crack":
-                    self.call_from_thread(self._display_crack_summary, res)
+                    self._safe_call_from_thread(self._display_crack_summary, res)
                 elif cmd_name in ("/key-sweep", "/keysweep"):
-                    self.call_from_thread(self._display_key_sweep_summary, res)
+                    self._safe_call_from_thread(self._display_key_sweep_summary, res)
                 else:
-                    self.call_from_thread(self._display_running_key_summary, res)
+                    self._safe_call_from_thread(self._display_running_key_summary, res)
             else:
-                self.call_from_thread(self.action_show_console)
+                self._safe_call_from_thread(self.action_show_console)
                 with redirect_stdout(out_stream), redirect_stderr(err_stream):
                     dispatch_repl_command(self.ws, command)
                 out_stream.flush()
@@ -493,12 +505,12 @@ class TrithemiusApp(App):
 
         except Exception as e:
             err_msg = f"[bold red]Error:[/] {e}"
-            self.call_from_thread(
+            self._safe_call_from_thread(
                 lambda m=err_msg: self.query_one("#console_log", RichLog).write(m)
             )
         finally:
             self.is_running_job = False
-            self.call_from_thread(self._finalize_job)
+            self._safe_call_from_thread(self._finalize_job)
 
     def _finalize_job(self) -> None:
         badge = self.query_one("#status_badge", Label)

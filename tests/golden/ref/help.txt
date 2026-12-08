@@ -1,13 +1,13 @@
 rc=0
 --stdout--
 usage: trithemius.py [-h] [--low-spec] [--json] [--tui | --no-tui]
-                     {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,triage,period,crib,opsec,layout,organize,page,bench,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace,hill,sbox,stego-dct,nist-f29,oracle}
+                     {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,crack-batch,triage,period,crib,opsec,layout,organize,page,bench,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace,hill,sbox,stego-dct,nist-f29,oracle}
                      ...
 
 Trithemius Liber Primus Cryptanalytic Workstation
 
 positional arguments:
-  {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,triage,period,crib,opsec,layout,organize,page,bench,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace,hill,sbox,stego-dct,nist-f29,oracle}
+  {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,crack-batch,triage,period,crib,opsec,layout,organize,page,bench,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace,hill,sbox,stego-dct,nist-f29,oracle}
                         Direct CLI subcommand
     help                Display command reference manual or command details
     gematria            Gematria Primus prime sum, totient, and Atbash
@@ -19,6 +19,8 @@ positional arguments:
                         1)
     solve               Solve and verify canonical Liber Primus solved pages
     crack               Liber Primus GF(29) Cryptanalytic Cascade Solver
+    crack-batch         Unattended sequential batch sweep across unsolved
+                        corpus pages
     triage              Statistical triage & cipher classification
     period              Key length consensus & periodogram comb estimation
     crib                Slide crib word for implied key analysis

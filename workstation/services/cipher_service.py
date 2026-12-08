@@ -13,6 +13,7 @@ from ciphers.agrippa import (
     decode_runes, latin_to_rune, gematria_prime_sum,
     gematria_word_sums, rune_atbash, rune_atbash_shift,
     euler_totient, is_prime, prime_factors, index_to_rune,
+    to_wiki_reading,
     INDEX_BY_RUNE,
 )
 from ciphers.kasiski import (
@@ -505,17 +506,39 @@ class CipherService:
         mc_mode: str = "besag_clifford",
         use_glm: bool = False,
         use_donation_fdr: bool = False,
+        auto: bool = False,
+        timeout: Optional[float] = None,
         progress_callback: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
     ) -> CrackResult:
         """Run full cryptanalytic taxonomy cascade solver on target."""
-        tax = _get_taxonomy()
         payload, file_meta = self._resolve_cipher_input(target)
         if file_meta:
             page_id = file_meta.get("page_id") or file_meta.get("source_file", target)
         else:
             clean_runes = "".join(c for c in payload if c in INDEX_BY_RUNE) or payload.strip()
             page_id = f"raw_{hashlib.sha256(clean_runes.encode('utf-8')).hexdigest()[:12]}"
+        if auto:
+            from workstation.services.batch_crack_service import run_adaptive_crack
+
+            res = run_adaptive_crack(
+                target=target,
+                payload=payload,
+                page_id=page_id,
+                timeout=timeout,
+                seed=seed,
+                use_metal=use_metal,
+                use_ane=use_ane,
+                top_k=top_k,
+                zlead=zlead,
+                mc_mode=mc_mode,
+                progress_callback=progress_callback,
+                cancel_event=cancel_event,
+            )
+            if file_meta:
+                res.update(file_meta)
+            return CrackResult(res)
+        tax = _get_taxonomy()
         res = tax.crack_liber_primus(
             payload,
             page_id=page_id,
@@ -544,6 +567,14 @@ class CipherService:
         )
         res["target_input"] = target
         res["zlead"] = bool(zlead)
+        # Annotate candidates with the wiki orthography reading of their
+        # canonical IA decode (rune ᛡ dual reading; see ciphers/agrippa.py).
+        for cand in res.get("top_candidates", []) or []:
+            if isinstance(cand, dict) and cand.get("plaintext_latin"):
+                cand["plaintext_latin_wiki"] = to_wiki_reading(cand["plaintext_latin"])
+        best = res.get("best_candidate")
+        if isinstance(best, dict) and best.get("plaintext_latin"):
+            best["plaintext_latin_wiki"] = to_wiki_reading(best["plaintext_latin"])
         if zlead and isinstance(res.get("top_candidates"), list):
             def _cand_z(c: Dict[str, Any]) -> tuple:
                 z = c.get("z_score")

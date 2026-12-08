@@ -154,9 +154,15 @@ class TerminalWorkstation:
         mc_mode: str = "besag_clifford",
         use_glm: bool = False,
         use_donation_fdr: bool = False,
+        auto: bool = False,
+        timeout: Optional[float] = None,
         progress_callback: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
     ) -> CrackResult:
+        extra_kwargs = {}
+        if auto or timeout is not None:
+            extra_kwargs["auto"] = auto
+            extra_kwargs["timeout"] = timeout
         res = self.ciphers.run_crack(
             target,
             deep=deep,
@@ -182,10 +188,44 @@ class TerminalWorkstation:
             use_donation_fdr=use_donation_fdr,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
+            **extra_kwargs,
         )
         if isinstance(res, dict) and "calc_steps" in res:
             self.last_calc_steps = res.get("calc_steps", [])
         return res
+
+    def run_crack_batch(
+        self,
+        timeout: float = 180.0,
+        pages: Optional[str] = None,
+        dry_run: bool = False,
+        max_pages: Optional[int] = None,
+        resume: bool = False,
+        batch_id: Optional[str] = None,
+        retry_timed_out: bool = False,
+        export_report: bool = False,
+        seed: Optional[int] = None,
+        use_metal: bool = True,
+        use_ane: bool = True,
+        top_k: int = 5,
+    ) -> Dict[str, Any]:
+        """Lazily delegate unattended batch sweep to BatchCrackRunner."""
+        from workstation.services.batch_crack_service import BatchCrackRunner
+
+        return BatchCrackRunner().run(
+            timeout=timeout,
+            pages=pages,
+            dry_run=dry_run,
+            max_pages=max_pages,
+            resume=resume or retry_timed_out,
+            batch_id=batch_id,
+            retry_timed_out=retry_timed_out,
+            export_report=export_report,
+            seed=seed,
+            use_metal=use_metal,
+            use_ane=use_ane,
+            top_k=top_k,
+        )
 
     def run_triage(self, target: str) -> TriageResult:
         return self.ciphers.run_triage(target)

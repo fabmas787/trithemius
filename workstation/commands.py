@@ -7,6 +7,34 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, TypedDict
 
 
+AUTO_TIER_CONTROLLED_FLAGS: Tuple[Tuple[str, str], ...] = (
+    ("deep", "--deep"),
+    ("compound", "--compound"),
+    ("f_skip", "--f-skip"),
+    ("include_rotations", "--rotations"),
+    ("anti_repeat", "--anti-repeat"),
+    ("route_2d", "--route-2d"),
+    ("sbox", "--sbox"),
+    ("hill_dim", "--hill-dim"),
+    ("extended_dict", "--extended-dict"),
+    ("randomize", "--randomize"),
+)
+
+
+def validate_crack_auto_conflicts(auto: bool, options: Dict[str, Any]) -> Optional[str]:
+    """Return an error message if --auto is combined with any tier-controlled solver flag."""
+    if not auto:
+        return None
+    conflicts = [
+        flag
+        for key, flag in AUTO_TIER_CONTROLLED_FLAGS
+        if options.get(key) or (key == "include_rotations" and options.get("rotations"))
+    ]
+    if not conflicts:
+        return None
+    return f"--auto cannot be combined with tier-controlled flags: {', '.join(conflicts)}"
+
+
 @dataclass(frozen=True)
 class Arg:
     name: str
@@ -156,6 +184,9 @@ COMMAND_SPECS = (
             '8. Apple Neural Engine Reranking: Cosine semantic naturalness scoring on CoreML ANE.\n'
             '9. Deep Mode (--deep): 812-space affine transforms, autokey, and cross-page running-key correlation.\n'
             '10. Verification & Ledger: Monte Carlo surrogate shuffle test and persistent SQLite logging.\n\n'
+            'Note: the dual-reading rune ᛡ decodes canonically as IA (e.g. INSTRUCTIAN); candidates whose\n'
+            'Latin differs additionally show a Wiki Orthography line reading ᛡ as IO (e.g. INSTRUCTION).\n'
+            'Use --json to read the plaintext_latin_wiki field directly.\n\n'
             'Tip: For million-key wordlist/dictionary sweeps or multi-book running-key scans with compressed\n'
             'TestedKeySet deduplication (skipping already-tested keys), use /key-sweep or /running-key-scan.'
         ),
@@ -183,10 +214,42 @@ COMMAND_SPECS = (
             Option(flags=('--betting-mc',), action='store_true', type=str, default=None, choices=(), help='Use binomial-mixture betting sequential Monte Carlo for early stopping'),
             Option(flags=('--glm',), action='store_true', type=str, default=None, choices=(), help='Score shortlist candidates with 4-gram GLM Z_29 language model'),
             Option(flags=('--fdr',), action='store_true', type=str, default=None, choices=(), help='Apply Donation e-LOND sequential FDR gating on significance'),
+            Option(flags=('--auto',), action='store_true', type=str, default=None, choices=(), help='Adaptively select and escalate solver tiers (0-3) from triage signals'),
+            Option(flags=('--timeout',), action='store', type=float, default=None, choices=(), help='Hard per-page wall-clock timeout in seconds (spawns isolated worker with --auto)'),
             Option(flags=('--json',), action='store_true', help='CLI only: print machine-readable JSON'),
         ),
-        examples=('/crack 56', '/crack corpus/page_56_runes.md', '/crack 56 --compound', '/crack 56 --deep', '/crack 56 --randomize --rotations', '/crack 56 --crib-limit 200 --top-k 3', '/crack "ᛠᛁᚪ᛫ᛋᚣᛗᛞᚣᛋ᛫ᛒᛞᛄᛞ..."'),
+        examples=('/crack 56', '/crack 56 --auto', '/crack corpus/page_56_runes.md', '/crack 56 --compound', '/crack 56 --deep', '/crack 56 --randomize --rotations', '/crack 56 --crib-limit 200 --top-k 3', '/crack "ᛠᛁᚪ᛫ᛋᚣᛗᛞᚣᛋ᛫ᛒᛞᛄᛞ..."'),
         handler='run_crack',
+    ),
+    CommandSpec(
+        name='crack-batch',
+        aliases=(),
+        syntax='crack-batch [options] (CLI only)',
+        summary='CLI only: unattended sequential batch sweep across unsolved corpus pages',
+        description=(
+            'CLI only: sequentially sweeps unsolved page_XX_runes.md files in corpus/ under a hard\n'
+            'per-page wall-clock timeout with spawn process isolation and crash-safe SQLite\n'
+            'checkpointing in ledger.sqlite3. Invoke from the shell via:\n'
+            '  ./venv/bin/python -m workstation.cli crack-batch [options]'
+        ),
+        category='CRYPTANALYSIS & SACRED NUMEROLOGY',
+        args=(),
+        options=(
+            Option(flags=('--timeout',), action='store', type=float, default=180.0, choices=(), help='Hard per-page wall-clock timeout in seconds (default: 180)'),
+            Option(flags=('--pages',), action='store', type=str, default=None, choices=(), help='Filter target pages (e.g. 56,57 or 10-20)'),
+            Option(flags=('--dry-run',), action='store_true', type=str, default=None, choices=(), help='Discover and plan unsolved pages without executing solvers'),
+            Option(flags=('--max-pages',), action='store', type=int, default=None, choices=(), help='Maximum number of newly executed pages in this run'),
+            Option(flags=('--resume',), action='store_true', type=str, default=None, choices=(), help='Resume the latest incomplete batch (or --batch-id)'),
+            Option(flags=('--batch-id',), action='store', type=str, default=None, choices=(), help='Explicit batch ID to create, resume, or export'),
+            Option(flags=('--retry-timed-out',), action='store_true', type=str, default=None, choices=(), help='Implies --resume and re-queues timed_out/interrupted pages'),
+            Option(flags=('--export-report',), action='store_true', type=str, default=None, choices=(), help='Re-render .json and .md reports for --batch-id without running solvers'),
+            Option(flags=('--seed',), action='store', type=int, default=None, choices=(), help='Deterministic PRNG seed for randomized lexicon sampling and Monte Carlo tests'),
+            Option(flags=('--no-metal',), action='store_true', type=str, default=None, choices=(), help='Force CPU execution instead of Apple Silicon Metal GPU shaders'),
+            Option(flags=('--no-ane',), action='store_true', type=str, default=None, choices=(), help='Skip Apple Neural Engine (CoreML) semantic reranking'),
+            Option(flags=('--json',), action='store_true', help='CLI only: print machine-readable JSON'),
+        ),
+        examples=('crack-batch --dry-run', 'crack-batch --timeout 180 --max-pages 5', 'crack-batch --resume --retry-timed-out'),
+        handler='run_crack_batch',
     ),
     CommandSpec(
         name='hardware',

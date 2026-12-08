@@ -24,8 +24,10 @@ import os
 import re
 import json
 import hashlib
+import math
 import struct
 import sys
+import uuid
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -278,7 +280,182 @@ def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
         CREATE INDEX IF NOT EXISTS idx_experiment_runs_outcome
         ON experiment_runs (outcome)
     """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS batch_runs (
+            batch_id TEXT PRIMARY KEY,
+            config_json TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'running',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_batch_runs_status
+        ON batch_runs (status, updated_at)
+    """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS batch_page_checkpoints (
+            batch_id TEXT NOT NULL,
+            canonical_page TEXT NOT NULL,
+            canonical_rune_sha256 TEXT NOT NULL,
+            solver_digest TEXT NOT NULL,
+            policy_version TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            highest_tier_completed INTEGER NOT NULL DEFAULT -1,
+            elapsed_sec REAL NOT NULL DEFAULT 0.0,
+            termination_reason TEXT,
+            escalation_log_json TEXT NOT NULL DEFAULT '[]',
+            best_candidate_json TEXT,
+            e_stream_state_json TEXT,
+            promoted INTEGER NOT NULL DEFAULT 0,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (batch_id, canonical_page)
+        )
+    """)
+    try:
+        cur = conn.execute("PRAGMA table_info(batch_page_checkpoints)")
+        cp_cols = [r[1] for r in cur.fetchall()]
+        if "e_stream_state_json" not in cp_cols:
+            conn.execute("ALTER TABLE batch_page_checkpoints ADD COLUMN e_stream_state_json TEXT")
+        if "promoted" not in cp_cols:
+            conn.execute("ALTER TABLE batch_page_checkpoints ADD COLUMN promoted INTEGER NOT NULL DEFAULT 0")
+    except Exception:
+        pass
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_batch_page_checkpoints_status
+        ON batch_page_checkpoints (batch_id, status)
+    """)
     return conn
+
+
+def _compute_donation_elond_step(
+    past_rows: Sequence[Tuple[float, float, Any]],
+    e_value: float,
+    delta: float = 0.01,
+) -> Dict[str, Any]:
+    """Compute one step of Donation e-LOND (Xu, Fischer, Ramdas 2026 Eq. 8)."""
+    e_val = float(e_value)
+    delta_val = float(delta)
+    t = len(past_rows) + 1
+    gamma_t = 6.0 / (math.pi ** 2 * (t ** 2))
+    r_prev = sum(1 for _, _, rej in past_rows if rej)
+
+    w_bar = 0.0
+    for e_i, gamma_i, rej_i in past_rows:
+        if rej_i:
+            contrib = gamma_i * max(
+                0.0,
+                min(1.0, float(e_i) - 1.0 / (delta_val * gamma_i * (r_prev + 1))),
+            )
+        else:
+            contrib = gamma_i * min(1.0, float(e_i))
+        w_bar += contrib
+
+    num = delta_val * gamma_t * (r_prev + 1)
+    denom = 1.0 - delta_val * (r_prev + 1) * w_bar
+    alpha_t = 1.0 if denom <= num else (num / denom)
+    threshold_e = 1.0 / alpha_t
+    rejected = bool(e_val >= threshold_e)
+    return {
+        "scope_step": t,
+        "e_value": e_val,
+        "delta": delta_val,
+        "gamma_t": gamma_t,
+        "wealth_donated": w_bar,
+        "alpha_t": alpha_t,
+        "threshold_e": threshold_e,
+        "rejected": rejected,
+    }
+
+
+class InMemoryDonationStream:
+    """In-memory shadow state for Donation e-LOND when SQLite writes are deferred."""
+
+    def __init__(self, scope: str, initial_state: Optional[Dict[str, Any]] = None) -> None:
+        self.scope = str(scope)
+        raw_steps = (initial_state or {}).get("steps") or []
+        self.steps: List[Dict[str, Any]] = [dict(s) for s in raw_steps]
+        self.pending_rows: List[Dict[str, Any]] = []
+
+    def evaluate(
+        self,
+        page: Union[int, str],
+        family: str,
+        e_value: float,
+        delta: float = 0.01,
+    ) -> Dict[str, Any]:
+        """Evaluate one Donation e-LOND step in memory and buffer the pending row."""
+        canon_page = canonical_page(page)
+        past = [
+            (float(s["e_value"]), float(s["gamma_weight"]), bool(s["rejected"]))
+            for s in self.steps
+        ]
+        step = _compute_donation_elond_step(past, e_value, delta=delta)
+        row = {
+            "scope": self.scope,
+            "scope_step": step["scope_step"],
+            "page": canon_page,
+            "family": str(family),
+            "e_value": step["e_value"],
+            "gamma_weight": step["gamma_t"],
+            "alpha_threshold": step["alpha_t"],
+            "rejected": bool(step["rejected"]),
+        }
+        self.steps.append(row)
+        self.pending_rows.append(row)
+        return {
+            "scope": self.scope,
+            "scope_step": step["scope_step"],
+            "delta": step["delta"],
+            "gamma_t": step["gamma_t"],
+            "wealth_donated": step["wealth_donated"],
+            "alpha_t": step["alpha_t"],
+            "threshold_e": step["threshold_e"],
+            "rejected": step["rejected"],
+            "supfdr_controlled": True,
+        }
+
+    def snapshot(self) -> Dict[str, Any]:
+        """Return a JSON-serializable snapshot of all steps in this stream."""
+        return {"scope": self.scope, "steps": [dict(s) for s in self.steps]}
+
+    def pending_e_stream_rows(self) -> List[Dict[str, Any]]:
+        """Return only the newly evaluated rows buffered in memory."""
+        return [dict(r) for r in self.pending_rows]
+
+
+def get_e_stream_snapshot(scope: str, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Read a JSON-serializable Donation e-LOND stream snapshot for `scope`."""
+    conn = _connect(db_path)
+    try:
+        rows = conn.execute(
+            """
+            SELECT scope_step, page, family, e_value, gamma_weight, alpha_threshold, rejected
+            FROM online_e_stream
+            WHERE scope = ?
+            ORDER BY scope_step ASC
+            """,
+            (scope,),
+        ).fetchall()
+        return {
+            "scope": scope,
+            "steps": [
+                {
+                    "scope_step": int(r[0]),
+                    "page": str(r[1]),
+                    "family": str(r[2]),
+                    "e_value": float(r[3]),
+                    "gamma_weight": float(r[4]),
+                    "alpha_threshold": float(r[5]),
+                    "rejected": bool(r[6]),
+                }
+                for r in rows
+            ],
+        }
+    finally:
+        conn.close()
 
 
 def evaluate_and_record_donation_elond(
@@ -290,11 +467,7 @@ def evaluate_and_record_donation_elond(
     db_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Evaluate and record one step of Donation e-LOND (Xu, Fischer, Ramdas 2026 Eq. 8)."""
-    import math
-
     canon_page = canonical_page(page)
-    e_val = float(e_value)
-    delta_val = float(delta)
     conn = _connect(db_path)
     try:
         conn.execute("BEGIN IMMEDIATE")
@@ -308,45 +481,34 @@ def evaluate_and_record_donation_elond(
             (scope,),
         ).fetchall()
 
-        t = len(past_rows) + 1
-        gamma_t = 6.0 / (math.pi ** 2 * (t ** 2))
-        r_prev = sum(1 for _, _, rej in past_rows if rej)
-
-        w_bar = 0.0
-        for e_i, gamma_i, rej_i in past_rows:
-            if rej_i:
-                contrib = gamma_i * max(
-                    0.0,
-                    min(1.0, float(e_i) - 1.0 / (delta_val * gamma_i * (r_prev + 1))),
-                )
-            else:
-                contrib = gamma_i * min(1.0, float(e_i))
-            w_bar += contrib
-
-        num = delta_val * gamma_t * (r_prev + 1)
-        denom = 1.0 - delta_val * (r_prev + 1) * w_bar
-        alpha_t = 1.0 if denom <= num else (num / denom)
-        threshold_e = 1.0 / alpha_t
-        rejected = bool(e_val >= threshold_e)
-
+        step = _compute_donation_elond_step(past_rows, e_value, delta=delta)
         conn.execute(
             """
             INSERT INTO online_e_stream
                 (scope, scope_step, page, family, e_value, gamma_weight, alpha_threshold, rejected)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (scope, t, canon_page, family, e_val, gamma_t, alpha_t, 1 if rejected else 0),
+            (
+                scope,
+                step["scope_step"],
+                canon_page,
+                family,
+                step["e_value"],
+                step["gamma_t"],
+                step["alpha_t"],
+                1 if step["rejected"] else 0,
+            ),
         )
         conn.commit()
         return {
             "scope": scope,
-            "scope_step": t,
-            "delta": delta_val,
-            "gamma_t": gamma_t,
-            "wealth_donated": w_bar,
-            "alpha_t": alpha_t,
-            "threshold_e": threshold_e,
-            "rejected": rejected,
+            "scope_step": step["scope_step"],
+            "delta": step["delta"],
+            "gamma_t": step["gamma_t"],
+            "wealth_donated": step["wealth_donated"],
+            "alpha_t": step["alpha_t"],
+            "threshold_e": step["threshold_e"],
+            "rejected": step["rejected"],
             "supfdr_controlled": True,
         }
     except Exception:
@@ -476,22 +638,59 @@ def has_attempt_been_tried(page: Union[int, str], method: str, parameters: dict,
     return None
 
 
+def _build_canonical_attempt_row(
+    page: Union[int, str],
+    method: str,
+    parameters: dict,
+    input_digest: str,
+    score: float,
+    passed: bool,
+    result_preview: str = "",
+    method_version: int = 1,
+    scorer_version: int = 1,
+    word: Optional[str] = None,
+) -> tuple:
+    """Build a canonical_attempts INSERT tuple with normalized page and word."""
+    ckey = canonical_key(page, method, parameters, input_digest, method_version=method_version)
+    c_page = canonical_page(page)
+    c_method = method.strip().lower()
+    p_json = canonical_json(parameters)
+    preview = (result_preview or "")[:200]
+    target_word = word or parameters.get("word") or parameters.get("key") or ""
+    target_word = target_word.strip().upper() if isinstance(target_word, str) else ""
+    return (
+        c_page,
+        c_method,
+        int(method_version),
+        p_json,
+        input_digest,
+        ckey,
+        float(score),
+        int(scorer_version),
+        1 if passed else 0,
+        preview,
+        target_word,
+    )
+
+
 def log_canonical_attempt(page: Union[int, str], method: str, parameters: dict,
                           input_digest: str, score: float, passed: bool,
                           result_preview: str = "", method_version: int = 1,
                           scorer_version: int = 1, word: Optional[str] = None,
                           db_path: Optional[str] = None) -> bool:
     """Insert or ignore canonical attempt. Returns True if newly logged, False if duplicate."""
-    ckey = canonical_key(page, method, parameters, input_digest, method_version=method_version)
-    c_page = canonical_page(page)
-    c_method = method.strip().lower()
-    p_json = canonical_json(parameters)
-    preview = (result_preview or "")[:200]
-    target_word = (word or parameters.get("word") or parameters.get("key") or "")
-    if isinstance(target_word, str):
-        target_word = target_word.strip().upper()
-    else:
-        target_word = ""
+    row = _build_canonical_attempt_row(
+        page=page,
+        method=method,
+        parameters=parameters,
+        input_digest=input_digest,
+        score=score,
+        passed=passed,
+        result_preview=result_preview,
+        method_version=method_version,
+        scorer_version=scorer_version,
+        word=word,
+    )
 
     conn = _connect(db_path)
     try:
@@ -500,10 +699,7 @@ def log_canonical_attempt(page: Union[int, str], method: str, parameters: dict,
                 page, method, method_version, parameters_json, input_digest,
                 canonical_key, score, scorer_version, passed_gatekeeper, result_preview, word
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            c_page, c_method, int(method_version), p_json, input_digest,
-            ckey, float(score), int(scorer_version), 1 if passed else 0, preview, target_word
-        ))
+        """, row)
         conn.commit()
         inserted = cur.rowcount > 0
         conn.close()
@@ -1003,18 +1199,9 @@ def record_attempt(
         return False
 
 
-def record_attempts_batch(
-    attempts: List[Dict[str, Any]],
-    db_dir: Optional[str] = None,
-    sync_vector: bool = False,
-) -> int:
-    """
-    Batch records multiple cryptanalytic attempts into the SQLite ledger in one transaction.
-    """
-    if not attempts:
-        return 0
-
-    rows = []
+def _build_attempts_batch_rows(attempts: List[Dict[str, Any]]) -> List[tuple]:
+    """Build canonical_attempts INSERT tuples from record_attempts_batch dictionaries."""
+    rows: List[tuple] = []
     for a in attempts:
         w = str(a.get("word", "")).strip().upper()
         if not w:
@@ -1029,7 +1216,21 @@ def record_attempts_batch(
         digest = f"word_{w}"
         ckey = canonical_key(p, m, params, digest, method_version=1)
         rows.append((p, m, 1, p_json, digest, ckey, score, 1, passed, preview, w))
+    return rows
 
+
+def record_attempts_batch(
+    attempts: List[Dict[str, Any]],
+    db_dir: Optional[str] = None,
+    sync_vector: bool = False,
+) -> int:
+    """
+    Batch records multiple cryptanalytic attempts into the SQLite ledger in one transaction.
+    """
+    if not attempts:
+        return 0
+
+    rows = _build_attempts_batch_rows(attempts)
     if not rows:
         return 0
 
@@ -1351,3 +1552,246 @@ def export_ledger_json(
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     return payload
+
+
+def create_or_resume_batch(
+    batch_id: Optional[str] = None,
+    config: Optional[Dict[str, Any]] = None,
+    resume: bool = False,
+    db_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Create a new batch_runs row or load an existing batch and its page checkpoints."""
+    conn = _connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if resume:
+            if batch_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM batch_runs WHERE batch_id = ?",
+                    (batch_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError(f"Batch '{batch_id}' not found")
+            else:
+                row = conn.execute(
+                    "SELECT * FROM batch_runs WHERE status != 'completed' "
+                    "ORDER BY updated_at DESC, rowid DESC LIMIT 1"
+                ).fetchone()
+                if row is None:
+                    row = conn.execute(
+                        "SELECT * FROM batch_runs ORDER BY updated_at DESC, rowid DESC LIMIT 1"
+                    ).fetchone()
+                if row is None:
+                    raise ValueError("No batch run found to resume")
+            resolved_id = str(row["batch_id"])
+            res_config = json.loads(row["config_json"]) if row["config_json"] else {}
+            res_status = str(row["status"])
+            created_at = str(row["created_at"])
+            updated_at = str(row["updated_at"])
+        else:
+            resolved_id = batch_id or (
+                datetime.now(timezone.utc).strftime("batch_%Y%m%dT%H%M%SZ_") + uuid.uuid4().hex[:8]
+            )
+            existing = conn.execute(
+                "SELECT 1 FROM batch_runs WHERE batch_id = ?",
+                (resolved_id,),
+            ).fetchone()
+            if existing is not None:
+                raise ValueError(f"Batch '{resolved_id}' already exists; pass resume=True to resume")
+            cfg_json = canonical_json(config or {})
+            conn.execute(
+                "INSERT INTO batch_runs (batch_id, config_json, status) VALUES (?, ?, 'running')",
+                (resolved_id, cfg_json),
+            )
+            row = conn.execute(
+                "SELECT * FROM batch_runs WHERE batch_id = ?",
+                (resolved_id,),
+            ).fetchone()
+            res_config = dict(config or {})
+            res_status = str(row["status"])
+            created_at = str(row["created_at"])
+            updated_at = str(row["updated_at"])
+
+        cp_rows = conn.execute(
+            "SELECT * FROM batch_page_checkpoints WHERE batch_id = ? ORDER BY canonical_page ASC",
+            (resolved_id,),
+        ).fetchall()
+        checkpoints: Dict[str, Dict[str, Any]] = {}
+        for cp in cp_rows:
+            cp_dict = dict(cp)
+            cp_dict["escalation_log"] = json.loads(cp_dict.get("escalation_log_json") or "[]")
+            best_raw = cp_dict.get("best_candidate_json")
+            cp_dict["best_candidate"] = json.loads(best_raw) if best_raw else None
+            e_raw = cp_dict.get("e_stream_state_json")
+            cp_dict["e_stream_state"] = json.loads(e_raw) if e_raw else None
+            cp_dict["promoted"] = bool(cp_dict.get("promoted", 0))
+            checkpoints[str(cp_dict["canonical_page"])] = cp_dict
+
+        conn.commit()
+        return {
+            "batch_id": resolved_id,
+            "config": res_config,
+            "status": res_status,
+            "created_at": created_at,
+            "updated_at": updated_at,
+            "resumed": bool(resume),
+            "checkpoints": checkpoints,
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def commit_page_batch_result(
+    batch_id: str,
+    page: Union[int, str],
+    canonical_rune_sha256: str,
+    solver_digest: str,
+    policy_version: str,
+    status: str,
+    highest_tier_completed: int = -1,
+    elapsed_sec: float = 0.0,
+    termination_reason: Optional[str] = None,
+    escalation_log: Optional[List[Dict[str, Any]]] = None,
+    best_candidate: Optional[Dict[str, Any]] = None,
+    pending_ledger_writes: Optional[Dict[str, Any]] = None,
+    batch_status: Optional[str] = None,
+    db_path: Optional[str] = None,
+    e_stream_state: Optional[Dict[str, Any]] = None,
+    promoted: bool = False,
+) -> Dict[str, Any]:
+    """Atomically upsert a batch page checkpoint and commit deferred ledger writes."""
+    canon_page = canonical_page(page)
+    esc_json = json.dumps(escalation_log or [], sort_keys=True)
+    best_json = json.dumps(best_candidate, sort_keys=True) if best_candidate is not None else None
+    e_json = json.dumps(e_stream_state, sort_keys=True) if e_stream_state is not None else None
+    promoted_int = 1 if promoted else 0
+    writes = pending_ledger_writes or {}
+
+    conn = _connect(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            """
+            INSERT INTO batch_page_checkpoints (
+                batch_id, canonical_page, canonical_rune_sha256, solver_digest,
+                policy_version, status, highest_tier_completed, elapsed_sec,
+                termination_reason, escalation_log_json, best_candidate_json,
+                e_stream_state_json, promoted, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(batch_id, canonical_page) DO UPDATE SET
+                canonical_rune_sha256 = excluded.canonical_rune_sha256,
+                solver_digest = excluded.solver_digest,
+                policy_version = excluded.policy_version,
+                status = excluded.status,
+                highest_tier_completed = excluded.highest_tier_completed,
+                elapsed_sec = excluded.elapsed_sec,
+                termination_reason = excluded.termination_reason,
+                escalation_log_json = excluded.escalation_log_json,
+                best_candidate_json = excluded.best_candidate_json,
+                e_stream_state_json = excluded.e_stream_state_json,
+                promoted = excluded.promoted,
+                updated_at = CURRENT_TIMESTAMP
+            """,
+            (
+                batch_id,
+                canon_page,
+                canonical_rune_sha256,
+                solver_digest,
+                policy_version,
+                status,
+                int(highest_tier_completed),
+                float(elapsed_sec),
+                termination_reason,
+                esc_json,
+                best_json,
+                e_json,
+                promoted_int,
+            ),
+        )
+
+        if batch_status is not None:
+            conn.execute(
+                "UPDATE batch_runs SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE batch_id = ?",
+                (batch_status, batch_id),
+            )
+        else:
+            conn.execute(
+                "UPDATE batch_runs SET updated_at = CURRENT_TIMESTAMP WHERE batch_id = ?",
+                (batch_id,),
+            )
+
+        canon_rows: List[tuple] = []
+        for item in writes.get("canonical_attempts") or []:
+            canon_rows.append(
+                _build_canonical_attempt_row(
+                    page=item.get("page", canon_page),
+                    method=item["method"],
+                    parameters=item.get("parameters") or {},
+                    input_digest=item.get("input_digest", ""),
+                    score=float(item.get("score", 0.0)),
+                    passed=bool(item.get("passed", False)),
+                    result_preview=str(item.get("result_preview", "")),
+                    method_version=int(item.get("method_version", 1)),
+                    scorer_version=int(item.get("scorer_version", 1)),
+                    word=item.get("word"),
+                )
+            )
+        tested_rows = _build_attempts_batch_rows(writes.get("tested_keys") or [])
+        all_attempt_rows = canon_rows + tested_rows
+        attempts_inserted = 0
+        if all_attempt_rows:
+            before = conn.total_changes
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO canonical_attempts (
+                    page, method, method_version, parameters_json, input_digest,
+                    canonical_key, score, scorer_version, passed_gatekeeper, result_preview, word
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                all_attempt_rows,
+            )
+            attempts_inserted = conn.total_changes - before
+
+        e_rows = [
+            (
+                str(r["scope"]),
+                int(r["scope_step"]),
+                canonical_page(r.get("page", canon_page)),
+                str(r["family"]),
+                float(r["e_value"]),
+                float(r["gamma_weight"]),
+                float(r["alpha_threshold"]),
+                1 if r.get("rejected") else 0,
+            )
+            for r in (writes.get("online_e_stream") or [])
+        ]
+        e_inserted = 0
+        if e_rows:
+            before_e = conn.total_changes
+            conn.executemany(
+                """
+                INSERT OR IGNORE INTO online_e_stream
+                    (scope, scope_step, page, family, e_value, gamma_weight, alpha_threshold, rejected)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                e_rows,
+            )
+            e_inserted = conn.total_changes - before_e
+
+        conn.commit()
+        return {
+            "batch_id": batch_id,
+            "canonical_page": canon_page,
+            "status": status,
+            "canonical_attempts_inserted": attempts_inserted,
+            "e_stream_rows_inserted": e_inserted,
+        }
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()

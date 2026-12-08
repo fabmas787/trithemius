@@ -4,6 +4,7 @@ Command-Line Interface argument parser and dispatcher for Trithemius.
 
 import os
 import sys
+import math
 import argparse
 from typing import Optional, Sequence
 
@@ -22,6 +23,17 @@ def _positive_int(value: str) -> int:
     if ivalue <= 0:
         raise argparse.ArgumentTypeError(f"expected positive integer (> 0), got {value!r}")
     return ivalue
+
+
+def _positive_float(value: str) -> float:
+    """Parse a strictly positive finite float (> 0) for CLI flags."""
+    try:
+        fvalue = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid positive number value: {value!r}")
+    if not math.isfinite(fvalue) or fvalue <= 0.0:
+        raise argparse.ArgumentTypeError(f"expected positive number (> 0), got {value!r}")
+    return fvalue
 
 
 def _non_negative_int(value: str) -> int:
@@ -147,7 +159,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_crk.add_argument("--betting-mc", action="store_true", help="Use binomial-mixture betting sequential Monte Carlo for early stopping")
     p_crk.add_argument("--glm", action="store_true", help="Score shortlist candidates with 4-gram GLM Z_29 language model")
     p_crk.add_argument("--fdr", action="store_true", help="Apply Donation e-LOND sequential FDR gating on significance")
+    p_crk.add_argument("--auto", action="store_true", help="Adaptively select and escalate solver tiers (0-3) from triage signals")
+    p_crk.add_argument("--timeout", type=_positive_float, default=None, help="Hard per-page wall-clock timeout in seconds (spawns isolated worker with --auto)")
     p_crk.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Format CLI output as machine-readable JSON")
+
+    # crack-batch subcommand
+    p_crkb = subparsers.add_parser("crack-batch", help="Unattended sequential batch sweep across unsolved corpus pages")
+    p_crkb.add_argument("--timeout", type=_positive_float, default=180.0, help="Hard per-page wall-clock timeout in seconds (default: 180)")
+    p_crkb.add_argument("--pages", type=str, default=None, help="Filter target pages (e.g. 56,57 or 10-20)")
+    p_crkb.add_argument("--dry-run", action="store_true", help="Discover and plan unsolved pages without executing solvers")
+    p_crkb.add_argument("--max-pages", type=_positive_int, default=None, help="Maximum number of newly executed pages in this run")
+    p_crkb.add_argument("--resume", action="store_true", help="Resume the latest incomplete batch (or --batch-id)")
+    p_crkb.add_argument("--batch-id", type=str, default=None, help="Explicit batch ID to create, resume, or export")
+    p_crkb.add_argument("--retry-timed-out", action="store_true", help="Implies --resume and re-queues timed_out/interrupted pages")
+    p_crkb.add_argument("--export-report", action="store_true", help="Re-render .json and .md reports for --batch-id without running solvers")
+    p_crkb.add_argument("--seed", type=int, default=None, help="Deterministic PRNG seed for randomized lexicon sampling and Monte Carlo tests")
+    p_crkb.add_argument("--no-metal", action="store_true", help="Force CPU execution instead of Apple Silicon Metal GPU shaders")
+    p_crkb.add_argument("--no-ane", action="store_true", help="Skip Apple Neural Engine (CoreML) semantic reranking")
+    p_crkb.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Format CLI output as machine-readable JSON")
 
     # triage subcommand
     p_trg = subparsers.add_parser("triage", help="Statistical triage & cipher classification")
@@ -377,8 +406,7 @@ def _dispatch_cli_subcommand(
         ws.print_solve(res)
         return res
     elif parsed_args.subcommand == "crack":
-        res = ws.run_crack(
-            parsed_args.text,
+        crack_kwargs = dict(
             deep=parsed_args.deep,
             compound=parsed_args.compound,
             randomize=parsed_args.randomize,
@@ -401,7 +429,35 @@ def _dispatch_cli_subcommand(
             use_glm=parsed_args.glm,
             use_donation_fdr=parsed_args.fdr,
         )
+        from workstation.commands import validate_crack_auto_conflicts
+
+        conflict_err = validate_crack_auto_conflicts(parsed_args.auto, crack_kwargs)
+        if conflict_err:
+            if parser is not None:
+                parser.error(conflict_err)
+            raise ValueError(conflict_err)
+        if parsed_args.auto or parsed_args.timeout is not None:
+            crack_kwargs["auto"] = parsed_args.auto
+            crack_kwargs["timeout"] = parsed_args.timeout
+        res = ws.run_crack(parsed_args.text, **crack_kwargs)
         ws.print_crack(res)
+        return res
+    elif parsed_args.subcommand == "crack-batch":
+        res = ws.run_crack_batch(
+            timeout=parsed_args.timeout,
+            pages=parsed_args.pages,
+            dry_run=parsed_args.dry_run,
+            max_pages=parsed_args.max_pages,
+            resume=parsed_args.resume or parsed_args.retry_timed_out,
+            batch_id=parsed_args.batch_id,
+            retry_timed_out=parsed_args.retry_timed_out,
+            export_report=parsed_args.export_report,
+            seed=parsed_args.seed,
+            use_metal=not parsed_args.no_metal,
+            use_ane=not parsed_args.no_ane,
+        )
+        if getattr(parsed_args, "json", False):
+            JsonRenderer().print_json(res)
         return res
     elif parsed_args.subcommand == "triage":
         res = ws.run_triage(parsed_args.text)

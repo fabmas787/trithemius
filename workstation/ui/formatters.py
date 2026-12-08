@@ -7,7 +7,7 @@ Zero external dependencies.
 import textwrap
 from typing import Optional, Dict, List, Any
 
-from ciphers.agrippa import decode_runes, is_prime
+from ciphers.agrippa import decode_runes, is_prime, to_wiki_reading
 from ciphers.running_key import GATEKEEPER_THRESHOLD
 from ciphers.opsec import CICADA_KEY_ID
 
@@ -195,6 +195,14 @@ class ConsoleRenderer:
                     print(f"|   {line}")
                 if len(lines) > 8:
                     print(f"|   ... ({len(lines) - 8} more lines)")
+                wiki_preview = data.get("plaintext_latin_wiki") or to_wiki_reading(latin_preview)
+                if wiki_preview.strip() != latin_preview:
+                    print("|\n| Wiki Orthography Reading (rune ᛡ as IO; e.g. INSTRUCTIAN -> INSTRUCTION):")
+                    wiki_lines = wiki_preview.splitlines()
+                    for wline in wiki_lines[:8]:
+                        print(f"| {wline}")
+                    if len(wiki_lines) > 8:
+                        print(f"|   ... ({len(wiki_lines) - 8} more lines)")
             print("+--------------------------------------------------------------------------\n")
 
 
@@ -234,6 +242,12 @@ class ConsoleRenderer:
                 if preview:
                     first_line = preview.splitlines()[0][:56]
                     print(f"|    Latin:   {first_line}...")
+                    wiki_line = (c.get("plaintext_latin_wiki") or to_wiki_reading(preview)).strip()
+                    if wiki_line and wiki_line != preview:
+                        latin_lines = preview.splitlines()
+                        wiki_lines = wiki_line.splitlines()
+                        diff_line = next((w for w, l in zip(wiki_lines, latin_lines) if w != l), wiki_lines[-1])
+                        print(f"| Wiki reading: {diff_line[:56]}...")
                 sig = c.get("significance")
                 if sig:
                     sig_str = "SIGNIFICANT" if sig.get("is_statistically_significant") else "BELOW_THRESHOLD"

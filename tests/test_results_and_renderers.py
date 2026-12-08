@@ -170,6 +170,36 @@ class TestCLIJsonFlag(unittest.TestCase):
         self.assertEqual(parsed["id"], "welcome")
         self.assertTrue(parsed["verified"])
 
+    def test_console_renderer_wiki_fallback_without_precomputed_field(self):
+        """Ensure print_solve and print_crack work without pre-populated plaintext_latin_wiki."""
+        buf = io.StringIO()
+        renderer = ConsoleRenderer(stream=buf)
+        renderer.print_solve({
+            "title": "An instruction",
+            "id": "instruction",
+            "original_image": "16.jpg",
+            "chunks": [14],
+            "method": "Direct",
+            "method_description": "Direct transliteration",
+            "rune_count": 12,
+            "verified": True,
+            "plaintext_latin": "AN INSTRUCTIAN",
+        })
+        renderer.print_crack({
+            "target_input": "56",
+            "rune_count": 12,
+            "triage": {"classification": "DIRECT", "normalized_kappa": 1.0, "ic": 0.06},
+            "top_period": 1,
+            "top_candidates": [{
+                "method": "DIRECT",
+                "key_latin": "IDENTITY",
+                "score": -2.0,
+                "plaintext_latin": "AN INSTRUCTIAN",
+            }],
+        })
+        rendered = buf.getvalue()
+        self.assertIn("AN INSTRUCTION", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

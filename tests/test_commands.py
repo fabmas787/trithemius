@@ -416,6 +416,24 @@ class TestCommandSpecParity(unittest.TestCase):
             self.assertTrue(ok)
             self.assertTrue(os.path.exists(nested_db))
 
+    def test_repl_sbox_nist_defaults_and_stego_missing_filepath(self):
+        from workstation.ui.repl import _parse_nist_f29_args, _parse_sbox_args, dispatch_repl_command
+
+        sbox_parsed, sbox_err = _parse_sbox_args(["56"])
+        self.assertIsNone(sbox_err)
+        self.assertEqual(sbox_parsed["top_k"], 10)
+
+        nist_parsed, nist_err = _parse_nist_f29_args(["56"])
+        self.assertIsNone(nist_err)
+        self.assertEqual(nist_parsed["n_perm"], 200)
+
+        with patch.object(self.ws, "run_stego_dct") as mock_stego, \
+                redirect_stdout(io.StringIO()) as buf:
+            res = dispatch_repl_command(self.ws, "/stego-dct --incompat")
+        self.assertIsNone(res)
+        mock_stego.assert_not_called()
+        self.assertIn("missing filepath", buf.getvalue().lower())
+
 
 if __name__ == "__main__":
     unittest.main()

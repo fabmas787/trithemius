@@ -67,6 +67,8 @@ TRITHEMIUS WORKSTATION — COMPLETE COMMAND REFERENCE MANUAL
   /crack                          Automated Liber Primus GF(29) Cryptanalytic
                                   Cascade Solver with Apple Silicon
                                   Acceleration
+  /crack-batch                    CLI only: unattended sequential batch sweep
+                                  across unsolved corpus pages
   /ledger, /attempts              Inspect recorded cryptanalytic attempts in
                                   the SQLite ledger
   /triage                         Statistical triage & cipher family

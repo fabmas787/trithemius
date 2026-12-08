@@ -3,6 +3,7 @@ Interactive REPL loop for Trithemius Workstation.
 """
 
 import importlib.util
+import math
 import os
 import sys
 import shlex
@@ -104,6 +105,39 @@ def _parse_int_option(
     return ivalue, i, None
 
 
+def _parse_float_option(
+    args: List[str],
+    i: int,
+    norm_flag: str,
+    has_inline: bool,
+    inline_val: str,
+    *,
+    min_val: Optional[float] = None,
+    exclusive_min: bool = False,
+    desc: str = "a number",
+) -> tuple[Optional[float], int, Optional[str]]:
+    """Parse a finite float option token (inline =VAL or next arg), validating bounds cleanly."""
+    if has_inline:
+        raw_val = inline_val
+    elif i < len(args):
+        raw_val = args[i]
+        i += 1
+    else:
+        return None, i, f"--{norm_flag} requires {desc} value"
+    try:
+        fvalue = float(raw_val)
+    except ValueError:
+        return None, i, f"--{norm_flag} expects {desc}, got {raw_val!r}"
+    if not math.isfinite(fvalue):
+        return None, i, f"--{norm_flag} expects {desc}, got {raw_val!r}"
+    if min_val is not None:
+        if exclusive_min and fvalue <= min_val:
+            return None, i, f"--{norm_flag} expects {desc} (> {min_val}), got {raw_val!r}"
+        if not exclusive_min and fvalue < min_val:
+            return None, i, f"--{norm_flag} expects {desc} (>= {min_val}), got {raw_val!r}"
+    return fvalue, i, None
+
+
 def _parse_value_option(
     args: List[str],
     i: int,
@@ -158,6 +192,8 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
     mc_mode = "besag_clifford"
     use_glm = False
     use_donation_fdr = False
+    auto = False
+    timeout = None
     clean_args: List[str] = []
     i = 0
     while i < len(args):
@@ -186,6 +222,12 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
             elif norm_flag in ("hill-dim", "hilldim"):
                 hill_dim, i, err = _parse_int_option(
                     args, i, norm_flag, has_inline, inline_val, min_val=0, desc="a non-negative integer"
+                )
+                if err:
+                    return None, err
+            elif norm_flag == "timeout":
+                timeout, i, err = _parse_float_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=0.0, exclusive_min=True, desc="a positive number"
                 )
                 if err:
                     return None, err
@@ -229,13 +271,15 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
                 use_glm = True
             elif norm_flag in ("fdr",):
                 use_donation_fdr = True
+            elif norm_flag == "auto":
+                auto = True
             else:
                 return None, f"unknown option '--{norm_flag}'"
         else:
             clean_args.append(a)
     if not clean_args:
         return None, "missing target ciphertext, filepath, or page number"
-    return {
+    result = {
         "target": " ".join(clean_args),
         "deep": deep,
         "compound": compound,
@@ -258,7 +302,15 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
         "mc_mode": mc_mode,
         "use_glm": use_glm,
         "use_donation_fdr": use_donation_fdr,
-    }, None
+        "auto": auto,
+        "timeout": timeout,
+    }
+    from workstation.commands import validate_crack_auto_conflicts
+
+    conflict_err = validate_crack_auto_conflicts(auto, result)
+    if conflict_err:
+        return None, conflict_err
+    return result, None
 
 
 def _parse_running_key_scan_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
@@ -446,7 +498,7 @@ def _parse_hill_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
 def _parse_sbox_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
     if not args:
         return None, "missing input text or page"
-    top_k = 5
+    top_k = 10
     clean: List[str] = []
     i = 0
     while i < len(args):
@@ -473,7 +525,7 @@ def _parse_nist_f29_args(args: List[str]) -> tuple[Optional[dict], Optional[str]
     if not args:
         return None, "missing input text or page"
     dim = 4
-    n_perm = 250
+    n_perm = 200
     clean: List[str] = []
     i = 0
     while i < len(args):
@@ -806,7 +858,7 @@ def dispatch_repl_command(
             )
 
         elif cmd == "/crack":
-            usage = "Usage: /crack <text_or_page> [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane] [--zlead]\n"
+            usage = "Usage: /crack <text_or_page> [--auto] [--timeout SEC] [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane] [--zlead]\n"
             if not args:
                 print(usage)
                 return None
@@ -815,12 +867,8 @@ def dispatch_repl_command(
                 if parse_err:
                     print(f"[!] {parse_err}\n{usage}")
                     return None
-                return _run_recorded_repl(
-                    cmd,
-                    "crack",
-                    raw,
-                    lambda: self.run_crack(
-                        parsed["target"],
+                def _invoke_crack():
+                    crack_kwargs = dict(
                         deep=parsed["deep"],
                         compound=parsed["compound"],
                         randomize=parsed["randomize"],
@@ -844,11 +892,28 @@ def dispatch_repl_command(
                         use_donation_fdr=parsed["use_donation_fdr"],
                         progress_callback=progress_callback,
                         cancel_event=cancel_event,
-                    ),
+                    )
+                    if parsed["auto"] or parsed["timeout"] is not None:
+                        crack_kwargs["auto"] = parsed["auto"]
+                        crack_kwargs["timeout"] = parsed["timeout"]
+                    return self.run_crack(parsed["target"], **crack_kwargs)
+
+                return _run_recorded_repl(
+                    cmd,
+                    "crack",
+                    raw,
+                    _invoke_crack,
                     self.print_crack,
                     target=parsed["target"],
                     parameters={k: v for k, v in parsed.items() if k != "target"},
                 )
+
+        elif cmd == "/crack-batch":
+            print(
+                "[!] /crack-batch is a CLI-only command. Run it from your shell:\n"
+                "    ./venv/bin/python -m workstation.cli crack-batch [options]\n"
+            )
+            return None
 
         elif cmd in ("/hardware", "/gpu", "/metal", "/ane"):
             res = self.run_hardware()
@@ -1161,7 +1226,10 @@ def dispatch_repl_command(
                     return None
                 else:
                     clean_stego.append(a)
-            target_p = clean_stego[0] if clean_stego else ""
+            if not clean_stego:
+                print("[!] missing filepath\nUsage: /stego-dct <filepath> [--no-native] [--incompat]\n")
+                return None
+            target_p = clean_stego[0]
             _run_recorded_repl(
                 cmd,
                 "stego-dct",

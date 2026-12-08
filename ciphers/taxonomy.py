@@ -125,6 +125,7 @@ try:
         record_attempts_batch,
         get_tested_words,
         evaluate_and_record_donation_elond,
+        InMemoryDonationStream,
     )
 except ImportError:
     log_canonical_attempt = None
@@ -132,6 +133,7 @@ except ImportError:
     record_attempts_batch = None
     get_tested_words = None
     evaluate_and_record_donation_elond = None
+    InMemoryDonationStream = None
 
 try:
     from ciphers.lexicon import (
@@ -2440,7 +2442,7 @@ def sweep_deterministic_streams(
             stream = streams.get(stream_name)
             if not stream:
                 continue
-            if solve_stream_selective_fskip is not None:
+            if np is not None and solve_stream_selective_fskip is not None:
                 for mode_name in ("sub", "add", "beaufort"):
                     hits_fs = solve_stream_selective_fskip(
                         indices,
@@ -3735,6 +3737,12 @@ def crack_liber_primus(
     use_donation_fdr: bool = False,
     progress_callback: Optional[Callable[[Any], None]] = None,
     cancel_event: Optional[threading.Event] = None,
+    defer_ledger_writes: bool = False,
+    donation_scope: Optional[str] = None,
+    initial_e_stream_state: Optional[Dict[str, Any]] = None,
+    cached_triage: Optional[Dict[str, Any]] = None,
+    cached_periods: Optional[Sequence[Any]] = None,
+    skip_baseline: bool = False,
 ) -> dict:
     """
     Full end-to-end staged cascade solver:
@@ -3815,6 +3823,87 @@ def crack_liber_primus(
     candidates: List[Dict[str, Any]] = []
     lambda_mdl = 0.55
 
+    effective_donation_scope = donation_scope or f"page:{page_key}"
+    mem_stream = (
+        InMemoryDonationStream(effective_donation_scope, initial_state=initial_e_stream_state)
+        if (defer_ledger_writes and InMemoryDonationStream is not None)
+        else None
+    )
+    pending_canonical_attempts: List[Dict[str, Any]] = []
+    pending_tested_keys: List[Dict[str, Any]] = []
+
+    def _record_attempts(attempts: List[Dict[str, Any]], sync_vector: bool = False) -> None:
+        if not attempts:
+            return
+        if defer_ledger_writes:
+            pending_tested_keys.extend(attempts)
+            return
+        if record_attempts_batch:
+            try:
+                record_attempts_batch(attempts, sync_vector=sync_vector)
+            except (OSError, RuntimeError, ValueError):
+                pass
+
+    def _log_canonical(
+        page: Union[int, str],
+        method: str,
+        parameters: Dict[str, Any],
+        input_digest: str,
+        score: float,
+        passed: bool,
+        result_preview: str = "",
+    ) -> None:
+        if defer_ledger_writes:
+            pending_canonical_attempts.append({
+                "page": page,
+                "method": method,
+                "parameters": parameters,
+                "input_digest": input_digest,
+                "score": float(score),
+                "passed": bool(passed),
+                "result_preview": result_preview,
+            })
+            return
+        if log_canonical_attempt:
+            try:
+                log_canonical_attempt(
+                    page=page,
+                    method=method,
+                    parameters=parameters,
+                    input_digest=input_digest,
+                    score=score,
+                    passed=passed,
+                    result_preview=result_preview,
+                )
+            except (OSError, RuntimeError, ValueError):
+                pass
+
+    def _eval_donation_elond(page: Union[int, str], family: str, e_value: float) -> Optional[Dict[str, Any]]:
+        if defer_ledger_writes:
+            if mem_stream is not None:
+                return mem_stream.evaluate(page=page, family=family, e_value=e_value)
+            return None
+        if evaluate_and_record_donation_elond is not None:
+            return evaluate_and_record_donation_elond(
+                scope=effective_donation_scope,
+                page=page,
+                family=family,
+                e_value=e_value,
+            )
+        return None
+
+    def _attach_deferred_payload(res: Dict[str, Any]) -> Dict[str, Any]:
+        if defer_ledger_writes:
+            res["pending_ledger_writes"] = {
+                "canonical_attempts": pending_canonical_attempts,
+                "tested_keys": pending_tested_keys,
+                "online_e_stream": mem_stream.pending_e_stream_rows() if mem_stream is not None else [],
+            }
+            res["e_stream_state"] = (
+                mem_stream.snapshot() if mem_stream is not None else initial_e_stream_state
+            )
+        return res
+
     # Step 1: Triage
     if _check_cancelled(1, "Triage & Statistical Classification"):
         return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": [], "winner": None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
@@ -3822,7 +3911,7 @@ def crack_liber_primus(
     _t0 = time.perf_counter()
     if emitter:
         emitter.emit_phase(1, 10, "Triage & Statistical Classification", PhaseStatus.STARTED)
-    triage = triage_cipher(target_text)
+    triage = dict(cached_triage) if cached_triage is not None else triage_cipher(target_text)
     ic_val = triage.get("ic", 0.0)
     kap_val = triage.get("normalized_kappa", 0.0)
     ent_val = triage.get("conditional_entropy", 0.0)
@@ -3845,7 +3934,7 @@ def crack_liber_primus(
     _t0 = time.perf_counter()
     if emitter:
         emitter.emit_phase(2, 10, "Key Length Consensus & Periodogram Comb", PhaseStatus.STARTED)
-    periods = consensus_key_length_estimation(target_text)
+    periods = list(cached_periods) if cached_periods is not None else consensus_key_length_estimation(target_text)
     top_period = periods[0][0] if periods else 1
     _emit_calc(
         stage="Phase 2: Period Estimation",
@@ -4118,30 +4207,30 @@ def crack_liber_primus(
                 "anytime_p_value": sig_res.anytime_p_value,
                 "stop_reason": sig_res.stop_reason,
             }
-            if (rank_idx == 0 or use_donation_fdr) and evaluate_and_record_donation_elond is not None:
+            if use_donation_fdr:
                 try:
-                    fdr_res = evaluate_and_record_donation_elond(
-                        scope=f"page:{page_key}",
+                    fdr_res = _eval_donation_elond(
                         page=page_key,
                         family=cand_fam,
                         e_value=max(1e-12, float(e_val_eff)),
                     )
-                    sig_info["e_value_fdr"] = fdr_res.get("e_value", e_val_eff)
-                    sig_info["e_alpha_t"] = fdr_res.get("alpha_t", 0.0)
-                    sig_info["e_value_fdr_threshold"] = fdr_res.get("threshold_e", 0.0)
-                    sig_info["donation_fdr_rejected"] = bool(fdr_res.get("rejected", False))
-                    if use_donation_fdr:
-                        is_sig = bool(
-                            sig_info["donation_fdr_rejected"]
-                            and cand_raw_ngram >= score_floor
-                            and word_coverage_ok
-                            and doublet_rate_ok
-                            and segment_consistency_ok
-                            and holdout_ok
-                            and column_cliff_ok
-                        )
-                        sig_info["is_statistically_significant"] = is_sig
-                        sig_info["is_significant"] = is_sig
+                    if fdr_res is not None:
+                        sig_info["e_value_fdr"] = fdr_res.get("e_value", e_val_eff)
+                        sig_info["e_alpha_t"] = fdr_res.get("alpha_t", 0.0)
+                        sig_info["e_value_fdr_threshold"] = fdr_res.get("threshold_e", 0.0)
+                        sig_info["donation_fdr_rejected"] = bool(fdr_res.get("rejected", False))
+                        if use_donation_fdr:
+                            is_sig = bool(
+                                sig_info["donation_fdr_rejected"]
+                                and cand_raw_ngram >= score_floor
+                                and word_coverage_ok
+                                and doublet_rate_ok
+                                and segment_consistency_ok
+                                and holdout_ok
+                                and column_cliff_ok
+                            )
+                            sig_info["is_statistically_significant"] = is_sig
+                            sig_info["is_significant"] = is_sig
                 except (OSError, RuntimeError, ValueError, TypeError):
                     pass
             cand["significance"] = sig_info
@@ -4198,146 +4287,149 @@ def crack_liber_primus(
                 )
 
     # Step 3: Test Canonical Solved Liber Primus Methods (Reference Ground Truth)
-    if _check_cancelled(3, "Canonical Solved Methods"):
-        return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": [], "winner": None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
-
-    _t0 = time.perf_counter()
-    if emitter:
-        emitter.emit_phase(3, 10, "Canonical Solved Methods (Reference Ground Truth)", PhaseStatus.STARTED)
-
     canonical_solved_keys: Set[Tuple[int, ...]] = set()
-    if n >= 2:
-        # 1. Direct Gematria Primus transliteration (Identity cipher)
-        _register_dec_candidate(
-            method="CANONICAL_DIRECT_TRANSLITERATION",
-            dec_indices=list(indices),
-            key_shifts=[0],
-            key_runes="ᚠ",
-            key_latin="IDENTITY",
-            period=1,
-            tier=1,
-        )
+    if not skip_baseline:
+        if _check_cancelled(3, "Canonical Solved Methods"):
+            return {"page_id": page_key, "rune_count": n, "cancelled": True, "top_candidates": [], "winner": None, "calc_steps": calc_steps, "effective_seed": effective_seed, "early_exit": False, "hypothesis_counts": hypothesis_counts, "phase_timings_ms": phase_timings_ms}
 
-        # 2. Atbash in F_29: (28 - c) mod 29 (Page 00 "A warning")
-        _register_dec_candidate(
-            method="CANONICAL_ATBASH_F29",
-            dec_indices=[(28 - c) % M for c in indices],
-            key_shifts=[],
-            key_runes="",
-            key_latin="ATBASH",
-            period=1,
-            tier=1,
-        )
+        _t0 = time.perf_counter()
+        if emitter:
+            emitter.emit_phase(3, 10, "Canonical Solved Methods (Reference Ground Truth)", PhaseStatus.STARTED)
 
-        # 3. Atbash + Caesar (+3) in F_29: ((28 - c) + 3) mod 29 (Koan 1)
-        _register_dec_candidate(
-            method="CANONICAL_ATBASH_SHIFT_3",
-            dec_indices=[((28 - c) + 3) % M for c in indices],
-            key_shifts=[3],
-            key_runes="",
-            key_latin="ATBASH+3",
-            period=1,
-            tier=1,
-        )
+        if n >= 2:
+            # 1. Direct Gematria Primus transliteration (Identity cipher)
+            _register_dec_candidate(
+                method="CANONICAL_DIRECT_TRANSLITERATION",
+                dec_indices=list(indices),
+                key_shifts=[0],
+                key_runes="ᚠ",
+                key_latin="IDENTITY",
+                period=1,
+                tier=1,
+            )
 
-        # 4. Vigenère DIVINITY with Fehu-skip (Welcome)
-        try:
-            dec_div_runes = rune_vigenere_decode_f_skip(target_text, key="DIVINITY", skip_indices=WELCOME_F_SKIP_POSITIONS, preserve_separators=False)
-            dec_div_idx = clean_runes_to_indices(dec_div_runes)
-            if len(dec_div_idx) == n:
-                div_shifts = canonical_key_shifts("DIVINITY")
-                _register_dec_candidate(
-                    method="CANONICAL_VIGENERE_DIVINITY_FSKIP",
-                    dec_indices=dec_div_idx,
-                    key_shifts=div_shifts,
-                    key_runes=latin_to_rune("DIVINITY"),
-                    key_latin="DIVINITY (F-skip)",
-                    period=8,
-                    tier=1,
-                    extra={"is_f_skip": True, "skip_indices": sorted(WELCOME_F_SKIP_POSITIONS)},
-                )
-                if candidates[-1]["score"] >= -2.50:
-                    canonical_solved_keys.add(tuple(div_shifts))
-        except (ValueError, KeyError, IndexError):
-            pass
+            # 2. Atbash in F_29: (28 - c) mod 29 (Page 00 "A warning")
+            _register_dec_candidate(
+                method="CANONICAL_ATBASH_F29",
+                dec_indices=[(28 - c) % M for c in indices],
+                key_shifts=[],
+                key_runes="",
+                key_latin="ATBASH",
+                period=1,
+                tier=1,
+            )
 
-        # 5. Vigenère FIRFUMFERENFE with Fehu-skip (Koan 2)
-        try:
-            dec_firf_runes = rune_vigenere_decode_f_skip(target_text, key="FIRFUMFERENFE", skip_indices=KOAN2_F_SKIP_POSITIONS, preserve_separators=False)
-            dec_firf_idx = clean_runes_to_indices(dec_firf_runes)
-            if len(dec_firf_idx) == n:
-                firf_shifts = canonical_key_shifts("FIRFUMFERENFE")
-                _register_dec_candidate(
-                    method="CANONICAL_VIGENERE_FIRFUMFERENFE_FSKIP",
-                    dec_indices=dec_firf_idx,
-                    key_shifts=firf_shifts,
-                    key_runes=latin_to_rune("FIRFUMFERENFE"),
-                    key_latin="FIRFUMFERENFE (F-skip)",
-                    period=13,
-                    tier=1,
-                    extra={"is_f_skip": True, "skip_indices": sorted(KOAN2_F_SKIP_POSITIONS)},
-                )
-                if candidates[-1]["score"] >= -2.50:
-                    canonical_solved_keys.add(tuple(firf_shifts))
-        except (ValueError, KeyError, IndexError):
-            pass
+            # 3. Atbash + Caesar (+3) in F_29: ((28 - c) + 3) mod 29 (Koan 1)
+            _register_dec_candidate(
+                method="CANONICAL_ATBASH_SHIFT_3",
+                dec_indices=[((28 - c) + 3) % M for c in indices],
+                key_shifts=[3],
+                key_runes="",
+                key_latin="ATBASH+3",
+                period=1,
+                tier=1,
+            )
 
-        # 6. Prime Totient Stream Cipher with Fehu-skip (Page 56 / 73 "An end")
-        try:
-            dec_tot_runes = prime_totient_stream_decode(target_text, offset=0, preserve_separators=False, skip_indices={56})
-            dec_tot_idx = clean_runes_to_indices(dec_tot_runes)
-            if len(dec_tot_idx) == n:
-                _register_dec_candidate(
-                    method="CANONICAL_PRIME_TOTIENT_STREAM_FSKIP",
-                    dec_indices=dec_tot_idx,
-                    key_shifts=[],
-                    key_runes="",
-                    key_latin="phi(primes[i]) = primes[i] - 1 (F-skip @ 56)",
-                    period=0,
-                    tier=1,
-                    extra={"is_f_skip": True, "skip_indices": [56]},
-                )
-        except (ValueError, KeyError, IndexError):
-            pass
-
-        hypothesis_counts["canonical"] += 6
-
-        # Auto-F-skip Viterbi on canonical sliced-page keys ONLY when f_skip=False, 0 in indices, doublet_rate <= 0.015
-        if (not f_skip) and (0 in indices) and triage.get("consecutive_doubles_rate", 1.0) <= 0.015 and n >= 16:
-            for sw in ("DIVINITY", "FIRFUMFERENFE"):
-                sw_shifts = canonical_key_shifts(sw)
-                if tuple(sw_shifts) in canonical_solved_keys:
-                    continue
-                hypothesis_counts["f_skip"] += 1
-                dec_sw, skips_sw, _ = viterbi_f_skip_decode(indices, sw_shifts)
-                if score_composite_runes(dec_sw) >= -2.50:
+            # 4. Vigenère DIVINITY with Fehu-skip (Welcome)
+            try:
+                dec_div_runes = rune_vigenere_decode_f_skip(target_text, key="DIVINITY", skip_indices=WELCOME_F_SKIP_POSITIONS, preserve_separators=False)
+                dec_div_idx = clean_runes_to_indices(dec_div_runes)
+                if len(dec_div_idx) == n:
+                    div_shifts = canonical_key_shifts("DIVINITY")
                     _register_dec_candidate(
-                        method=f"DICTIONARY_FORWARD_FSKIP_PERIOD_{len(sw_shifts)}",
-                        dec_indices=dec_sw,
-                        key_shifts=sw_shifts,
-                        key_runes=indices_to_runes(sw_shifts),
-                        key_latin=f"{sw} (F-skip)",
-                        period=len(sw_shifts),
+                        method="CANONICAL_VIGENERE_DIVINITY_FSKIP",
+                        dec_indices=dec_div_idx,
+                        key_shifts=div_shifts,
+                        key_runes=latin_to_rune("DIVINITY"),
+                        key_latin="DIVINITY (F-skip)",
+                        period=8,
                         tier=1,
-                        extra={"is_f_skip": True, "skip_indices": sorted(skips_sw)},
+                        extra={"is_f_skip": True, "skip_indices": sorted(WELCOME_F_SKIP_POSITIONS)},
                     )
-                    canonical_solved_keys.add(tuple(sw_shifts))
+                    if candidates[-1]["score"] >= -2.50:
+                        canonical_solved_keys.add(tuple(div_shifts))
+            except (ValueError, KeyError, IndexError):
+                pass
 
-    _emit_calc(
-        stage="Phase 3: Canonical Methods",
-        module="taxonomy / solved_pages",
-        formula="Atbash, Caesar(k), Affine(a,b), Vigenere(known keys), Phi/Prime streams",
-        inputs={"candidates": len(candidates), "canonical_keys": len(canonical_solved_keys)},
-        result=f"Candidates={len(candidates)}, CanonicalKeys={len(canonical_solved_keys)}, TopScore={max((c['score'] for c in candidates), default=-99.0):.4f}",
-        verdict="PASS" if any(c.get("raw_ngram_score", -999.0) >= -2.65 for c in candidates) else "INFO",
-    )
+            # 5. Vigenère FIRFUMFERENFE with Fehu-skip (Koan 2)
+            try:
+                dec_firf_runes = rune_vigenere_decode_f_skip(target_text, key="FIRFUMFERENFE", skip_indices=KOAN2_F_SKIP_POSITIONS, preserve_separators=False)
+                dec_firf_idx = clean_runes_to_indices(dec_firf_runes)
+                if len(dec_firf_idx) == n:
+                    firf_shifts = canonical_key_shifts("FIRFUMFERENFE")
+                    _register_dec_candidate(
+                        method="CANONICAL_VIGENERE_FIRFUMFERENFE_FSKIP",
+                        dec_indices=dec_firf_idx,
+                        key_shifts=firf_shifts,
+                        key_runes=latin_to_rune("FIRFUMFERENFE"),
+                        key_latin="FIRFUMFERENFE (F-skip)",
+                        period=13,
+                        tier=1,
+                        extra={"is_f_skip": True, "skip_indices": sorted(KOAN2_F_SKIP_POSITIONS)},
+                    )
+                    if candidates[-1]["score"] >= -2.50:
+                        canonical_solved_keys.add(tuple(firf_shifts))
+            except (ValueError, KeyError, IndexError):
+                pass
 
-    if emitter:
-        emitter.emit_phase(3, 10, "Canonical Solved Methods", PhaseStatus.COMPLETED)
-    phase_timings_ms["phase_3"] = round((time.perf_counter() - _t0) * 1000.0, 2)
+            # 6. Prime Totient Stream Cipher with Fehu-skip (Page 56 / 73 "An end")
+            try:
+                dec_tot_runes = prime_totient_stream_decode(target_text, offset=0, preserve_separators=False, skip_indices={56})
+                dec_tot_idx = clean_runes_to_indices(dec_tot_runes)
+                if len(dec_tot_idx) == n:
+                    _register_dec_candidate(
+                        method="CANONICAL_PRIME_TOTIENT_STREAM_FSKIP",
+                        dec_indices=dec_tot_idx,
+                        key_shifts=[],
+                        key_runes="",
+                        key_latin="phi(primes[i]) = primes[i] - 1 (F-skip @ 56)",
+                        period=0,
+                        tier=1,
+                        extra={"is_f_skip": True, "skip_indices": [56]},
+                    )
+            except (ValueError, KeyError, IndexError):
+                pass
+
+            hypothesis_counts["canonical"] += 6
+
+            # Auto-F-skip Viterbi on canonical sliced-page keys ONLY when f_skip=False, 0 in indices, doublet_rate <= 0.015
+            if (not f_skip) and (0 in indices) and triage.get("consecutive_doubles_rate", 1.0) <= 0.015 and n >= 16:
+                for sw in ("DIVINITY", "FIRFUMFERENFE"):
+                    sw_shifts = canonical_key_shifts(sw)
+                    if tuple(sw_shifts) in canonical_solved_keys:
+                        continue
+                    hypothesis_counts["f_skip"] += 1
+                    dec_sw, skips_sw, _ = viterbi_f_skip_decode(indices, sw_shifts)
+                    if score_composite_runes(dec_sw) >= -2.50:
+                        _register_dec_candidate(
+                            method=f"DICTIONARY_FORWARD_FSKIP_PERIOD_{len(sw_shifts)}",
+                            dec_indices=dec_sw,
+                            key_shifts=sw_shifts,
+                            key_runes=indices_to_runes(sw_shifts),
+                            key_latin=f"{sw} (F-skip)",
+                            period=len(sw_shifts),
+                            tier=1,
+                            extra={"is_f_skip": True, "skip_indices": sorted(skips_sw)},
+                        )
+                        canonical_solved_keys.add(tuple(sw_shifts))
+
+        _emit_calc(
+            stage="Phase 3: Canonical Methods",
+            module="taxonomy / solved_pages",
+            formula="Atbash, Caesar(k), Affine(a,b), Vigenere(known keys), Phi/Prime streams",
+            inputs={"candidates": len(candidates), "canonical_keys": len(canonical_solved_keys)},
+            result=f"Candidates={len(candidates)}, CanonicalKeys={len(canonical_solved_keys)}, TopScore={max((c['score'] for c in candidates), default=-99.0):.4f}",
+            verdict="PASS" if any(c.get("raw_ngram_score", -999.0) >= -2.65 for c in candidates) else "INFO",
+        )
+
+        if emitter:
+            emitter.emit_phase(3, 10, "Canonical Solved Methods", PhaseStatus.COMPLETED)
+        phase_timings_ms["phase_3"] = round((time.perf_counter() - _t0) * 1000.0, 2)
+    else:
+        phase_timings_ms["phase_3"] = 0.0
 
     # Phase 3 Early Exit: if not deep and any Phase 3 candidate has raw_ngram_score >= -2.65
-    if (not deep) and any(c.get("raw_ngram_score", -999.0) >= -2.65 for c in candidates):
+    if (not skip_baseline) and (not deep) and any(c.get("raw_ngram_score", -999.0) >= -2.65 for c in candidates):
         _t10 = time.perf_counter()
         p3_dedup = _deduplicate_candidates(candidates)
         p3_dedup.sort(key=lambda x: -x["score"])
@@ -4362,35 +4454,31 @@ def crack_liber_primus(
                     emitter.emit_phase(10, 10, "Surrogate Shuffle Significance Validation", PhaseStatus.COMPLETED)
                 best_candidate = p3_top[0]
                 sig_info_best = best_candidate.get("significance")
-                if log_canonical_attempt:
-                    input_digest = f"runes_{n}_{compute_unigram_ic(indices):.4f}"
-                    params = {
-                        "method": best_candidate["method"],
-                        "period": best_candidate.get("period", 0),
-                        "key": best_candidate.get("key_latin", ""),
-                        "score": best_candidate["score"],
-                        "z_score": sig_info_best["z_score"] if sig_info_best else 0.0,
-                        "p_adj": sig_info_best["p_adj"] if sig_info_best else 1.0,
-                    }
-                    try:
-                        log_canonical_attempt(
-                            page=page_key,
-                            method=best_candidate["method"],
-                            parameters=params,
-                            input_digest=input_digest,
-                            score=best_candidate["score"],
-                            passed=bool(sig_info_best and sig_info_best["is_statistically_significant"]),
-                            result_preview=best_candidate["plaintext_latin"][:150],
-                        )
-                    except (OSError, RuntimeError, ValueError):
-                        pass
+                input_digest = f"runes_{n}_{compute_unigram_ic(indices):.4f}"
+                params = {
+                    "method": best_candidate["method"],
+                    "period": best_candidate.get("period", 0),
+                    "key": best_candidate.get("key_latin", ""),
+                    "score": best_candidate["score"],
+                    "z_score": sig_info_best["z_score"] if sig_info_best else 0.0,
+                    "p_adj": sig_info_best["p_adj"] if sig_info_best else 1.0,
+                }
+                _log_canonical(
+                    page=page_key,
+                    method=best_candidate["method"],
+                    parameters=params,
+                    input_digest=input_digest,
+                    score=best_candidate["score"],
+                    passed=bool(sig_info_best and sig_info_best["is_statistically_significant"]),
+                    result_preview=best_candidate["plaintext_latin"][:150],
+                )
                 tested_words_count = 0
-                if get_tested_words:
+                if (not defer_ledger_writes) and get_tested_words:
                     try:
                         tested_words_count = len(get_tested_words(page=page_key))
                     except (OSError, RuntimeError, ValueError):
                         pass
-                return {
+                return _attach_deferred_payload({
                     "page_id": page_key,
                     "rune_count": n,
                     "triage": triage,
@@ -4411,7 +4499,7 @@ def crack_liber_primus(
                         "metal_gpu": get_metal_device_info() if is_metal_available() else {"available": False},
                         "neural_engine": {"available": False, "skipped": True},
                     },
-                }
+                })
 
     # Step 4: Periodic Solvers on candidate periods (Unicity cap + Sinkov pre-gate applied ONLY here)
     if _check_cancelled(4, "Periodic Solvers & Coupled Hill Climbing"):
@@ -4779,11 +4867,7 @@ def crack_liber_primus(
                     "result_preview": key_display,
                 })
 
-    if record_attempts_batch and dict_ledger_batch:
-        try:
-            record_attempts_batch(dict_ledger_batch)
-        except (OSError, RuntimeError, ValueError):
-            pass
+    _record_attempts(dict_ledger_batch)
 
     _emit_calc(
         stage="Phase 6: Beaufort Dictionary",
@@ -4923,11 +5007,7 @@ def crack_liber_primus(
                             "result_preview": comp_display,
                         })
 
-            if record_attempts_batch and comp_ledger_batch:
-                try:
-                    record_attempts_batch(comp_ledger_batch)
-                except (OSError, RuntimeError, ValueError):
-                    pass
+            _record_attempts(comp_ledger_batch)
             compound_ran = True
         except (RuntimeError, ValueError, TypeError, OSError):
             pass
@@ -5104,11 +5184,7 @@ def crack_liber_primus(
                 "result_preview": preview,
             })
 
-    if record_attempts_batch and attempts_to_record:
-        try:
-            record_attempts_batch(attempts_to_record, sync_vector=False)
-        except (OSError, RuntimeError, ValueError):
-            pass
+    _record_attempts(attempts_to_record, sync_vector=False)
 
     raw_crib_hits.sort(key=_rank_crib_hit, reverse=True)
     crib_hits: List[dict] = []
@@ -5219,7 +5295,7 @@ def crack_liber_primus(
                     hit.setdefault("raw_score", hit.get("score", 0.0))
                     _register_candidate(hit)
 
-        if sweep_autokey_z29 is not None:
+        if np is not None and sweep_autokey_z29 is not None:
             primers = sacred_list[:750] if deep else sacred_list[:250]
             hypothesis_counts["autokey"] += len(primers) * 6
             ak_hits = sweep_autokey_z29(
@@ -5239,7 +5315,7 @@ def crack_liber_primus(
                         tier=1,
                     )
 
-        if sweep_transposition_z29 is not None and (
+        if np is not None and sweep_transposition_z29 is not None and (
             triage.get("classification") == "TRANSPOSITION_LAYER" or deep
         ):
             tr_words = sacred_list[:750] if deep else sacred_list[:250]
@@ -5260,7 +5336,7 @@ def crack_liber_primus(
                     )
 
         best_so_far = max((c.get("score", -999.0) for c in candidates), default=-999.0)
-        if solve_masc_z29 is not None and (
+        if np is not None and solve_masc_z29 is not None and (
             triage.get("classification") == "MONOALPHABETIC_SUBSTITUTION"
             or (deep and best_so_far < -2.65)
         ):
@@ -5291,7 +5367,7 @@ def crack_liber_primus(
                         tier=int(hit.get("tier", 1)),
                     )
 
-        if sweep_progressive_and_word_reset_z29 is not None:
+        if np is not None and sweep_progressive_and_word_reset_z29 is not None:
             pw_words = sacred_list[:750] if deep else sacred_list[:250]
             hypothesis_counts["progressive"] += len(pw_words) * 2 + 56
             pw_hits = sweep_progressive_and_word_reset_z29(
@@ -5363,7 +5439,7 @@ def crack_liber_primus(
                                 tier=1,
                             )
 
-        if (hill_dim >= 2 or deep) and n >= 16:
+        if np is not None and (hill_dim >= 2 or deep) and n >= 16:
             from ciphers.hill29 import sweep_hill_ciphertext_only
 
             h_dims = (hill_dim,) if hill_dim >= 2 else (2, 3)
@@ -5392,7 +5468,7 @@ def crack_liber_primus(
                             tier=1,
                         )
 
-        if (sbox or deep) and n >= 12:
+        if np is not None and (sbox or deep) and n >= 12:
             from ciphers.spectral_sbox import sweep_nonlinear_z29
 
             sb_res = sweep_nonlinear_z29(indices, top_k=4, cancel_event=cancel_event)
@@ -5482,6 +5558,7 @@ def crack_liber_primus(
         try:
             glm_lm = build_high_order_z29_lm(order=4, lm_mode="glm", cache_dir=None)
             glm_pool = candidates[:max(28, top_k * 4)]
+            glm_uniform = math.log(1.0 / 29.0)
             for c in glm_pool:
                 c_runes = c.get("plaintext_runes") or ""
                 c_idx = [INDEX_BY_RUNE[ch] for ch in c_runes if ch in INDEX_BY_RUNE]
@@ -5491,7 +5568,12 @@ def crack_liber_primus(
                     total_lp = sum(float(glm_lm.log_prob(c_idx[max(0, i - 3):i], c_idx[i])) for i in range(len(c_idx)))
                     c["glm_score"] = round(total_lp / len(c_idx), 4)
                 else:
-                    c["glm_score"] = 0.0
+                    c["glm_score"] = round(glm_uniform, 4)
+                c["glm_coherent"] = bool(c_idx and c["glm_score"] >= -2.75)
+                glm_lift = c["glm_score"] - glm_uniform
+                base_blend = float(c.get("blended_score", c["score"]))
+                c["blended_score"] = round(base_blend + 0.25 * glm_lift, 4)
+            candidates.sort(key=lambda x: -x.get("blended_score", x["score"]))
         except (RuntimeError, ValueError, TypeError, AttributeError):
             pass
     phase_timings_ms["phase_9c"] = round((time.perf_counter() - _t9c) * 1000.0, 2)
@@ -5501,7 +5583,7 @@ def crack_liber_primus(
         top_candidates = []
     else:
         t1_cands = [c for c in candidates if c.get("tier") == 1]
-        reserve_slots = min(2, max(1, top_k - 1), len(t1_cands)) if top_k >= 2 else min(1, len(t1_cands))
+        reserve_slots = min(2, max(1, top_k - 1), len(t1_cands)) if top_k >= 2 else 0
         reserved_t1 = t1_cands[:reserve_slots]
         reserved_ids = {id(c) for c in reserved_t1}
         remaining = [c for c in candidates if id(c) not in reserved_ids]
@@ -5523,7 +5605,7 @@ def crack_liber_primus(
     sig_info_best = best_candidate.get("significance") if best_candidate else None
 
     # Automatic SQLite Ledger Logging
-    if log_canonical_attempt and best_candidate:
+    if best_candidate:
         input_digest = f"runes_{n}_{compute_unigram_ic(indices):.4f}"
         params = {
             "method": best_candidate["method"],
@@ -5533,21 +5615,18 @@ def crack_liber_primus(
             "z_score": sig_info_best["z_score"] if sig_info_best else 0.0,
             "p_adj": sig_info_best["p_adj"] if sig_info_best else 1.0,
         }
-        try:
-            log_canonical_attempt(
-                page=page_key,
-                method=best_candidate["method"],
-                parameters=params,
-                input_digest=input_digest,
-                score=best_candidate["score"],
-                passed=bool(sig_info_best and sig_info_best["is_statistically_significant"]),
-                result_preview=best_candidate["plaintext_latin"][:150],
-            )
-        except (OSError, RuntimeError, ValueError):
-            pass
+        _log_canonical(
+            page=page_key,
+            method=best_candidate["method"],
+            parameters=params,
+            input_digest=input_digest,
+            score=best_candidate["score"],
+            passed=bool(sig_info_best and sig_info_best["is_statistically_significant"]),
+            result_preview=best_candidate["plaintext_latin"][:150],
+        )
 
     tested_words_count = 0
-    if get_tested_words:
+    if (not defer_ledger_writes) and get_tested_words:
         try:
             tested_words_count = len(get_tested_words(page=page_key))
         except (OSError, RuntimeError, ValueError):
@@ -5556,7 +5635,7 @@ def crack_liber_primus(
     if emitter:
         emitter.emit_phase(10, 10, "Surrogate Shuffle Significance Validation", PhaseStatus.COMPLETED)
 
-    return {
+    return _attach_deferred_payload({
         "page_id": page_key,
         "rune_count": n,
         "triage": triage,
@@ -5577,4 +5656,4 @@ def crack_liber_primus(
             "metal_gpu": get_metal_device_info() if is_metal_available() else {"available": False},
             "neural_engine": get_ane_device_info() if is_ane_available() else {"available": False},
         },
-    }
+    })

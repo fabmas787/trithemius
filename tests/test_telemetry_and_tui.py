@@ -481,6 +481,33 @@ class TestTextualAppHeadless(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(leaderboard.get_row_at(0)[2], "M_SCORE")
             self.assertEqual(leaderboard.get_row_at(1)[2], "M_ZHIGH")
 
+    async def test_safe_call_from_thread_and_reset_solver_view(self) -> None:
+        from workstation.core.workstation import TerminalWorkstation
+        from workstation.ui.tui_dashboard import TrithemiusApp
+
+        ws = TerminalWorkstation()
+        app = TrithemiusApp(workstation=ws)
+
+        async with app.run_test(size=(140, 40)) as pilot:
+            app.active_candidates_map["x"] = 1
+            app.live_candidates["x"] = {"candidate_id": "x"}
+            app.current_candidate_count = 3
+            app._reset_solver_view("Test Title", sort_by_z=True)
+            await pilot.pause()
+            self.assertEqual(app.active_candidates_map, {})
+            self.assertEqual(app.live_candidates, {})
+            self.assertEqual(app.current_candidate_count, 0)
+            self.assertTrue(app.leaderboard_sort_by_z)
+
+            with patch.object(app, "call_from_thread", side_effect=RuntimeError("shutting down")):
+                app._safe_call_from_thread(lambda: None)
+
+        # Outside run_test, is_running is False -> _safe_call_from_thread must no-op without calling call_from_thread
+        called = []
+        with patch.object(app, "call_from_thread", side_effect=lambda *a, **k: called.append(a)):
+            app._safe_call_from_thread(lambda: None)
+        self.assertEqual(called, [])
+
 
 if __name__ == "__main__":
     unittest.main()
