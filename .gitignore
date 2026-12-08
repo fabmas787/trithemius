@@ -60,12 +60,16 @@ vectordb/*.tmp
 vectordb/*.bak*
 vectordb/importtime_*.txt
 vectordb/cache.sqlite3*
+reports/crack_batch_*.json
+reports/crack_batch_*.md
 
 # Agent worktrees and scratch directories
 .manus/
 .agents/
 .placeholder
 .superpowers/
+.mcp.json
+skills-lock.json
 
 # Editor and IDE configurations
 .vscode/
