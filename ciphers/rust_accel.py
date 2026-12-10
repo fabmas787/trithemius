@@ -4,8 +4,9 @@ Pure ciphers/ module (zero imports from agents/ or workstation/).
 
 Provides GIL-free, rayon-parallelized native kernels for packed-u32 N-gram
 language modeling, MASC beam search + 2-opt polish, skip-aware FST beam
-decoding, and exact F-skip Viterbi decoding, with transparent pure-Python
-fallbacks when TRITHEMIUS_NO_RUST=1 or the extension is unavailable.
+decoding, exact F-skip / trigger-mask list-Viterbi decoding, and GF(29)
+linear algebra (RREF and batch rank), with transparent pure-Python fallbacks
+when TRITHEMIUS_NO_RUST=1 or the extension is unavailable.
 """
 
 from __future__ import annotations
@@ -16,13 +17,16 @@ import threading
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 logger = logging.getLogger("rust_accel")
+if not any(isinstance(h, logging.NullHandler) for h in logger.handlers):
+    logger.addHandler(logging.NullHandler())
 
 M = 29
-_EXPECTED_RUST_ABI = 1
+_EXPECTED_RUST_ABI = 2
 
 _MOD: Optional[Any] = None
 _LOAD_ATTEMPTED = False
 _LOAD_LOCK = threading.Lock()
+_LAST_STATUS = "uninitialized"
 _FLAT_TRIGRAM_CACHE: Optional[Tuple[Any, List[float]]] = None
 _CACHE_LOCK = threading.Lock()
 
@@ -33,8 +37,9 @@ def _is_disabled() -> bool:
 
 def _load_rust_mod() -> Optional[Any]:
     """Lazily import `trithemius_rs` and verify its ABI version."""
-    global _MOD, _LOAD_ATTEMPTED
+    global _MOD, _LOAD_ATTEMPTED, _LAST_STATUS
     if _is_disabled():
+        _LAST_STATUS = "disabled (TRITHEMIUS_NO_RUST=1)"
         return None
     if _MOD is not None:
         return _MOD
@@ -52,12 +57,15 @@ def _load_rust_mod() -> Optional[Any]:
             abi_fn = getattr(trithemius_rs, "abi_version", None)
             if abi_fn is None or int(abi_fn()) != _EXPECTED_RUST_ABI:
                 logger.debug("trithemius_rs ABI mismatch; falling back to Python")
+                _LAST_STATUS = "abi_mismatch (python fallback)"
                 _LOAD_ATTEMPTED = True
                 return None
             _MOD = trithemius_rs
+            _LAST_STATUS = f"active (ABI v{_EXPECTED_RUST_ABI})"
             return _MOD
         except Exception as exc:
             logger.debug(f"trithemius_rs unavailable: {exc}")
+            _LAST_STATUS = "unavailable (python fallback)"
             _LOAD_ATTEMPTED = True
             return None
 
@@ -65,6 +73,12 @@ def _load_rust_mod() -> Optional[Any]:
 def is_rust_available() -> bool:
     """Return True if trithemius_rs is loaded, enabled, and ABI-compatible."""
     return _load_rust_mod() is not None
+
+
+def get_rust_status() -> str:
+    """Return human-readable status string for trithemius_rs acceleration."""
+    _load_rust_mod()
+    return _LAST_STATUS
 
 
 def _flatten_u(u_tbl: Sequence[float]) -> List[float]:
@@ -117,6 +131,29 @@ def train_rust_ngram_lm(
         return mod.RustNgramLM.train(seqs_u8, int(order), float(alpha), base_u)
     except Exception as exc:
         logger.debug(f"train_rust_ngram_lm fallback: {exc}")
+        return None
+
+
+def rust_score_with_abort(
+    rust_lm: Any,
+    indices: Sequence[int],
+    best_score: float,
+) -> Optional[Tuple[bool, Optional[float]]]:
+    """
+    Call RustNgramLM.score_with_abort via capability probing.
+    Returns (supported_and_completed, score_or_none_if_aborted), or None if unavailable.
+    """
+    if _is_disabled() or rust_lm is None:
+        return None
+    fn = getattr(rust_lm, "score_with_abort", None)
+    if fn is None:
+        return None
+    try:
+        idx_u8 = [int(x) % M for x in indices]
+        val = fn(idx_u8, float(best_score))
+        return True, (float(val) if val is not None else None)
+    except Exception as exc:
+        logger.debug(f"rust_score_with_abort fallback: {exc}")
         return None
 
 
@@ -234,4 +271,84 @@ def rust_viterbi_f_skip(
         return list(dec), set(int(s) for s in skips), float(best_sc)
     except Exception as exc:
         logger.debug(f"rust_viterbi_f_skip fallback: {exc}")
+        return None
+
+
+def rust_viterbi_f_skip_topk(
+    indices: Sequence[int],
+    key_shifts: Sequence[int],
+    u_tbl: Sequence[float],
+    b_tbl: Sequence[Sequence[float]],
+    trigger_mask: int = 1,
+    allow_reset: bool = False,
+    allow_double_advance: bool = False,
+    top_k: int = 1,
+    cancel_event: Any = None,
+) -> Optional[Tuple[List[Tuple[List[int], Set[int], float]], bool]]:
+    """Run Rust generalized trigger-mask list-Viterbi decoder with cancellation."""
+    mod = _load_rust_mod()
+    if mod is None:
+        return None
+    fn = getattr(mod, "rust_viterbi_f_skip_decode_topk", None)
+    if fn is None:
+        return None
+    try:
+        idx_u8 = [int(x) % M for x in indices]
+        ks_u8 = [int(x) % M for x in key_shifts]
+        u_flat = _flatten_u(u_tbl)
+        b_flat = _flatten_b(b_tbl)
+        raw_paths, cancelled = fn(
+            idx_u8,
+            ks_u8,
+            u_flat,
+            b_flat,
+            int(trigger_mask) & 0xFFFFFFFF,
+            bool(allow_reset),
+            bool(allow_double_advance),
+            int(top_k),
+            cancel_event,
+        )
+        paths = [(list(dec), set(int(s) for s in ints), float(sc)) for dec, ints, sc in raw_paths]
+        return paths, bool(cancelled)
+    except Exception as exc:
+        logger.debug(f"rust_viterbi_f_skip_topk fallback: {exc}")
+        return None
+
+
+def rust_f29_rref(
+    rows: Sequence[Sequence[int]],
+    cancel_event: Any = None,
+    timeout_ms: Optional[int] = None,
+) -> Optional[Tuple[List[List[int]], int]]:
+    """Run Rust dense GF(29) RREF solver if available."""
+    mod = _load_rust_mod()
+    if mod is None:
+        return None
+    fn = getattr(mod, "rust_f29_rref", None)
+    if fn is None:
+        return None
+    try:
+        rows_u8 = [[int(x) % M for x in r] for r in rows]
+        rref_rows, rank = fn(rows_u8, cancel_event, timeout_ms)
+        return [list(r) for r in rref_rows], int(rank)
+    except (InterruptedError, TimeoutError):
+        raise
+    except Exception as exc:
+        logger.debug(f"rust_f29_rref fallback: {exc}")
+        return None
+
+
+def rust_f29_batch_rank(matrices: Sequence[Sequence[Sequence[int]]]) -> Optional[List[int]]:
+    """Run Rust batch GF(29) matrix rank computation if available."""
+    mod = _load_rust_mod()
+    if mod is None:
+        return None
+    fn = getattr(mod, "rust_f29_batch_rank", None)
+    if fn is None:
+        return None
+    try:
+        mats_u8 = [[[int(x) % M for x in r] for r in m] for m in matrices]
+        return [int(rk) for rk in fn(mats_u8)]
+    except Exception as exc:
+        logger.debug(f"rust_f29_batch_rank fallback: {exc}")
         return None

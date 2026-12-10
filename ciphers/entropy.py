@@ -20,7 +20,7 @@ Usage:
 import math
 from collections import Counter
 import string
-from typing import List, Tuple, Dict, Optional, Any
+from typing import List, Tuple, Dict, Optional, Any, Sequence, Union
 
 try:
     from ciphers.agrippa import INDEX_BY_RUNE
@@ -154,6 +154,43 @@ def miller_madow_entropy(data: str, alphabet_size: Optional[int] = None) -> floa
     if res > max_h:
         res = max_h
     return res
+
+
+def chao_shen_entropy(data: Union[str, Sequence[int]], alphabet_size: int = 29) -> float:
+    """
+    Compute Chao-Shen bias-corrected entropy in base-2 bits per symbol using
+    Good-Turing sample coverage and Horvitz-Thompson inclusion adjustment.
+    """
+    if isinstance(data, str):
+        items: Sequence[Any] = _clean_runic_data(data) if alphabet_size == 29 else list(data)
+    else:
+        items = list(data)
+
+    length = len(items)
+    if length == 0:
+        return 0.0
+
+    counts = Counter(items)
+    f1 = sum(1 for c in counts.values() if c == 1)
+    if f1 == length:
+        f1 = length - 1
+    c_hat = 1.0 - (f1 / length)
+    if c_hat <= 0.0:
+        return 0.0
+
+    terms: List[float] = []
+    for cnt in counts.values():
+        if cnt <= 0:
+            continue
+        p_adj = c_hat * (cnt / length)
+        if p_adj <= 0.0:
+            continue
+        denom = 1.0 if p_adj >= 1.0 else -math.expm1(length * math.log1p(-p_adj))
+        if denom > 0.0:
+            terms.append(-(p_adj * math.log2(p_adj)) / denom)
+
+    val = math.fsum(terms)
+    return round(max(0.0, val), 4)
 
 
 def normalized_entropy(data: str, alphabet_size: Optional[int] = None) -> float:

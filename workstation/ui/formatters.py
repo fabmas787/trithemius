@@ -207,6 +207,33 @@ class ConsoleRenderer:
 
 
     def print_crack(self, data: dict):
+        diag_tool = data.get("diagnostic_tool")
+        if diag_tool:
+            diag_status = data.get("diagnostic_status", "unknown")
+            diag_id = data.get("diag_id")
+            summary = data.get("diagnostic_summary") or {}
+            print(f"\n+--- [LIBER PRIMUS DIAGNOSTIC: {str(diag_tool).upper()}] -----------------------")
+            print(f"| Target Input:    {str(data.get('target_input', ''))[:55]}")
+            print(f"| Status:          {diag_status} (diag_id={diag_id})")
+            if isinstance(summary, dict):
+                if summary.get("error"):
+                    print(f"| Error:           {summary['error']}")
+                for key in ("rank", "monomials", "keys_audited", "steps_used", "prime", "curves_tested", "best_score"):
+                    if key in summary and summary[key] is not None:
+                        print(f"| {key:<16} {summary[key]}")
+                if summary.get("univariate_polys"):
+                    print(f"| univariate_polys: {summary['univariate_polys']}")
+                if summary.get("findings"):
+                    print(f"| findings ({len(summary['findings'])}): {summary['findings'][:3]}")
+                if summary.get("batch_gcd_factors"):
+                    print(f"| batch_gcd:       {len(summary['batch_gcd_factors'])} shared factors")
+                if summary.get("top_candidates"):
+                    print("| top_candidates:")
+                    for idx, cand in enumerate(summary["top_candidates"][:3], 1):
+                        print(f"|   {idx}. [{cand.get('score', 0):+.4f}] {cand.get('coord')}/{cand.get('mode')} curve={cand.get('curve')} -> {cand.get('plaintext_latin', '')[:44]}")
+            print("+--------------------------------------------------------------------------\n")
+            return
+
         triage = data.get("triage", {})
         print("\n+--- [LIBER PRIMUS CRYPTANALYTIC SOLVER] ----------------------------------")
         if data.get("source_file"):
@@ -217,6 +244,10 @@ class ConsoleRenderer:
             print(f"| Target Runes:    {data.get('rune_count', 0)}")
         print(f"| Triage Status:   {triage.get('classification', 'N/A')} (Kappa: {triage.get('normalized_kappa', 0):.3f}, IC: {triage.get('ic', 0):.4f})")
         print(f"| Consensus Period: Top Period m = {data.get('top_period', 1)}")
+        if data.get("unicity_status") == "UNDERDETERMINED":
+            print("| Unicity:         UNDERDETERMINED")
+        if data.get("interrupter_mode") and data.get("interrupter_mode") != "NONE":
+            print(f"| Interrupter Mode: {data['interrupter_mode']}")
 
         candidates = data.get("top_candidates", [])
         if candidates:
@@ -632,6 +663,7 @@ class ConsoleRenderer:
         print(f"| Hardware Profile:{telemetry['profile_desc']}")
         print(f"| Corpus Files:    {telemetry['corpus_files']} files in corpus/")
         print(f"| Official PGP:    {telemetry['pgp_key_id']} ({telemetry['pgp_fingerprint']}...)")
+        print(f"| Rust Kernels:    {telemetry.get('rust_status', 'unavailable')}")
         print("+--------------------------------------------------------------------------\n")
 
     def print_hill(self, data: dict):

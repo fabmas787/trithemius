@@ -5,7 +5,10 @@ from __future__ import annotations
 import threading
 import unittest
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 from ciphers.agrippa import INDEX_BY_RUNE, latin_to_rune
 from ciphers.hill29 import (
@@ -24,13 +27,13 @@ def _to_indices(text: str) -> list[int]:
 
 def _encrypt_hill(pt: list[int], k_mat: list[list[int]], v_vec: list[int] | None = None, phase: int = 0) -> list[int]:
     d = len(k_mat)
-    k_np = np.asarray(k_mat, dtype=np.int64) % 29
-    v_np = np.asarray(v_vec if v_vec is not None else [0] * d, dtype=np.int64) % 29
+    v_list = [int(x) % 29 for x in v_vec] if v_vec is not None else [0] * d
     out = list(pt)
     usable = ((len(pt) - phase) // d) * d
-    blocks = np.asarray(pt[phase : phase + usable], dtype=np.int64).reshape(-1, d)
-    enc = ((blocks @ k_np.T) + v_np[None, :]) % 29
-    out[phase : phase + usable] = enc.ravel().tolist()
+    for off in range(phase, phase + usable, d):
+        blk = pt[off : off + d]
+        for r in range(d):
+            out[off + r] = (sum(k_mat[r][c] * blk[c] for c in range(d)) + v_list[r]) % 29
     return out
 
 
@@ -44,8 +47,10 @@ class TestHill29(unittest.TestCase):
         det, inv = f29_matrix_det_inv(mat)
         self.assertNotEqual(det, 0)
         self.assertIsNotNone(inv)
-        prod = (np.asarray(mat) @ inv) % 29
-        self.assertTrue(np.array_equal(prod, np.eye(3, dtype=np.int64)))
+        inv_list = inv.tolist() if hasattr(inv, "tolist") else inv
+        prod = [[sum(mat[r][k] * inv_list[k][c] for k in range(3)) % 29 for c in range(3)] for r in range(3)]
+        eye3 = [[1 if r == c else 0 for c in range(3)] for r in range(3)]
+        self.assertEqual(prod, eye3)
 
     def test_ciphertext_only_hill_d2_d3_d4_and_phase(self) -> None:
         pt = _to_indices(

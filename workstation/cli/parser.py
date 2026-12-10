@@ -160,7 +160,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_crk.add_argument("--glm", action="store_true", help="Score shortlist candidates with 4-gram GLM Z_29 language model")
     p_crk.add_argument("--fdr", action="store_true", help="Apply Donation e-LOND sequential FDR gating on significance")
     p_crk.add_argument("--auto", action="store_true", help="Adaptively select and escalate solver tiers (0-3) from triage signals")
-    p_crk.add_argument("--timeout", type=_positive_float, default=None, help="Hard per-page wall-clock timeout in seconds (spawns isolated worker with --auto)")
+    p_crk.add_argument(
+        "--interrupter-mode",
+        type=str,
+        choices=["none", "plaintext-pause", "ciphertext-passthrough"],
+        default=None,
+        help="Explicit Fehu trigger domain: none, plaintext-pause, or ciphertext-passthrough",
+    )
+    p_crk.add_argument("--algebraic", action="store_true", help="Opt-in bounded Macaulay/XL algebraic solver over GF(29)")
+    p_crk.add_argument("--rsa-audit", action="store_true", help="Opt-in bounded RSA/OpenPGP audit (Wiener, Fermat, Pollard, Batch GCD)")
+    p_crk.add_argument("--ecc-stream", action="store_true", help="Opt-in bounded E(F_p) coordinate keystream sweep")
+    p_crk.add_argument("--max-degree", type=_positive_int, default=None, help="Macaulay degree cap for --algebraic (default: 2, max: 4)")
+    p_crk.add_argument("--max-monomials", type=_positive_int, default=None, help="Macaulay monomial cap for --algebraic (default: 256, max: 1024)")
+    p_crk.add_argument("--max-steps", type=_positive_int, default=None, help="Iteration cap for --rsa-audit (max: 500000) or --ecc-stream (max: 100000)")
+    p_crk.add_argument("--ecc-prime", type=_positive_int, default=None, help="Prime modulus for --ecc-stream (default: 3301, <= 64 bits)")
+    p_crk.add_argument("--ecc-curve", type=str, default=None, help="Specific curve coefficients a,b for --ecc-stream")
+    p_crk.add_argument("--timeout", type=_positive_float, default=None, help="Hard per-page wall-clock timeout in seconds (spawns isolated worker with --auto; max 60s for P3)")
     p_crk.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Format CLI output as machine-readable JSON")
 
     # crack-batch subcommand
@@ -428,15 +443,40 @@ def _dispatch_cli_subcommand(
             mc_mode="betting" if parsed_args.betting_mc else "besag_clifford",
             use_glm=parsed_args.glm,
             use_donation_fdr=parsed_args.fdr,
+            interrupter_mode=parsed_args.interrupter_mode,
+            algebraic=parsed_args.algebraic,
+            rsa_audit=parsed_args.rsa_audit,
+            ecc_stream=parsed_args.ecc_stream,
         )
-        from workstation.commands import validate_crack_auto_conflicts
+        from workstation.commands import (
+            parse_ecc_curve_spec,
+            validate_crack_auto_conflicts,
+            validate_crack_p3_options,
+        )
 
-        conflict_err = validate_crack_auto_conflicts(parsed_args.auto, crack_kwargs)
+        val_opts = dict(crack_kwargs)
+        val_opts["auto"] = parsed_args.auto
+        val_opts["timeout"] = parsed_args.timeout
+        val_opts["max_degree"] = parsed_args.max_degree
+        val_opts["max_monomials"] = parsed_args.max_monomials
+        val_opts["max_steps"] = parsed_args.max_steps
+        val_opts["ecc_prime"] = parsed_args.ecc_prime
+        val_opts["ecc_curve"] = parsed_args.ecc_curve
+
+        conflict_err = validate_crack_auto_conflicts(parsed_args.auto, val_opts) or validate_crack_p3_options(val_opts)
         if conflict_err:
             if parser is not None:
                 parser.error(conflict_err)
             raise ValueError(conflict_err)
-        if parsed_args.auto or parsed_args.timeout is not None:
+
+        crack_kwargs["max_degree"] = parsed_args.max_degree if parsed_args.max_degree is not None else 2
+        crack_kwargs["max_monomials"] = parsed_args.max_monomials if parsed_args.max_monomials is not None else 256
+        crack_kwargs["max_steps"] = parsed_args.max_steps
+        crack_kwargs["ecc_prime"] = parsed_args.ecc_prime if parsed_args.ecc_prime is not None else 3301
+        crack_kwargs["ecc_curve"] = (
+            parse_ecc_curve_spec(parsed_args.ecc_curve) if parsed_args.ecc_curve is not None else None
+        )
+        if parsed_args.auto or parsed_args.timeout is not None or parsed_args.algebraic or parsed_args.rsa_audit or parsed_args.ecc_stream:
             crack_kwargs["auto"] = parsed_args.auto
             crack_kwargs["timeout"] = parsed_args.timeout
         res = ws.run_crack(parsed_args.text, **crack_kwargs)

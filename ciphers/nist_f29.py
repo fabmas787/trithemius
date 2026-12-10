@@ -149,6 +149,38 @@ def exact_binomial_pvalue(k: int, n: int, p: float) -> float:
     return min(1.0, max(0.0, total))
 
 
+def exact_double_rune_suppression_pvalue(indices: Sequence[int], n: int = 29) -> Dict[str, Any]:
+    """
+    Exact lower-tail Binomial(L - 1, 1 / n) CDF p-value for adjacent identical symbols C_t == C_{t+1}.
+    Detects anti-repeat filtering and Autokey doublet suppression against uniform noise.
+    """
+    if isinstance(n, bool) or not isinstance(n, int) or n < 2:
+        raise ValueError(f"n must be an integer >= 2, got {n!r}")
+    seq = [int(x) % n for x in indices]
+    length = len(seq)
+    if length < 2:
+        return {"observed_repeats": 0, "expected_repeats": 0.0, "p_value": 1.0}
+
+    trials = length - 1
+    k_obs = sum(1 for i in range(trials) if seq[i] == seq[i + 1])
+    p = 1.0 / n
+    expected = trials * p
+
+    lg_n1 = math.lgamma(trials + 1)
+    log_p = math.log(p)
+    log_q = math.log1p(-p)
+    terms = [
+        math.exp(lg_n1 - math.lgamma(i + 1) - math.lgamma(trials - i + 1) + i * log_p + (trials - i) * log_q)
+        for i in range(k_obs + 1)
+    ]
+    p_val = min(1.0, max(0.0, math.fsum(terms)))
+    return {
+        "observed_repeats": k_obs,
+        "expected_repeats": round(expected, 6),
+        "p_value": p_val,
+    }
+
+
 def _cusum_pvalue(bits: Sequence[int], reverse: bool = False) -> float:
     n = len(bits)
     if n < 100:
@@ -366,12 +398,17 @@ def f29_matrix_rank_exact_binomial(runes: Sequence[int], dim: int = 4) -> Dict[s
             "note": "Tests low-rank LFSR / degenerate linear blocks over GF(29), not full-rank Hill.",
         }
 
-    n_full = 0
-    for idx in range(n_blocks):
-        chunk = seq[idx * block_len : (idx + 1) * block_len]
-        mat = [chunk[r * dim : (r + 1) * dim] for r in range(dim)]
-        if _rank_f29_rows(mat, dim) == dim:
-            n_full += 1
+    mats = [
+        [seq[idx * block_len + r * dim : idx * block_len + (r + 1) * dim] for r in range(dim)]
+        for idx in range(n_blocks)
+    ]
+    from ciphers.rust_accel import rust_f29_batch_rank
+
+    rust_ranks = rust_f29_batch_rank(mats)
+    if rust_ranks is not None:
+        n_full = sum(1 for rk in rust_ranks if rk == dim)
+    else:
+        n_full = sum(1 for mat in mats if _rank_f29_rows(mat, dim) == dim)
 
     p_val = exact_binomial_pvalue(n_full, n_blocks, p_full)
     return {
@@ -741,6 +778,7 @@ __all__ = [
     "igamc",
     "norm_ppf",
     "exact_binomial_pvalue",
+    "exact_double_rune_suppression_pvalue",
     "nist_binary_overlay_suite",
     "f29_matrix_rank_exact_binomial",
     "f29_spectral_blue_noise_test",

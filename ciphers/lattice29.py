@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 import math
-from typing import Any, Dict, List, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 M = 29
 
@@ -227,8 +227,251 @@ def detect_truncated_lcg_mod29(
     return {"recovered": False, "mode": mode}
 
 
+def babai_nearest_plane(
+    basis: Sequence[Sequence[int]],
+    target: Sequence[int],
+) -> List[int]:
+    """
+    Babai's Nearest Plane algorithm using exact rational Gram-Schmidt.
+    Returns an integer lattice vector close to target.
+    """
+    n = len(basis)
+    if n == 0:
+        return [0] * len(target)
+    if n > 20:
+        raise ValueError(f"babai_nearest_plane refuses basis dimension {n} > 20")
+    width = len(basis[0])
+    if len(target) != width:
+        raise ValueError(f"target length {len(target)} != basis width {width}")
+
+    ortho, _, norm_sq = _gram_schmidt_exact(basis)
+    b = [Fraction(int(x)) for x in target]
+    for i in range(n - 1, -1, -1):
+        if norm_sq[i] == 0:
+            continue
+        mu_f = _dot_frac(b, ortho[i]) / norm_sq[i]
+        c_int = int((mu_f + Fraction(1, 2)).__floor__())
+        if c_int != 0:
+            row_i = basis[i]
+            for d in range(width):
+                b[d] -= c_int * int(row_i[d])
+
+    return [int(target[d]) - int(b[d]) for d in range(width)]
+
+
+def _poly_eval_int(poly: Sequence[int], x: int) -> int:
+    acc = 0
+    for c in reversed(poly):
+        acc = acc * x + c
+    return acc
+
+
+def _poly_mul_int(a: Sequence[int], b: Sequence[int]) -> List[int]:
+    res = [0] * (len(a) + len(b) - 1)
+    for i, x in enumerate(a):
+        if x:
+            for j, y in enumerate(b):
+                res[i + j] += x * y
+    return res
+
+
+def _real_root_intervals(poly: List[int], lo: int, hi: int) -> List[Tuple[int, int]]:
+    """Return monotone bracket intervals [a, b] containing all real roots of poly in [lo, hi]."""
+    while len(poly) > 1 and poly[-1] == 0:
+        poly.pop()
+    deg = len(poly) - 1
+    if deg <= 0:
+        return []
+    if deg == 1:
+        return [(lo, hi)]
+    deriv = [i * poly[i] for i in range(1, len(poly))]
+    crit_pts: List[int] = [lo]
+    for a, b in _real_root_intervals(deriv, lo, hi):
+        # Find integer critical point or bracket midpoint where derivative changes sign
+        va = _poly_eval_int(deriv, a)
+        vb = _poly_eval_int(deriv, b)
+        if va == 0:
+            crit_pts.append(a)
+        elif vb == 0:
+            crit_pts.append(b)
+        elif (va < 0 < vb) or (va > 0 > vb):
+            l_cur, r_cur = a, b
+            vl = va
+            while r_cur - l_cur > 1:
+                mid = (l_cur + r_cur) // 2
+                vm = _poly_eval_int(deriv, mid)
+                if vm == 0:
+                    l_cur = r_cur = mid
+                    break
+                if (vl < 0 < vm) or (vl > 0 > vm):
+                    r_cur = mid
+                else:
+                    l_cur = mid
+                    vl = vm
+            crit_pts.append(l_cur)
+            if r_cur != l_cur:
+                crit_pts.append(r_cur)
+    crit_pts.append(hi)
+    pts = sorted(set(crit_pts))
+    return [(pts[i], pts[i + 1]) for i in range(len(pts) - 1)]
+
+
+def _find_int_roots_bounded(poly: Sequence[int], bound: int) -> List[int]:
+    p = list(poly)
+    while len(p) > 1 and p[-1] == 0:
+        p.pop()
+    if len(p) <= 1 or bound < 0:
+        return []
+    roots: set[int] = set()
+    if _poly_eval_int(p, 0) == 0:
+        roots.add(0)
+    if bound <= 2000:
+        for r in range(-bound, bound + 1):
+            if _poly_eval_int(p, r) == 0:
+                roots.add(r)
+        return sorted(roots)
+
+    for a, b in _real_root_intervals(p, -bound, bound):
+        va = _poly_eval_int(p, a)
+        vb = _poly_eval_int(p, b)
+        if va == 0:
+            roots.add(a)
+        if vb == 0:
+            roots.add(b)
+        if (va < 0 < vb) or (va > 0 > vb):
+            l_cur, r_cur = a, b
+            vl = va
+            while l_cur <= r_cur:
+                mid = (l_cur + r_cur) // 2
+                vm = _poly_eval_int(p, mid)
+                if vm == 0:
+                    roots.add(mid)
+                    break
+                if (vl < 0 < vm) or (vl > 0 > vm):
+                    r_cur = mid - 1
+                else:
+                    l_cur = mid + 1
+                    vl = _poly_eval_int(p, l_cur) if l_cur <= r_cur else vl
+    return sorted(roots)
+
+
+def coppersmith_univariate_small_roots(
+    coeffs: Sequence[int],
+    modulus: int,
+    root_bound: int,
+    m: int = 2,
+) -> List[int]:
+    """
+    Bounded Howgrave-Graham / Coppersmith univariate small-root finder mod `modulus`.
+    `coeffs[i]` is the coefficient of x^i in ascending order.
+    Enforces degree d <= 5 and lattice dimension <= 20 prior to LLL.
+    """
+    if isinstance(modulus, bool) or not isinstance(modulus, int) or modulus <= 1:
+        raise ValueError(f"modulus must be an integer > 1, got {modulus!r}")
+    if isinstance(root_bound, bool) or not isinstance(root_bound, int) or root_bound < 0:
+        raise ValueError(f"root_bound must be a non-negative integer, got {root_bound!r}")
+    if isinstance(m, bool) or not isinstance(m, int) or m < 1:
+        raise ValueError(f"m must be a positive integer, got {m!r}")
+
+    c = [int(v) % modulus for v in coeffs]
+    while c and c[-1] == 0:
+        c.pop()
+    if len(c) <= 1:
+        raise ValueError("Polynomial must be non-constant mod modulus")
+
+    d = len(c) - 1
+    if d > 5:
+        raise ValueError(f"Polynomial degree {d} > 5 exceeds Coppersmith cap")
+    lc = c[-1]
+    if math.gcd(lc, modulus) != 1:
+        raise ValueError("Leading coefficient must be coprime to modulus")
+
+    inv_lc = pow(lc, -1, modulus)
+    f_monic = [(v * inv_lc) % modulus for v in c]
+
+    # Build Howgrave-Graham shift polynomials g_{i,j}(x) = N^{m-i} * x^j * f(x)^i
+    # for i in 0..m-1, j in 0..d-1, plus i=m, j in 0..d-1 (when (m+1)*d <= 20).
+    total_rows = (m + 1) * d
+    if total_rows > 20:
+        raise ValueError(f"Coppersmith lattice dimension {total_rows} > 20")
+
+    x_scale = max(1, int(root_bound))
+    f_pows: List[List[int]] = [[1]]
+    for _ in range(m):
+        f_pows.append(_poly_mul_int(f_pows[-1], f_monic))
+
+    cols = total_rows
+    basis: List[List[int]] = []
+    for i in range(m + 1):
+        n_pow = modulus ** (m - i)
+        fi = f_pows[i]
+        for j in range(d):
+            row = [0] * cols
+            for k, ck in enumerate(fi):
+                col_idx = k + j
+                if col_idx < cols:
+                    row[col_idx] = n_pow * ck * (x_scale ** col_idx)
+            basis.append(row)
+
+    reduced = lll_reduce_exact(basis)
+    found: set[int] = set()
+    for row in reduced:
+        # Unscale row[k] by x_scale^k; skip if non-divisible
+        if any(row[k] % (x_scale ** k) != 0 for k in range(cols)):
+            continue
+        poly_h = [row[k] // (x_scale ** k) for k in range(cols)]
+        if not any(poly_h):
+            continue
+        for r in _find_int_roots_bounded(poly_h, root_bound):
+            if abs(r) <= root_bound and (_poly_eval_int(f_monic, r) % modulus) == 0:
+                found.add(r)
+
+    return sorted(found)
+
+
+def gematria_subset_sum(weights: Sequence[int], target_sum: int) -> Optional[List[int]]:
+    """
+    Bounded LLL subset-sum solver (CJLOSS lattice) for Gematria weight matching.
+    Capped at len(weights) <= 19 (lattice dimension <= 20).
+    Returns sorted list of selected indices or None.
+    """
+    w = [int(x) for x in weights]
+    n = len(w)
+    if n > 19:
+        raise ValueError(f"gematria_subset_sum refuses len(weights)={n} > 19")
+    if target_sum == 0:
+        return []
+    if n == 0:
+        return None
+
+    scale = (math.isqrt(n + 1) + 2) * 2
+    basis: List[List[int]] = []
+    for i in range(n):
+        row = [0] * (n + 1)
+        row[i] = 2
+        row[n] = scale * w[i]
+        basis.append(row)
+    target_row = [1] * n + [scale * int(target_sum)]
+    basis.append(target_row)
+
+    reduced = lll_reduce_exact(basis)
+    for row in reduced:
+        if row[-1] != 0:
+            continue
+        if not all(abs(v) == 1 for v in row[:n]):
+            continue
+        for sgn in (1, -1):
+            idxs = [i for i in range(n) if (1 + sgn * row[i]) == 2]
+            if idxs and sum(w[i] for i in idxs) == target_sum:
+                return idxs
+    return None
+
+
 __all__ = [
     "lll_reduce_exact",
     "find_gematria_linear_relations",
     "detect_truncated_lcg_mod29",
+    "babai_nearest_plane",
+    "coppersmith_univariate_small_roots",
+    "gematria_subset_sum",
 ]

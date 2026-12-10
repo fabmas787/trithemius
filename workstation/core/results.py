@@ -105,10 +105,14 @@ class SolveResult(TypedResult):
 
 
 class CrackResult(TypedResult):
-    """Result of GF(29) cryptanalytic cascade solver."""
+    """Result of GF(29) cryptanalytic cascade solver (or opt-in P3 diagnostic)."""
     target_input: str
     candidates: List[Dict[str, Any]]
     best_candidate: Optional[Dict[str, Any]]
+    diagnostic_tool: Optional[str]
+    diagnostic_status: Optional[str]
+    diagnostic_summary: Optional[Dict[str, Any]]
+    diag_id: Optional[int]
 
 
 class HardwareResult(TypedResult):
@@ -116,6 +120,7 @@ class HardwareResult(TypedResult):
     metal_gpu: Optional[Dict[str, Any]]
     neural_engine: Optional[Dict[str, Any]]
     benchmark: Optional[Dict[str, Any]]
+    rust_status: str
     error: Optional[str]
 
 
@@ -218,6 +223,7 @@ class StatusResult(TypedResult):
     corpus_files: int
     pgp_key_id: str
     pgp_fingerprint: str
+    rust_status: str
 
 
 class HillResult(TypedResult):

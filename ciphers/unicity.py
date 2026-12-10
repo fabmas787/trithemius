@@ -12,6 +12,113 @@ from __future__ import annotations
 import math
 from typing import Dict, Any, Optional
 
+DEFAULT_LANGUAGE_ENTROPY_BITS: float = 2.5
+_LOG2_29 = math.log2(29)
+
+
+def _require_pos_int(params: Dict[str, Any], key: str, default: Optional[int] = None) -> int:
+    val = params.get(key, default)
+    if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+        raise ValueError(f"{key} must be a positive integer, got {val!r}")
+    return val
+
+
+def estimate_keyspace_entropy_bits(family: str, **params: Any) -> float:
+    """Estimate keyspace entropy H(K) in bits for a given GF(29)/Z29 cipher family."""
+    fam = str(family).strip().lower()
+    if fam in ("vigenere_periodic", "progressive", "word_reset"):
+        return _require_pos_int(params, "period") * _LOG2_29
+    if fam == "autokey":
+        return _require_pos_int(params, "primer_len") * _LOG2_29
+    if fam == "hill":
+        dim = _require_pos_int(params, "dim")
+        affine = bool(params.get("affine", False))
+        gl_bits = math.fsum(math.log2((29 ** dim) - (29 ** i)) for i in range(dim))
+        return gl_bits + (dim * _LOG2_29 if affine else 0.0)
+    if fam == "masc":
+        return math.fsum(math.log2(k) for k in range(1, 30))
+    if fam == "sbox_affine_inv":
+        return math.log2(28 * 29)
+    if fam == "sbox_mobius":
+        return math.log2(29 * 28 * 30)
+    if fam == "sbox_power":
+        return math.log2(12)
+    if fam == "sbox_power_affine":
+        return math.log2(12 * 28 * 29)
+    if fam == "transposition_2d":
+        if params.get("width") is not None:
+            w = _require_pos_int(params, "width")
+            return math.fsum(math.log2(k) for k in range(1, w + 1))
+        if params.get("route_count") is not None:
+            rc = _require_pos_int(params, "route_count")
+            return math.log2(rc)
+        raise ValueError("transposition_2d requires 'width' or 'route_count'")
+    if fam in ("dictionary_sweep", "compound_dictionary"):
+        vocab_size = _require_pos_int(params, "vocab_size")
+        compound_k = _require_pos_int(params, "compound_k", default=1)
+        return compound_k * math.log2(max(1, vocab_size))
+    if fam == "atbash":
+        return 0.0
+    if fam == "affine_z29":
+        return math.log2(28 * 29)
+    if fam == "totient_stream":
+        offset_count = _require_pos_int(params, "offset_count", default=1024)
+        return math.log2(max(1, offset_count))
+    if fam == "running_key":
+        corpus_positions = _require_pos_int(params, "corpus_positions")
+        return math.log2(max(1, corpus_positions))
+    if fam == "truncated_lcg":
+        return 3.0 * _LOG2_29
+    if fam == "anti_repeat_stream":
+        return 2.0 * _LOG2_29
+    raise ValueError(f"Unknown cipher family: {family!r}")
+
+
+def classify_unicity(
+    family: str,
+    n_symbols: int,
+    language_entropy_bits: float = DEFAULT_LANGUAGE_ENTROPY_BITS,
+    n: int = 29,
+    **params: Any,
+) -> Dict[str, Any]:
+    """Classify ciphertext identifiability as IDENTIFIABLE or UNDERDETERMINED."""
+    n_sym = max(0, int(n_symbols))
+    d = redundancy(language_entropy_bits, n=n)
+    budget_bits = n_sym * d
+    try:
+        key_bits = estimate_keyspace_entropy_bits(family, **params)
+    except ValueError:
+        return {
+            "status": "UNDERDETERMINED",
+            "family": family,
+            "n_symbols": n_sym,
+            "key_entropy_bits": None,
+            "budget_bits": budget_bits,
+            "unicity_distance": float("inf"),
+            "spurious_keys_log2": float("inf"),
+            "language_entropy_bits": language_entropy_bits,
+            "reason": "unknown_family_or_params",
+        }
+
+    if key_bits == 0.0:
+        u_dist = 0.0
+    elif d <= 0.0:
+        u_dist = float("inf")
+    else:
+        u_dist = key_bits / d
+
+    status = "UNDERDETERMINED" if key_bits > budget_bits else "IDENTIFIABLE"
+    return {
+        "status": status,
+        "family": family,
+        "n_symbols": n_sym,
+        "key_entropy_bits": key_bits,
+        "budget_bits": budget_bits,
+        "unicity_distance": u_dist,
+        "spurious_keys_log2": max(0.0, key_bits - budget_bits),
+        "language_entropy_bits": language_entropy_bits,
+    }
+
 
 def redundancy(language_entropy_bits: float, n: int = 29) -> float:
     """Compute per-symbol redundancy D = log2(n) - H_L in bits per symbol."""

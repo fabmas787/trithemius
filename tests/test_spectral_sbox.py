@@ -5,7 +5,10 @@ from __future__ import annotations
 import threading
 import unittest
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 from ciphers.agrippa import INDEX_BY_RUNE, latin_to_rune
 from ciphers.spectral_sbox import (
@@ -29,14 +32,14 @@ class TestSpectralSbox(unittest.TestCase):
         mob, _ = generate_mobius_bijections(include_degenerate_d0=False)
         mob_all, _ = generate_mobius_bijections(include_degenerate_d0=True)
 
-        self.assertEqual(aff_inv.shape, (812, 29))
-        self.assertEqual(pwr.shape, (8120, 29))
-        self.assertEqual(mob.shape, (22736, 29))
-        self.assertEqual(mob_all.shape, (23548, 29))
+        self.assertEqual(len(aff_inv), 812)
+        self.assertEqual(len(pwr), 8120)
+        self.assertEqual(len(mob), 22736)
+        self.assertEqual(len(mob_all), 23548)
 
-        s_aff = {row.tobytes() for row in aff_inv}
-        s_pwr = {row.tobytes() for row in pwr}
-        s_mob = {row.tobytes() for row in mob}
+        s_aff = {bytes(row) for row in aff_inv}
+        s_pwr = {bytes(row) for row in pwr}
+        s_mob = {bytes(row) for row in mob}
         self.assertEqual(len(s_aff), 812)
         self.assertEqual(len(s_pwr), 8120)
         self.assertEqual(len(s_mob), 22736)
@@ -47,9 +50,9 @@ class TestSpectralSbox(unittest.TestCase):
         self.assertEqual(len(s_pwr & s_mob), 0)
         self.assertEqual(len(s_aff | s_pwr | s_mob), 31668)
 
-        expected_perm = np.arange(29, dtype=np.uint8)
+        expected_perm = list(range(29))
         for sample in (aff_inv[0], pwr[0], pwr[-1], mob[0], mob[-1]):
-            self.assertTrue(np.array_equal(np.sort(sample), expected_perm))
+            self.assertEqual(sorted(int(x) for x in sample), expected_perm)
 
     def test_p_ary_differential_fourier_dlct_and_mattson_solomon(self) -> None:
         # Linear map S(x) = 3x + 5 mod 29: degree 1, max DFT amplitude 29, delta_S 29

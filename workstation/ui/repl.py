@@ -194,6 +194,15 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
     use_donation_fdr = False
     auto = False
     timeout = None
+    interrupter_mode = None
+    algebraic = False
+    rsa_audit = False
+    ecc_stream = False
+    max_degree = None
+    max_monomials = None
+    max_steps = None
+    ecc_prime = None
+    ecc_curve_raw = None
     clean_args: List[str] = []
     i = 0
     while i < len(args):
@@ -231,8 +240,46 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
                 )
                 if err:
                     return None, err
+            elif norm_flag in ("interrupter-mode",):
+                interrupter_mode, i, err = _parse_value_option(args, i, norm_flag, has_inline, inline_val)
+                if err:
+                    return None, err
+            elif norm_flag in ("max-degree",):
+                max_degree, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=1, desc="a positive integer"
+                )
+                if err:
+                    return None, err
+            elif norm_flag in ("max-monomials",):
+                max_monomials, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=1, desc="a positive integer"
+                )
+                if err:
+                    return None, err
+            elif norm_flag in ("max-steps",):
+                max_steps, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=1, desc="a positive integer"
+                )
+                if err:
+                    return None, err
+            elif norm_flag in ("ecc-prime",):
+                ecc_prime, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=3, desc="an odd prime > 2"
+                )
+                if err:
+                    return None, err
+            elif norm_flag in ("ecc-curve",):
+                ecc_curve_raw, i, err = _parse_value_option(args, i, norm_flag, has_inline, inline_val)
+                if err:
+                    return None, err
             elif has_inline:
                 return None, f"--{norm_flag} does not take a value"
+            elif norm_flag in ("algebraic",):
+                algebraic = True
+            elif norm_flag in ("rsa-audit",):
+                rsa_audit = True
+            elif norm_flag in ("ecc-stream",):
+                ecc_stream = True
             elif norm_flag in ("anti-repeat", "antirepeat"):
                 anti_repeat = True
             elif norm_flag in ("sbox",):
@@ -304,12 +351,29 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
         "use_donation_fdr": use_donation_fdr,
         "auto": auto,
         "timeout": timeout,
+        "interrupter_mode": interrupter_mode,
+        "algebraic": algebraic,
+        "rsa_audit": rsa_audit,
+        "ecc_stream": ecc_stream,
+        "max_degree": max_degree,
+        "max_monomials": max_monomials,
+        "max_steps": max_steps,
+        "ecc_prime": ecc_prime,
+        "ecc_curve": ecc_curve_raw,
     }
-    from workstation.commands import validate_crack_auto_conflicts
+    from workstation.commands import (
+        parse_ecc_curve_spec,
+        validate_crack_auto_conflicts,
+        validate_crack_p3_options,
+    )
 
-    conflict_err = validate_crack_auto_conflicts(auto, result)
+    conflict_err = validate_crack_auto_conflicts(auto, result) or validate_crack_p3_options(result)
     if conflict_err:
         return None, conflict_err
+    result["max_degree"] = max_degree if max_degree is not None else 2
+    result["max_monomials"] = max_monomials if max_monomials is not None else 256
+    result["ecc_prime"] = ecc_prime if ecc_prime is not None else 3301
+    result["ecc_curve"] = parse_ecc_curve_spec(ecc_curve_raw) if ecc_curve_raw is not None else None
     return result, None
 
 
@@ -921,10 +985,19 @@ def dispatch_repl_command(
                         mc_mode=parsed["mc_mode"],
                         use_glm=parsed["use_glm"],
                         use_donation_fdr=parsed["use_donation_fdr"],
+                        interrupter_mode=parsed["interrupter_mode"],
+                        algebraic=parsed["algebraic"],
+                        rsa_audit=parsed["rsa_audit"],
+                        ecc_stream=parsed["ecc_stream"],
+                        max_degree=parsed["max_degree"],
+                        max_monomials=parsed["max_monomials"],
+                        max_steps=parsed["max_steps"],
+                        ecc_prime=parsed["ecc_prime"],
+                        ecc_curve=parsed["ecc_curve"],
                         progress_callback=progress_callback,
                         cancel_event=cancel_event,
                     )
-                    if parsed["auto"] or parsed["timeout"] is not None:
+                    if parsed["auto"] or parsed["timeout"] is not None or parsed["algebraic"] or parsed["rsa_audit"] or parsed["ecc_stream"]:
                         crack_kwargs["auto"] = parsed["auto"]
                         crack_kwargs["timeout"] = parsed["timeout"]
                     return self.run_crack(parsed["target"], **crack_kwargs)

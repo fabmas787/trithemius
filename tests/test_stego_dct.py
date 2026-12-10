@@ -5,7 +5,10 @@ from __future__ import annotations
 import os
 import unittest
 
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 from ciphers.stego_dct import (
     UnsupportedJpegModeError,
@@ -35,6 +38,7 @@ def _make_natural_luma(h: int = 256, w: int = 256) -> np.ndarray:
     return np.clip(np.rint(img), 0, 255).astype(np.uint8)
 
 
+@unittest.skipIf(np is None, "requires numpy")
 class TestStegoDct(unittest.TestCase):
     def test_pure_python_encoder_decoder_and_dri_rstm_and_no_native_fallback(self) -> None:
         img = _make_natural_luma(96, 96)

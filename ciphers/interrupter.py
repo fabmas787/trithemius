@@ -44,6 +44,19 @@ class InterruptMode(Enum):
     OFFSET_SHIFT = auto()    # Keystream receives a cumulative modular offset jump
 
 
+class FehuTriggerDomain(Enum):
+    """
+    Explicit domain separating how Fehu ('ᚠ', index 0) triggers keystream interruption:
+    - NONE: Standard keystream progression without Fehu interruption.
+    - PLAINTEXT_PAUSE: Keystream pointer pauses when decrypted plaintext rune is Fehu (0).
+    - CIPHERTEXT_PASSTHROUGH: Ciphertext Fehu may pass through unshifted while pausing the
+      key pointer (exact Viterbi F-skip chooses between pass-through and normal decryption).
+    """
+    NONE = "NONE"
+    PLAINTEXT_PAUSE = "PLAINTEXT_PAUSE"
+    CIPHERTEXT_PASSTHROUGH = "CIPHERTEXT_PASSTHROUGH"
+
+
 @dataclass
 class InterrupterConfig:
     """
@@ -65,6 +78,7 @@ class InterrupterConfig:
     reset_on_interrupt: bool = False
     offset_step: int = 0
     pass_through: bool = False
+    trigger_domain: FehuTriggerDomain = FehuTriggerDomain.CIPHERTEXT_PASSTHROUGH
 
     @classmethod
     def fehu_skip(cls, pause_key: bool = True, pass_through: bool = True) -> "InterrupterConfig":

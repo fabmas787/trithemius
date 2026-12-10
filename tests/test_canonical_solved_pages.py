@@ -458,6 +458,45 @@ class TestTerminalWorkstationAndCLIIntegration(unittest.TestCase):
         primes = generate_primes(50)
         self.assertEqual(decode_runes(rune_vigenere_decode(ct_prime, primes)), "WELCOME PILGRIMS")
 
+    def test_all_nine_pages_end_to_end_cascade_rust_and_no_rust_parity(self):
+        """
+        Verify all 9 SOLVED_PAGES_REGISTRY entries pass both verify_all_solved_pages()
+        and crack_liber_primus on raw encrypted transcripts (prefer_solved=False)
+        under Rust and TRITHEMIUS_NO_RUST=1.
+        """
+        from ciphers.solved_pages import SOLVED_PAGES_REGISTRY, load_solved_page_transcript
+        from ciphers.taxonomy import crack_liber_primus
+
+        self.assertEqual(len(SOLVED_PAGES_REGISTRY), 9)
+        prev_no_rust = os.environ.get("TRITHEMIUS_NO_RUST")
+        try:
+            for use_no_rust in (False, True):
+                if use_no_rust:
+                    os.environ["TRITHEMIUS_NO_RUST"] = "1"
+                else:
+                    os.environ.pop("TRITHEMIUS_NO_RUST", None)
+
+                for entry in SOLVED_PAGES_REGISTRY:
+                    raw_ct = load_solved_page_transcript(entry)
+                    self.assertTrue(raw_ct, f"Missing raw transcript for {entry.id}")
+                    res = crack_liber_primus(raw_ct, page_id=entry.id, crib_limit=0, use_metal=False, use_ane=False)
+                    winner = res.get("winner")
+                    self.assertIsNotNone(winner, f"No winner recovered for {entry.id} (no_rust={use_no_rust})")
+                    norm_pt = _normalize_latin_for_comparison(winner.get("plaintext_latin", ""))
+                    matched = any(
+                        _normalize_latin_for_comparison(frag) in norm_pt
+                        for frag in entry.expected_latin_fragments
+                    )
+                    self.assertTrue(
+                        matched,
+                        f"Page {entry.id} failed cascade recovery (no_rust={use_no_rust}): got {winner.get('plaintext_latin', '')[:80]!r}",
+                    )
+        finally:
+            if prev_no_rust is None:
+                os.environ.pop("TRITHEMIUS_NO_RUST", None)
+            else:
+                os.environ["TRITHEMIUS_NO_RUST"] = prev_no_rust
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -273,3 +273,40 @@ Run the full unit and integration test suite (**554 tests across 63 test modules
 ```bash
 ./venv/bin/python -m unittest discover -s tests
 ```
+
+---
+
+## Local Interface & Invariants
+
+Root entrypoint (`trithemius.py`) acts as a lightweight, lazy-loading CLI/REPL/TUI facade:
+- `trithemius.py:BASE_DIR`, `CORPUS_DIR`, `DB_DIR`: Project root, `corpus/`, and `vectordb/` path constants.
+- `trithemius.py:__getattr__(name)`: PEP 562 lazy exports for `TerminalWorkstation`, `ConsoleRenderer`, and `COMMAND_DOCS` without eager imports of heavy cipher/UI modules.
+- `trithemius.py:__main__`: Ensures `BASE_DIR` is on `sys.path` and delegates to `workstation.cli.parser:main()`.
+
+## Subdirectories & System Boundaries
+
+- **agents**: [./agents/README.md](./agents/README.md) — Persistent SQLite cryptanalytic accounting (`ledger.py`, `TestedKeySet`, Donation e-LOND online FDR, resumable batch checkpoints), statistical evidence tracking (`evidence.py`), and Obsidian-exported experiment journaling (`experiment_journal.py`).
+- **ciphers**: [./ciphers/README.md](./ciphers/README.md) — Offline GF(29) cryptanalysis, statistical rigor, steganalysis, and hardware-accelerated solver package (40 Python modules + 3 native C/Objective-C sources).
+- **scripts**: [./scripts/README.md](./scripts/README.md) — Standalone CLI utilities and operational harnesses for corpus ingestion/deduplication, canonical and exploratory cryptanalysis, microsecond benchmarking, and Obsidian vault export.
+- **trithemius_rs**: [./trithemius_rs/README.md](./trithemius_rs/README.md) — Native Rust `cdylib` PyO3/maturin extension crate (`abi3-py310`) accelerating GF(29) N-gram language modeling and MASC/skip-aware/Viterbi decoders.
+- **workstation**: [./workstation/README.md](./workstation/README.md) — Unified terminal workstation package providing declarative command metadata (`commands.py`), runtime settings (`settings.py`), and subpackages (`cli`, `core`, `services`, `ui`).
+
+## Global Invariants
+
+- **Canonical 29-Rune GF(29) Alphabet**: `ciphers/agrippa.py` (`RUNE_TABLE`, indices `0..28`, primes `2..109`) is the single source of truth; keys are converted to rune shift indices before periodic indexing or rotation rather than slicing Latin strings (which splits digraphs `TH`, `ING`, `EO`, `OE`, `AE`, `IA`, `IO`, `EA`).
+- **Orthography Separation**: `agrippa.decode_runes` emits canonical transliteration; `FUTHORC_VARIANT_MAP` is applied only at presentation (`to_wiki_reading`) and statistical scoring (`al_kindi._wiki_reading`), never in the cipher/index layer.
+- **Single Validation Source of Truth**: `workstation/commands.py` (`COMMAND_SPECS`, `validate_crack_auto_conflicts`, `validate_crack_p3_options`) governs CLI (`workstation/cli/parser.py`), REPL (`workstation/ui/repl.py`), and Textual TUI (`workstation/ui/tui_dashboard.py`); invalid, conflicting, or unknown flags are rejected explicitly while preserving `< 50 ms` CLI cold start via lazy P3/Rust loading.
+- **Normalized Ledger & Dynamic Paths**: `agents/ledger.py:canonical_page()` normalizes all page identifiers before indexing or checkpointing; `TRITHEMIUS_LEDGER_DB` and `TRITHEMIUS_BENCH_DIR` resolve dynamically via getter helpers while honoring direct module-attribute monkeypatches.
+- **Pure-Python / NumPy Fallbacks**: Native C99 (`ciphers/native_engine.c`), Metal (`ciphers/metal_engine.m`), CoreML (`ciphers/ane_engine.py`), and Rust (`trithemius_rs/`) backends degrade transparently to pure-Python/NumPy CPU paths when disabled or unavailable.
+
+## Global Side Effects
+
+- **Local Filesystem & Corpus**: Reads `corpus/`, `wordlists/`, and reference texts with zero network calls; corpus maintenance scripts (`scripts/porta.py`, `scripts/split_master_transcript.py`) move duplicates to `corpus/_duplicates/` and write `corpus/page_XX_runes.md` atomically.
+- **SQLite Ledger & Checkpoints**: `agents/ledger.py` and `agents/evidence.py` initialize/migrate `vectordb/ledger.sqlite3` in WAL mode, write timestamped `.bak` backups before legacy migrations, and commit batch/attempt records.
+- **Experiment Journal & Reports**: `agents/experiment_journal.py` writes Markdown notes into `Trithemius-Knowledge/Experiments/`; `workstation/services/batch_crack_service.py` writes atomic JSON/Markdown reports to `reports/`; `scripts/benchmark.py` writes telemetry to `vectordb/`.
+- **On-Demand Native Compilation & Subprocesses**: `ciphers/native_accel.py`, `ciphers/metal_accel.py`, and `ciphers/stego_dct.py` compile `.dylib` artifacts atomically via `clang`; `batch_crack_service.py` spawns isolated `multiprocessing` workers.
+
+## System Verification
+
+- Run: `./venv/bin/python -m unittest discover -s tests`
+- Run (Rust extension): `cargo test --manifest-path trithemius_rs/Cargo.toml`

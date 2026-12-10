@@ -69,6 +69,26 @@ impl RustNgramLM {
         }
         total / (n as f64)
     }
+
+    #[inline]
+    pub fn score_slice_with_abort(&self, seq: &[u8], best_score: f64) -> Option<f64> {
+        let n = seq.len();
+        if n == 0 {
+            return Some(-999.0);
+        }
+        let max_h = self.order - 1;
+        let target_total = best_score * (n as f64);
+        let mut acc = 0.0_f64;
+        for (j, &tok) in seq.iter().enumerate() {
+            let start = j.saturating_sub(max_h);
+            acc += self.step_logp_slice(&seq[start..j], tok);
+            let rem = (n - j - 1) as f64;
+            if acc + rem * self.max_step_logp + 1e-12 < target_total {
+                return None;
+            }
+        }
+        Some(acc / (n as f64))
+    }
 }
 
 #[pymethods]
@@ -87,8 +107,8 @@ impl RustNgramLM {
                 base_unigram_logp.len()
             )));
         }
-        if !(alpha > 0.0 && alpha.is_finite()) {
-            return Err(PyValueError::new_err("alpha must be positive finite"));
+        if !(alpha > 0.0 && alpha <= 1.0 && alpha.is_finite()) {
+            return Err(PyValueError::new_err("alpha must be in (0.0, 1.0] and finite"));
         }
 
         let eff_order = order.clamp(2, 6);
@@ -166,6 +186,25 @@ impl RustNgramLM {
                 max_step = val;
             }
         }
+        for k in 1..eff_order {
+            for (&gram_key, &full_cnt) in &ngram_counts[k] {
+                if full_cnt == 0 {
+                    continue;
+                }
+                let ctx_key = gram_key / M_U32;
+                if let Some(&denom) = ctx_totals[k].get(&ctx_key) {
+                    if denom > 0 {
+                        let lp = ((full_cnt as f64) / (denom as f64)).ln();
+                        if lp > max_step {
+                            max_step = lp;
+                        }
+                    }
+                }
+            }
+        }
+        if max_step > 0.0 {
+            max_step = 0.0;
+        }
 
         Ok(Self {
             order: eff_order,
@@ -206,7 +245,89 @@ impl RustNgramLM {
         self.score_slice(&indices)
     }
 
+    pub fn score_with_abort(&self, indices: Vec<u8>, best_score: f64) -> Option<f64> {
+        self.score_slice_with_abort(&indices, best_score)
+    }
+
     pub fn score_batch_par(&self, py: Python<'_>, seqs: Vec<Vec<u8>>) -> Vec<f64> {
         py.allow_threads(|| seqs.par_iter().map(|s| self.score_slice(s)).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_test_lm() -> RustNgramLM {
+        let mut uni = [-(M as f64).ln(); M];
+        uni[0] = -1.5;
+        let alpha = 0.4_f64;
+        let log_alpha = alpha.ln();
+        let seqs = vec![
+            vec![0, 1, 2, 3, 4, 5, 0, 1, 2],
+            vec![4, 5, 6, 7, 8, 9, 0, 1, 2],
+        ];
+        let mut ngram_counts: Vec<FxHashMap<u32, u32>> = (0..3).map(|_| FxHashMap::default()).collect();
+        let mut ctx_totals: Vec<FxHashMap<u32, u32>> = (0..3).map(|_| FxHashMap::default()).collect();
+        for seq in &seqs {
+            for k in 1..3 {
+                let mod_ctx = POW29[k - 1];
+                let mut ctx_key: u32 = 0;
+                for &c in &seq[..k] {
+                    ctx_key = ctx_key * M_U32 + (c as u32);
+                }
+                for &tok_u8 in &seq[k..] {
+                    let tok = tok_u8 as u32;
+                    *ngram_counts[k].entry(ctx_key * M_U32 + tok).or_insert(0) += 1;
+                    *ctx_totals[k].entry(ctx_key).or_insert(0) += 1;
+                    ctx_key = if k == 1 { tok } else { (ctx_key % mod_ctx) * M_U32 + tok };
+                }
+            }
+        }
+        let mut max_step = uni.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        for k in 1..3 {
+            for (&gk, &fc) in &ngram_counts[k] {
+                if let Some(&den) = ctx_totals[k].get(&(gk / M_U32)) {
+                    if den > 0 {
+                        max_step = max_step.max(((fc as f64) / (den as f64)).ln());
+                    }
+                }
+            }
+        }
+        RustNgramLM {
+            order: 3,
+            alpha,
+            log_alpha,
+            unigram_logp: uni,
+            max_step_logp: max_step.min(0.0),
+            ngram_counts,
+            ctx_totals,
+        }
+    }
+
+    #[test]
+    fn test_score_with_abort_exact_and_never_false_aborts() {
+        let lm = build_test_lm();
+        assert_eq!(lm.score_slice_with_abort(&[], -5.0), Some(-999.0));
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        for len in [1usize, 5, 19, 64] {
+            for _ in 0..25 {
+                let mut seq = Vec::with_capacity(len);
+                for _ in 0..len {
+                    seed ^= seed >> 12;
+                    seed ^= seed << 25;
+                    seed ^= seed >> 27;
+                    seq.push(((seed.wrapping_mul(0x2545_F491_4F6C_DD1D)) % 29) as u8);
+                }
+                let exact = lm.score_slice(&seq);
+                let res_eq = lm.score_slice_with_abort(&seq, exact);
+                assert_eq!(res_eq, Some(exact));
+                let res_lo = lm.score_slice_with_abort(&seq, exact - 1.0);
+                assert_eq!(res_lo, Some(exact));
+                if exact < -0.5 && len > 2 {
+                    assert_eq!(lm.score_slice_with_abort(&seq, 0.5), None);
+                }
+            }
+        }
     }
 }

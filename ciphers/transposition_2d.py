@@ -191,26 +191,44 @@ def _route_perms_for_grid(h: int, w: int, n_valid: int) -> List[Tuple[str, List[
             step_coords = [((t) % h, (dc * t) % w) for t in range(h * w)]
             _add(f"torus_dc{dc}_w{w}", step_coords)
 
-    # 3. Spiral inward clockwise
+    # 2b. Generalized discrete torus geodesics: lcm(h/gcd(h, dr), w/gcd(w, dc)) == h*w
+    for dr in range(1, min(h, 4)):
+        for dc in range(1, min(w, 4)):
+            if dr == 1 and dc in (1, 2) and math.gcd(h, w) == 1:
+                continue
+            ord_r = h // math.gcd(h, dr)
+            ord_c = w // math.gcd(w, dc)
+            if math.lcm(ord_r, ord_c) == h * w:
+                geo_coords = [((dr * t) % h, (dc * t) % w) for t in range(h * w)]
+                _add(f"torus_dr{dr}_dc{dc}_w{w}", geo_coords)
+
+    # 3. Spiral inward clockwise & concentric perimeter stripping
     sp_coords: List[Tuple[int, int]] = []
+    perim_alt_coords: List[Tuple[int, int]] = []
     top, bottom, left, right = 0, h - 1, 0, w - 1
+    ring_idx = 0
     while top <= bottom and left <= right:
+        ring: List[Tuple[int, int]] = []
         for c in range(left, right + 1):
-            sp_coords.append((top, c))
+            ring.append((top, c))
         top += 1
         for r in range(top, bottom + 1):
-            sp_coords.append((r, right))
+            ring.append((r, right))
         right -= 1
         if top <= bottom:
             for c in range(right, left - 1, -1):
-                sp_coords.append((bottom, c))
+                ring.append((bottom, c))
             bottom -= 1
         if left <= right:
             for r in range(bottom, top - 1, -1):
-                sp_coords.append((r, left))
+                ring.append((r, left))
             left += 1
+        sp_coords.extend(ring)
+        perim_alt_coords.extend(ring if (ring_idx % 2 == 0) else reversed(ring))
+        ring_idx += 1
     _add(f"spiral_cw_w{w}", sp_coords)
     _add(f"spiral_ccw_w{w}", list(reversed(sp_coords)))
+    _add(f"perim_alt_w{w}", perim_alt_coords)
 
     # 4. L-route (peeling top row then left col repeatedly)
     l_coords: List[Tuple[int, int]] = []
@@ -459,7 +477,163 @@ def sweep_2d_routes_z29(
     }
 
 
+def multichannel_dft_periodogram(indices: Sequence[int]) -> Dict[str, Any]:
+    """
+    29-channel binary indicator DFT power spectrum S(f) for f in 0..N-1.
+    Reports DC bin f=0 separately; null_baseline = N * (1 - 1/29) applies to non-DC bins.
+    Pure-Python fallback caps N at 4096 without NumPy.
+    """
+    seq = [int(x) % M for x in indices]
+    n = len(seq)
+    if n == 0:
+        return {
+            "dc_power": 0.0,
+            "non_dc_powers": [],
+            "max_non_dc_power": 0.0,
+            "dominant_freq": 0,
+            "total_power": 0.0,
+            "null_baseline": 0.0,
+            "capped": False,
+        }
+
+    null_baseline = float(n) * (1.0 - 1.0 / float(M))
+    if np is not None:
+        ind = np.zeros((M, n), dtype=np.float64)
+        ind[np.asarray(seq, dtype=np.int64), np.arange(n)] = 1.0
+        fft_vals = np.fft.fft(ind, axis=1)
+        powers = (fft_vals.real ** 2 + fft_vals.imag ** 2).sum(axis=0).tolist()
+    else:
+        if n > 4096:
+            raise ValueError(f"Pure-Python multichannel_dft_periodogram caps length at 4096 without NumPy (got {n})")
+        powers = []
+        two_pi_over_n = 2.0 * math.pi / float(n)
+        for f in range(n):
+            omega = two_pi_over_n * f
+            re_parts = [0.0] * M
+            im_parts = [0.0] * M
+            # Accumulate per-channel via lists for math.fsum accuracy
+            re_ch: List[List[float]] = [[] for _ in range(M)]
+            im_ch: List[List[float]] = [[] for _ in range(M)]
+            for t, sym in enumerate(seq):
+                ang = omega * t
+                re_ch[sym].append(math.cos(ang))
+                im_ch[sym].append(-math.sin(ang))
+            ch_pow: List[float] = []
+            for a in range(M):
+                if re_ch[a]:
+                    ra = math.fsum(re_ch[a])
+                    ia = math.fsum(im_ch[a])
+                    ch_pow.append(ra * ra + ia * ia)
+            powers.append(math.fsum(ch_pow))
+
+    dc_power = float(powers[0])
+    non_dc = [float(p) for p in powers[1:]]
+    total_power = math.fsum(powers)
+    if non_dc:
+        max_idx = max(range(len(non_dc)), key=lambda idx: non_dc[idx])
+        max_non_dc = non_dc[max_idx]
+        dom_freq = max_idx + 1
+    else:
+        max_non_dc = 0.0
+        dom_freq = 0
+
+    return {
+        "dc_power": dc_power,
+        "non_dc_powers": non_dc,
+        "max_non_dc_power": max_non_dc,
+        "dominant_freq": dom_freq,
+        "total_power": total_power,
+        "null_baseline": null_baseline,
+        "capped": False,
+    }
+
+
+def lag_mutual_information(indices: Sequence[int], max_lag: int = 32) -> List[Dict[str, float]]:
+    """
+    Compute lag-k mutual information I(X_t; X_{t+k}) in bits with Miller-Madow bias correction:
+    MM = (K - 1)^2 / (2 * N_pairs * ln 2), clamped at 0.0.
+    """
+    seq = [int(x) % M for x in indices]
+    n = len(seq)
+    if n < 2 or max_lag < 1:
+        return []
+
+    eff_max = min(int(max_lag), n - 1)
+    ln2 = math.log(2.0)
+    rows: List[Dict[str, float]] = []
+    for lag in range(1, eff_max + 1):
+        n_pairs = n - lag
+        cx = Counter(seq[:n_pairs])
+        cy = Counter(seq[lag:])
+        cxy = Counter((seq[i], seq[i + lag]) for i in range(n_pairs))
+        terms = [
+            (cnt / n_pairs) * math.log2((cnt * n_pairs) / (cx[x] * cy[y]))
+            for (x, y), cnt in cxy.items()
+            if cnt > 0
+        ]
+        mi_bits = max(0.0, math.fsum(terms))
+        mm_bias = ((M - 1) ** 2) / (2.0 * n_pairs * ln2)
+        mi_corr = max(0.0, mi_bits - mm_bias)
+        rows.append({
+            "lag": float(lag),
+            "mi_bits": mi_bits,
+            "mi_corrected_bits": mi_corr,
+            "pairs": float(n_pairs),
+        })
+    return rows
+
+
+def recurrence_radon_projection(indices: Sequence[int], continuous: bool = False) -> Dict[str, Any]:
+    """
+    Compute diagonal (j - i = d, d=1..N-1) and anti-diagonal (i + j = s, 0 <= i < j < N)
+    Radon projections of the 2D recurrence matrix over Z29.
+    """
+    seq = [int(x) % M for x in indices]
+    n = len(seq)
+    if n < 2:
+        return {
+            "diagonal": [],
+            "anti_diagonal": [],
+            "max_diagonal_lag": 0,
+            "max_anti_diagonal_lag": 0,
+        }
+
+    def _entry(a: int, b: int) -> float:
+        if not continuous:
+            return 1.0 if a == b else 0.0
+        diff = abs(a - b)
+        return float(min(diff, M - diff)) / 14.0
+
+    diag_proj: List[float] = []
+    for d in range(1, n):
+        vals = [_entry(seq[i], seq[i + d]) for i in range(n - d)]
+        diag_proj.append(math.fsum(vals) / float(len(vals)))
+
+    anti_proj: List[float] = []
+    for s in range(1, 2 * n - 2):
+        i_min = max(0, s - n + 1)
+        i_max = min(n - 1, (s - 1) // 2)
+        vals = [_entry(seq[i], seq[s - i]) for i in range(i_min, i_max + 1)]
+        if vals:
+            anti_proj.append(math.fsum(vals) / float(len(vals)))
+        else:
+            anti_proj.append(0.0)
+
+    max_diag = 1 + max(range(len(diag_proj)), key=lambda idx: diag_proj[idx]) if diag_proj else 0
+    max_anti = 1 + max(range(len(anti_proj)), key=lambda idx: anti_proj[idx]) if anti_proj else 0
+    return {
+        "diagonal": diag_proj,
+        "anti_diagonal": anti_proj,
+        "max_diagonal_lag": max_diag,
+        "max_anti_diagonal_lag": max_anti,
+    }
+
+
 __all__ = [
+    "period_p_repeating_bigram_scan",
     "lag_repulsion_and_bigram_ic_scan",
     "sweep_2d_routes_z29",
+    "multichannel_dft_periodogram",
+    "lag_mutual_information",
+    "recurrence_radon_projection",
 ]

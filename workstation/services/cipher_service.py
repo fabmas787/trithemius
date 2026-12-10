@@ -7,6 +7,7 @@ import glob
 import hashlib
 import os
 import re
+import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from ciphers.agrippa import (
@@ -508,10 +509,39 @@ class CipherService:
         use_donation_fdr: bool = False,
         auto: bool = False,
         timeout: Optional[float] = None,
+        interrupter_mode: Optional[str] = None,
+        algebraic: bool = False,
+        rsa_audit: bool = False,
+        ecc_stream: bool = False,
+        max_degree: int = 2,
+        max_monomials: int = 256,
+        max_steps: Optional[int] = None,
+        ecc_prime: int = 3301,
+        ecc_curve: Optional[Tuple[int, int]] = None,
         progress_callback: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
     ) -> CrackResult:
-        """Run full cryptanalytic taxonomy cascade solver on target."""
+        """Run full cryptanalytic taxonomy cascade solver or bounded opt-in P3 diagnostic."""
+        if algebraic or rsa_audit or ecc_stream:
+            return self._run_p3_diagnostic(
+                target=target,
+                algebraic=algebraic,
+                rsa_audit=rsa_audit,
+                ecc_stream=ecc_stream,
+                max_degree=max_degree,
+                max_monomials=max_monomials,
+                max_steps=max_steps,
+                ecc_prime=ecc_prime,
+                ecc_curve=ecc_curve,
+                timeout=timeout,
+                seed=seed,
+                cancel_event=cancel_event,
+            )
+
+        norm_im: Optional[str] = None
+        if interrupter_mode is not None:
+            norm_im = str(interrupter_mode).strip().upper().replace("-", "_")
+
         payload, file_meta = self._resolve_cipher_input(target)
         if file_meta:
             page_id = file_meta.get("page_id") or file_meta.get("source_file", target)
@@ -562,6 +592,7 @@ class CipherService:
             mc_mode=mc_mode,
             use_glm=use_glm,
             use_donation_fdr=use_donation_fdr,
+            interrupter_mode=norm_im,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
         )
@@ -585,6 +616,117 @@ class CipherService:
         if file_meta:
             res.update(file_meta)
         return CrackResult(res)
+
+    def _run_p3_diagnostic(
+        self,
+        *,
+        target: str,
+        algebraic: bool,
+        rsa_audit: bool,
+        ecc_stream: bool,
+        max_degree: int,
+        max_monomials: int,
+        max_steps: Optional[int],
+        ecc_prime: int,
+        ecc_curve: Optional[Tuple[int, int]],
+        timeout: Optional[float],
+        seed: Optional[int],
+        cancel_event: Optional[Any],
+    ) -> CrackResult:
+        from agents.ledger import record_diagnostic_attempt
+
+        tool_name = "algebraic" if algebraic else ("rsa_audit" if rsa_audit else "ecc_stream")
+        eff_timeout = 10.0 if timeout is None else min(60.0, max(0.001, float(timeout)))
+        t0 = time.perf_counter()
+        summary: Dict[str, Any] = {}
+        diag_status = "error"
+        params_log: Dict[str, Any] = {"timeout": eff_timeout}
+        input_digest = hashlib.sha256(str(target).encode("utf-8", errors="ignore")).hexdigest()[:16]
+        target_label = target[:120]
+
+        try:
+            if algebraic:
+                from ciphers.algebraic import HARD_MAX_INPUT_BYTES, parse_algebraic_input, solve_xl_f29
+
+                if os.path.isfile(target) and os.path.getsize(target) > HARD_MAX_INPUT_BYTES:
+                    raise ValueError(f"Input file exceeds {HARD_MAX_INPUT_BYTES} byte limit")
+                num_vars, eqs = parse_algebraic_input(target)
+                params_log.update({"max_degree": max_degree, "max_monomials": max_monomials, "num_vars": num_vars})
+                summary = solve_xl_f29(
+                    eqs,
+                    num_vars,
+                    max_degree=max_degree,
+                    max_monomials=max_monomials,
+                    timeout=eff_timeout,
+                    cancel_event=cancel_event,
+                )
+                diag_status = str(summary.get("status", "completed"))
+            elif rsa_audit:
+                from ciphers.rsa_audit import HARD_MAX_INPUT_BYTES, audit_rsa_keys, parse_rsa_audit_input
+
+                if (
+                    "-----BEGIN PGP" not in target
+                    and not target.strip().lower().startswith("n=")
+                    and os.path.isfile(target)
+                    and os.path.getsize(target) > HARD_MAX_INPUT_BYTES
+                ):
+                    raise ValueError(f"Input file exceeds {HARD_MAX_INPUT_BYTES} byte limit")
+                keys = parse_rsa_audit_input(target)
+                eff_steps = 50_000 if max_steps is None else int(max_steps)
+                params_log.update({"max_steps": eff_steps, "key_count": len(keys)})
+                summary = audit_rsa_keys(
+                    keys,
+                    max_steps=eff_steps,
+                    timeout=eff_timeout,
+                    seed=int(seed) if seed is not None else 3301,
+                    cancel_event=cancel_event,
+                )
+                diag_status = str(summary.get("status", "completed"))
+            else:
+                from ciphers.ecc_stream import EllipticCurveFp, sweep_ecc_keystreams
+
+                payload, file_meta = self._resolve_cipher_input(target)
+                if file_meta:
+                    target_label = str(file_meta.get("page_id") or file_meta.get("source_file", target_label))
+                c_idx = [INDEX_BY_RUNE[c] for c in payload if c in INDEX_BY_RUNE]
+                eff_steps = 10_000 if max_steps is None else int(max_steps)
+                curve_obj = EllipticCurveFp(ecc_prime, ecc_curve[0], ecc_curve[1]) if ecc_curve is not None else None
+                params_log.update({"prime": ecc_prime, "curve": list(ecc_curve) if ecc_curve else None, "max_steps": eff_steps})
+                input_digest = hashlib.sha256(bytes(c_idx)).hexdigest()[:16]
+                summary = sweep_ecc_keystreams(
+                    c_idx,
+                    prime=ecc_prime,
+                    curve=curve_obj,
+                    max_steps=eff_steps,
+                    timeout=eff_timeout,
+                    cancel_event=cancel_event,
+                )
+                diag_status = str(summary.get("status", "completed"))
+        except Exception as exc:
+            diag_status = "error"
+            summary = {"status": "error", "error": str(exc)}
+
+        runtime_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        diag_id = record_diagnostic_attempt(
+            tool=tool_name,
+            target_label=target_label,
+            parameters=params_log,
+            input_digest=input_digest,
+            status=diag_status,
+            summary=summary,
+            runtime_ms=runtime_ms,
+        )
+        return CrackResult(
+            target_input=target,
+            top_candidates=[],
+            candidates=[],
+            winner=None,
+            best_candidate=None,
+            diagnostic_tool=tool_name,
+            diagnostic_status=diag_status,
+            diagnostic_summary=summary,
+            diag_id=diag_id,
+        )
 
     def run_triage(self, target: str) -> TriageResult:
         """Run statistical triage to classify cipher family."""

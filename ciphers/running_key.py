@@ -468,11 +468,13 @@ def scan_keystream(
             f"{source_file}:{mode_norm}:{f_skip}:{offset}:{n_c}".encode("utf-8")
         ).hexdigest()[:16]
 
+        interrupter_mode = "PLAINTEXT_PAUSE" if f_skip else "NONE"
         cand = {
             "candidate_id": cand_id,
             "offset": offset,
             "mode": mode,
             "f_skip": f_skip,
+            "interrupter_mode": interrupter_mode,
             "score": round(comp_score, 4),
             "stage1_score": round(s1_score, 4),
             "passed": passed,
@@ -487,6 +489,7 @@ def scan_keystream(
                 "key_or_offset": offset,
                 "source_file": source_file,
                 "f_skip": f_skip,
+                "interrupter_mode": interrupter_mode,
                 "interrupt_mask": None,
             },
             "stage2_metrics": {
@@ -513,6 +516,20 @@ def scan_keystream(
                 plaintext_preview=latin_str[:80],
                 z_score=round(z_score, 2),
             )
+
+    if rescored:
+        try:
+            from ciphers.rust_accel import is_rust_available
+            if is_rust_available():
+                from ciphers.spectral_masc import build_high_order_z29_lm
+                lm_obj = build_high_order_z29_lm(order=5, cache_dir=None)
+                rust_lm = getattr(lm_obj, "_rust_lm", None)
+                if rust_lm is not None and hasattr(rust_lm, "score_batch_par"):
+                    par_scores = rust_lm.score_batch_par([c["plain_indices"] for _, c in rescored])
+                    for (_, cand_item), lm_sc in zip(rescored, par_scores):
+                        cand_item["rust_lm_score"] = round(float(lm_sc), 4)
+        except Exception:
+            pass
 
     rescored.sort(key=lambda x: (-x[0], x[1]["offset"]))
     return [c for _, c in rescored[:top_k]]
@@ -591,6 +608,7 @@ def scan_reference_file(
                     alphabet_shift=alphabet_shift,
                     scorer_version=scorer_version,
                     top_k=top_k,
+                    interrupter_mode="PLAINTEXT_PAUSE" if fs else "NONE",
                 )
                 if not force_rerun and has_sweep_run(batch_digest, db_path=dedup_db_path):
                     if emitter:
@@ -784,10 +802,12 @@ def log_running_key_attempt_to_ledger(
     """
     Records a running-key cryptanalytic evaluation in the persistent SQLite ledger.
     """
+    imode = "PLAINTEXT_PAUSE" if f_skip else "NONE"
     parameters = {
         "source_text": os.path.basename(source_text),
         "mode": mode,
         "f_skip": f_skip,
+        "interrupter_mode": imode,
         "offset": offset,
     }
     input_digest = hashlib.sha256(
@@ -805,6 +825,7 @@ def log_running_key_attempt_to_ledger(
             passed=passed,
             result_preview=plaintext[:200],
             db_path=db_path,
+            interrupter_mode=imode,
         )
         return logged
     except Exception:

@@ -520,7 +520,10 @@ class TestDifferentialAccel(unittest.TestCase):
                         self.assertEqual(tup[2], round(ac_native[idx], 4))
 
     def test_masc_sa_delta_fuzz_and_native_parity(self):
-        import numpy as np
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("requires numpy")
         from ciphers.native_accel import native_masc_sa_kernel
         from ciphers.solvers_ext import _get_logp_arrays, _masc_sa_delta, solve_masc_z29
         from ciphers.taxonomy import RUNIC_TRIGRAM_LOGP
@@ -616,7 +619,10 @@ class TestDifferentialAccel(unittest.TestCase):
             self.assertEqual(sorted(r["key_shifts"]), list(range(29)))
 
     def test_metal_score_keys_batch_zero_copy_and_fallback(self):
-        import numpy as np
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("requires numpy")
         from ciphers.metal_accel import metal_score_keys_batch
 
         rng = np.random.default_rng(7)

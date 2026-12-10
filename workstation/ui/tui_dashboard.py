@@ -520,8 +520,25 @@ class TrithemiusApp(App):
 
     def _display_crack_summary(self, res: Any) -> None:
         trace = self.query_one("#calc_trace", RichLog)
+        diag_tool = getattr(res, "diagnostic_tool", None) or (res.get("diagnostic_tool") if isinstance(res, dict) else None)
+        if diag_tool:
+            diag_status = getattr(res, "diagnostic_status", None) or (res.get("diagnostic_status") if isinstance(res, dict) else "unknown")
+            diag_summary = getattr(res, "diagnostic_summary", None) or (res.get("diagnostic_summary") if isinstance(res, dict) else {})
+            diag_id = getattr(res, "diag_id", None) or (res.get("diag_id") if isinstance(res, dict) else None)
+            trace.write(f"\n[bold cyan]═══ DIAGNOSTIC RESULT ({diag_tool.upper()}) ═══[/]")
+            trace.write(f"Status: [bold white]{diag_status}[/] | Ledger Diag ID: {diag_id}")
+            if isinstance(diag_summary, dict):
+                for k, v in diag_summary.items():
+                    if k in ("sage_export", "top_candidates") and isinstance(v, (str, list)):
+                        trace.write(f"  {k}: ({len(v)} entries/chars)")
+                    else:
+                        trace.write(f"  {k}: {v}")
+            return
+
         winner = getattr(res, "winner", None) or (res.get("winner") if isinstance(res, dict) else None)
         top_candidates = getattr(res, "top_candidates", []) or (res.get("top_candidates") if isinstance(res, dict) else [])
+        unicity_status = getattr(res, "unicity_status", None) or (res.get("unicity_status") if isinstance(res, dict) else None)
+        interrupter_mode = getattr(res, "interrupter_mode", None) or (res.get("interrupter_mode") if isinstance(res, dict) else None)
         if top_candidates:
             sort_by_z = self.leaderboard_sort_by_z or bool(isinstance(res, dict) and res.get("zlead"))
             if sort_by_z:
@@ -562,6 +579,8 @@ class TrithemiusApp(App):
             trace.write("\n[bold green]═══ TOP CRYPTANALYTIC CANDIDATE ═══[/]")
             trace.write(f"Method: [bold cyan]{winner.get('method')}[/] | Key: '{winner.get('key_latin')}'")
             trace.write(f"Score:  [bold white]{winner.get('score'):+.4f}[/]")
+            if unicity_status == "UNDERDETERMINED" or (interrupter_mode and interrupter_mode != "NONE"):
+                trace.write(f"Epistemic: Unicity={unicity_status or 'IDENTIFIABLE'} | Interrupter={interrupter_mode or 'NONE'}")
             latin_full = (winner.get("plaintext_latin") or "").strip()
             latin_prev = latin_full[:400]
             ellipsis = "..." if len(latin_full) > 400 else ""

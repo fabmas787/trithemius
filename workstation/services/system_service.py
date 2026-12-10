@@ -25,6 +25,7 @@ class SystemService:
         try:
             from ciphers.metal_accel import get_metal_device_info, benchmark_metal_throughput, is_metal_available
             from ciphers.ane_engine import get_ane_device_info
+            from ciphers.rust_accel import get_rust_status
 
             metal_info = get_metal_device_info()
             bm = benchmark_metal_throughput(num_words=1000, period=17) if is_metal_available() else {}
@@ -33,9 +34,10 @@ class SystemService:
                 metal_gpu=metal_info,
                 benchmark=bm,
                 neural_engine=ane_info,
+                rust_status=get_rust_status(),
             )
         except Exception as e:
-            return HardwareResult(error=str(e))
+            return HardwareResult(error=str(e), rust_status="unavailable")
 
     def run_ledger(self, target: Optional[str] = None) -> LedgerResult:
         """Inspect recorded cryptanalytic attempts in the SQLite hypothesis ledger."""
@@ -91,6 +93,8 @@ class SystemService:
 
     def run_status(self) -> StatusResult:
         """Print workstation status telemetry."""
+        from ciphers.rust_accel import get_rust_status
+
         files = [f for f in os.listdir(CORPUS_DIR) if os.path.isfile(os.path.join(CORPUS_DIR, f)) and not f.startswith(".")] if os.path.exists(CORPUS_DIR) else []
         low_spec = self.ws.low_spec if self.ws else current_settings().low_spec
         profile_desc = "LOW-SPEC" if low_spec else "STANDARD"
@@ -100,6 +104,7 @@ class SystemService:
             corpus_files=len(files),
             pgp_key_id=CICADA_KEY_ID,
             pgp_fingerprint=CICADA_FINGERPRINT[:19],
+            rust_status=get_rust_status(),
         )
         if self.ws and hasattr(self.ws, "ui"):
             self.ws.ui.print_status(telemetry)

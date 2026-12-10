@@ -71,9 +71,11 @@ try:
     )
     from ciphers.kasiski import prime_totient_stream_decode
     from ciphers.lagcoinc import passes_sinkov_columnar_ioc_gate
-    from ciphers.unicity import max_unconstrained_periodic_key_length
+    from ciphers.nist_f29 import norm_ppf
+    from ciphers.unicity import classify_unicity, max_unconstrained_periodic_key_length
     from ciphers.eprocess import (
         binomial_mixture_wealth,
+        gpd_tail_pvalue,
         sequential_mc_betting,
         ulr_besag_clifford_evalue,
     )
@@ -95,9 +97,11 @@ except ImportError:
     )
     from kasiski import prime_totient_stream_decode
     from lagcoinc import passes_sinkov_columnar_ioc_gate
-    from unicity import max_unconstrained_periodic_key_length
+    from nist_f29 import norm_ppf
+    from unicity import classify_unicity, max_unconstrained_periodic_key_length
     from eprocess import (
         binomial_mixture_wealth,
+        gpd_tail_pvalue,
         sequential_mc_betting,
         ulr_besag_clifford_evalue,
     )
@@ -220,16 +224,19 @@ try:
     from ciphers.rust_accel import (
         is_rust_available,
         rust_viterbi_f_skip,
+        rust_viterbi_f_skip_topk,
     )
 except ImportError:
     try:
         from rust_accel import (  # type: ignore[no-redef]
             is_rust_available,
             rust_viterbi_f_skip,
+            rust_viterbi_f_skip_topk,
         )
     except ImportError:
         is_rust_available = lambda: False  # type: ignore[assignment]
         rust_viterbi_f_skip = None  # type: ignore[assignment]
+        rust_viterbi_f_skip_topk = None  # type: ignore[assignment]
 
 try:
     from ciphers.difference import (
@@ -877,6 +884,8 @@ def triage_cipher(ciphertext: str) -> dict:
             "fehu_positions": [i for i, idx in enumerate(indices) if idx == 0],
             "fehu_intervals": [],
             "mean_fehu_interval": 0.0,
+            "chao_shen_entropy": 0.0,
+            "double_rune_suppression_pvalue": 1.0,
             "classification": "INSUFFICIENT_DATA",
             "recommendation": "Input must contain at least 2 runes.",
         }
@@ -923,6 +932,11 @@ def triage_cipher(ciphertext: str) -> dict:
         classification = "APERIODIC_OR_STREAM"
         recommendation = "Flat unigram IC. Test totient/prime mathematical streams, F-skip, or running keys."
 
+    from ciphers.entropy import chao_shen_entropy
+    from ciphers.nist_f29 import exact_double_rune_suppression_pvalue
+
+    cs_ent = chao_shen_entropy(indices, alphabet_size=M)
+    drs_p = exact_double_rune_suppression_pvalue(indices, n=M)["p_value"]
     doubles_ratio = f_diag.get("doubles_elevation_ratio", 0.0)
     return {
         "rune_count": n,
@@ -930,6 +944,8 @@ def triage_cipher(ciphertext: str) -> dict:
         "normalized_kappa": round(kappa, 4),
         "bigram_ic": round(bigram_ic, 5),
         "conditional_entropy": cond_entropy,
+        "chao_shen_entropy": cs_ent,
+        "double_rune_suppression_pvalue": drs_p,
         "word_lengths": word_lens,
         "consecutive_doubles_count": f_diag.get("consecutive_doubles_count", 0),
         "consecutive_doubles_rate": f_diag.get("consecutive_doubles_rate", 0.0),
@@ -2430,7 +2446,7 @@ def sweep_deterministic_streams(
             stream = streams.get(stream_name)
             if not stream:
                 continue
-            if np is not None and solve_stream_selective_fskip is not None:
+            if solve_stream_selective_fskip is not None:
                 for mode_name in ("sub", "add", "beaufort"):
                     hits_fs = solve_stream_selective_fskip(
                         indices,
@@ -2656,9 +2672,10 @@ class SurrogateTestResult(tuple):
         return instance
 
 
-def compute_z_crit(n_eff: int) -> float:
-    """Adaptive multiple-testing critical Z threshold: max(4.0, sqrt(2 * ln(N_eff)) + 2.5)."""
-    return max(4.0, math.sqrt(2.0 * math.log(max(n_eff, 1))) + 2.5)
+def compute_z_crit(n_eff: int, alpha: float = 0.05) -> float:
+    """Adaptive multiple-testing critical Z threshold: max(4.0, norm_ppf(1 - alpha / N_eff))."""
+    p_target = 1.0 - max(1e-12, min(0.5, float(alpha))) / max(1, int(n_eff))
+    return max(4.0, float(norm_ppf(p_target)))
 
 
 def _repair_doublet_excess(shuffled: List[int], max_doublets: int, rng: random.Random) -> None:
@@ -2692,28 +2709,12 @@ def _repair_doublet_excess(shuffled: List[int], max_doublets: int, rng: random.R
 
 def _fit_gpd_tail_pvalue(sorted_null: List[float], candidate_score: float, z_score: float) -> float:
     """
-    Continuous tail p-value via Generalized Pareto Distribution (MoM on top 15% excesses),
-    falling back to normal survival 0.5 * erfc(z / sqrt(2)) when degenerate or outside finite support.
+    Continuous tail p-value via Hosking-Wallis PWM GPD fit (ciphers.eprocess.gpd_tail_pvalue),
+    falling back to normal survival 0.5 * erfc(z / sqrt(2)) when GPD fit is empirical/degenerate.
     """
-    n_null = len(sorted_null)
-    k_tail = min(n_null - 1, max(8, int(math.ceil(0.15 * n_null))))
-    if n_null >= 12 and k_tail >= 5:
-        u = sorted_null[-k_tail - 1]
-        excesses = [x - u for x in sorted_null[-k_tail:] if x > u]
-        if len(excesses) >= 5 and candidate_score > u:
-            m_e = sum(excesses) / len(excesses)
-            v_e = sum((e - m_e) ** 2 for e in excesses) / max(1, len(excesses) - 1)
-            if m_e > 1e-12 and v_e > 1e-12:
-                xi = 0.5 * (1.0 - (m_e * m_e) / v_e)
-                sigma = m_e * (1.0 - xi)
-                y_obs = candidate_score - u
-                if sigma > 1e-12 and -0.5 < xi < 0.5:
-                    p_exceed_u = len(excesses) / float(n_null)
-                    if abs(xi) < 1e-6:
-                        return max(1e-300, min(1.0, p_exceed_u * math.exp(-y_obs / sigma)))
-                    term = 1.0 + (xi * y_obs) / sigma
-                    if term > 0.0:
-                        return max(1e-300, min(1.0, p_exceed_u * (term ** (-1.0 / xi))))
+    gpd_res = gpd_tail_pvalue(candidate_score, sorted_null)
+    if gpd_res.get("method") != "empirical":
+        return max(1e-300, min(1.0, float(gpd_res["p_value"])))
 
     p_norm = 0.5 * math.erfc(z_score / math.sqrt(2.0))
     if p_norm <= 0.0 and z_score > 0.0:
@@ -2803,11 +2804,12 @@ def surrogate_shuffle_test(
     if n < 4:
         return SurrogateTestResult(0.0, 0.0, 0.0, False, p_value=1.0, p_adj=1.0, trials=0, e_value=1.0, e_value_adj=1.0, z_crit=4.0)
 
+    norm_in = [int(x) % M for x in indices]
     rng = random.Random(seed if seed is not None else 3301)
     null_scores: List[float] = []
-    shuffled = list(indices)
+    shuffled = list(norm_in)
 
-    orig_doublets = sum(1 for i in range(n - 1) if indices[i] == indices[i + 1])
+    orig_doublets = sum(1 for i in range(n - 1) if norm_in[i] == norm_in[i + 1])
     orig_doublet_rate = orig_doublets / max(1, n - 1)
     preserve_doublets = orig_doublet_rate < 0.015
     max_allowed_doublets = orig_doublets + 1
@@ -3124,6 +3126,186 @@ def viterbi_f_skip_decode(indices: Sequence[int], key_shifts: Sequence[int]) -> 
             skips.add(i)
         curr = prev_st
     return dec, skips, round(best_sc, 4)
+
+
+def _insert_viterbi_topk(slot: List[Tuple[float, int]], score: float, bp: int, k_cap: int) -> None:
+    if len(slot) == k_cap:
+        last_sc, last_bp = slot[-1]
+        if score < last_sc or (score == last_sc and bp >= last_bp):
+            return
+    entry = (score, bp)
+    pos = len(slot)
+    for idx, (ex_sc, ex_bp) in enumerate(slot):
+        if score > ex_sc or (score == ex_sc and bp < ex_bp):
+            pos = idx
+            break
+    if pos < k_cap:
+        slot.insert(pos, entry)
+        if len(slot) > k_cap:
+            slot.pop()
+
+
+def viterbi_f_skip_decode_topk(
+    indices: Sequence[int],
+    key_shifts: Sequence[int],
+    trigger_mask: int = 1,
+    allow_reset: bool = False,
+    allow_double_advance: bool = False,
+    top_k: int = 1,
+    cancel_event: Optional[threading.Event] = None,
+) -> Tuple[List[Tuple[List[int], Set[int], float]], bool]:
+    """
+    Generalized trigger-mask list-Viterbi decoder with parity against trithemius_rs.
+    Returns (paths, cancelled) where each path is (decoded_indices, interrupt_positions, norm_score).
+    """
+    eff_k = max(1, min(32, int(top_k)))
+    n = len(indices)
+    p = len(key_shifts)
+    if n == 0 or p == 0:
+        return [], False
+
+    num_states = p * M
+    if num_states > (1 << 25):
+        raise ValueError(f"num_states {num_states} exceeds 2^25 limit")
+    bp_bytes = n * num_states * eff_k * 4
+    if bp_bytes > 256 * 1024 * 1024:
+        raise ValueError(f"Viterbi backpointer buffer {bp_bytes} bytes exceeds 256 MB guard")
+
+    L2 = RUNIC_BIGRAM_LOGP
+    L1 = RUNIC_UNIGRAM_LOGP
+
+    if rust_viterbi_f_skip_topk is not None and is_rust_available():
+        rust_res = rust_viterbi_f_skip_topk(
+            indices,
+            key_shifts,
+            L1,
+            L2,
+            trigger_mask=trigger_mask,
+            allow_reset=allow_reset,
+            allow_double_advance=allow_double_advance,
+            top_k=eff_k,
+            cancel_event=cancel_event,
+        )
+        if rust_res is not None:
+            return rust_res
+
+    if cancel_event is not None and cancel_event.is_set():
+        return [], True
+
+    idx_mod = [int(x) % M for x in indices]
+    ks_mod = [int(x) % M for x in key_shifts]
+    tmask = int(trigger_mask) & 0xFFFFFFFF
+    state_mask = (1 << 25) - 1
+
+    def _pack_bp(pst: int, tag: int, prank: int) -> int:
+        return ((prank & 0x1F) << 27) | ((tag & 0x3) << 25) | (pst & state_mask)
+
+    cur_states: List[List[Tuple[float, int]]] = [[] for _ in range(num_states)]
+    back: List[Dict[int, List[int]]] = [{} for _ in range(n)]
+
+    c0 = idx_mod[0]
+    k0 = ks_mod[0]
+    if ((tmask >> c0) & 1) == 0:
+        p0 = (c0 + M - k0) % M
+        st = (1 % p) * M + p0
+        _insert_viterbi_topk(cur_states[st], 0.4 * L1[p0], _pack_bp(0, 0, 0), eff_k)
+    else:
+        _insert_viterbi_topk(cur_states[c0], 0.4 * L1[c0], _pack_bp(0, 1, 0), eff_k)
+        if allow_double_advance:
+            nptr2 = 2 % p
+            if nptr2 != 0:
+                _insert_viterbi_topk(cur_states[nptr2 * M + c0], 0.4 * L1[c0], _pack_bp(0, 3, 0), eff_k)
+        p0_ns = (c0 + M - k0) % M
+        nptr = 1 % p
+        if p0_ns != c0 or nptr != 0:
+            _insert_viterbi_topk(cur_states[nptr * M + p0_ns], 0.4 * L1[p0_ns], _pack_bp(0, 0, 0), eff_k)
+
+    back[0] = {st: [bp for _, bp in entries] for st, entries in enumerate(cur_states) if entries}
+
+    for i in range(1, n):
+        if (i % 64 == 1) and cancel_event is not None and cancel_event.is_set():
+            return [], True
+        ci = idx_mod[i]
+        triggered = ((tmask >> ci) & 1) == 1
+        nxt_states: List[List[Tuple[float, int]]] = [[] for _ in range(num_states)]
+        for ptr in range(p):
+            k_ptr = ks_mod[ptr]
+            ptr_base = ptr * M
+            for prev_p in range(M):
+                prev_st = ptr_base + prev_p
+                prev_entries = cur_states[prev_st]
+                if not prev_entries:
+                    continue
+                for r, (sc, _) in enumerate(prev_entries):
+                    if not triggered:
+                        pi = (ci + M - k_ptr) % M
+                        nptr = (ptr + 1) % p
+                        st = nptr * M + pi
+                        nsc = sc + 0.6 * L2[prev_p][pi] + 0.4 * L1[pi]
+                        _insert_viterbi_topk(nxt_states[st], nsc, _pack_bp(prev_st, 0, r), eff_k)
+                    else:
+                        b_score_pass = 0.6 * L2[prev_p][ci] + 0.4 * L1[ci]
+                        _insert_viterbi_topk(
+                            nxt_states[ptr_base + ci],
+                            sc + b_score_pass,
+                            _pack_bp(prev_st, 1, r),
+                            eff_k,
+                        )
+                        if allow_reset and ptr != 0:
+                            _insert_viterbi_topk(
+                                nxt_states[ci],
+                                sc + b_score_pass,
+                                _pack_bp(prev_st, 2, r),
+                                eff_k,
+                            )
+                        if allow_double_advance:
+                            nptr2 = (ptr + 2) % p
+                            if nptr2 != ptr and not (allow_reset and nptr2 == 0):
+                                _insert_viterbi_topk(
+                                    nxt_states[nptr2 * M + ci],
+                                    sc + b_score_pass,
+                                    _pack_bp(prev_st, 3, r),
+                                    eff_k,
+                                )
+                        pi_ns = (ci + M - k_ptr) % M
+                        nptr = (ptr + 1) % p
+                        if pi_ns != ci or (nptr != ptr and not (allow_reset and nptr == 0)):
+                            nsc_ns = sc + 0.6 * L2[prev_p][pi_ns] + 0.4 * L1[pi_ns]
+                            _insert_viterbi_topk(
+                                nxt_states[nptr * M + pi_ns],
+                                nsc_ns,
+                                _pack_bp(prev_st, 0, r),
+                                eff_k,
+                            )
+        cur_states = nxt_states
+        back[i] = {st: [bp for _, bp in entries] for st, entries in enumerate(cur_states) if entries}
+
+    finals: List[Tuple[float, int, int]] = []
+    for st, entries in enumerate(cur_states):
+        for r, (sc, _) in enumerate(entries):
+            if math.isfinite(sc):
+                finals.append((sc, st, r))
+    finals.sort(key=lambda item: (-item[0], item[1], item[2]))
+    finals = finals[:eff_k]
+
+    out: List[Tuple[List[int], Set[int], float]] = []
+    for best_val, start_st, start_rank in finals:
+        dec = [0] * n
+        interrupts: Set[int] = set()
+        curr_st = start_st
+        curr_rank = start_rank
+        for i in range(n - 1, -1, -1):
+            dec[i] = curr_st % M
+            bp = back[i][curr_st][curr_rank]
+            pst = bp & state_mask
+            tag = (bp >> 25) & 0x3
+            prank = (bp >> 27) & 0x1F
+            if tag != 0:
+                interrupts.add(i)
+            curr_st = pst
+            curr_rank = prank
+        out.append((dec, interrupts, best_val / n))
+    return out, False
 
 
 def _longest_fehu_free_segments(indices: Sequence[int], min_len: int = 8) -> List[Tuple[int, int]]:
@@ -3738,6 +3920,7 @@ def crack_liber_primus(
     cached_triage: Optional[Dict[str, Any]] = None,
     cached_periods: Optional[Sequence[Any]] = None,
     skip_baseline: bool = False,
+    interrupter_mode: Optional[str] = None,
 ) -> dict:
     """
     Full end-to-end staged cascade solver:
@@ -3762,6 +3945,16 @@ def crack_liber_primus(
         else (random.SystemRandom().randint(1, 2**31 - 1) if randomize else 3301)
     )
     early_exit = False
+    norm_interrupter_mode: Optional[str] = None
+    if interrupter_mode is not None:
+        raw_im = str(interrupter_mode).strip().upper().replace("-", "_")
+        if raw_im not in ("NONE", "PLAINTEXT_PAUSE", "CIPHERTEXT_PASSTHROUGH"):
+            raise ValueError(f"Unsupported interrupter_mode: {interrupter_mode!r}")
+        norm_interrupter_mode = raw_im
+    effective_interrupter_mode = norm_interrupter_mode or ("CIPHERTEXT_PASSTHROUGH" if f_skip else "NONE")
+    effective_f_skip = False if norm_interrupter_mode in ("NONE", "PLAINTEXT_PAUSE") else (
+        True if norm_interrupter_mode == "CIPHERTEXT_PASSTHROUGH" else bool(f_skip)
+    )
 
     def _emit_calc(stage: str, module: str, formula: str, inputs: Dict[str, Any], result: str, verdict: str = "INFO"):
         c_dict = {
@@ -3847,6 +4040,8 @@ def crack_liber_primus(
         score: float,
         passed: bool,
         result_preview: str = "",
+        interrupter_mode_tag: str = "NONE",
+        unicity_status_tag: str = "IDENTIFIABLE",
     ) -> None:
         if defer_ledger_writes:
             pending_canonical_attempts.append({
@@ -3857,6 +4052,8 @@ def crack_liber_primus(
                 "score": float(score),
                 "passed": bool(passed),
                 "result_preview": result_preview,
+                "interrupter_mode": interrupter_mode_tag,
+                "unicity_status": unicity_status_tag,
             })
             return
         if log_canonical_attempt:
@@ -3869,6 +4066,8 @@ def crack_liber_primus(
                     score=score,
                     passed=passed,
                     result_preview=result_preview,
+                    interrupter_mode=interrupter_mode_tag,
+                    unicity_status=unicity_status_tag,
                 )
             except (OSError, RuntimeError, ValueError):
                 pass
@@ -3888,6 +4087,14 @@ def crack_liber_primus(
         return None
 
     def _attach_deferred_payload(res: Dict[str, Any]) -> Dict[str, Any]:
+        win = res.get("winner")
+        res.setdefault("interrupter_mode", effective_interrupter_mode)
+        if "unicity_status" not in res:
+            if isinstance(win, dict) and win.get("unicity_status"):
+                res["unicity_status"] = str(win["unicity_status"])
+            else:
+                default_uni = classify_unicity("vigenere_periodic", max(1, n), period=1)
+                res["unicity_status"] = str(default_uni.get("status", "IDENTIFIABLE"))
         if defer_ledger_writes:
             res["pending_ledger_writes"] = {
                 "canonical_attempts": pending_canonical_attempts,
@@ -4258,6 +4465,50 @@ def crack_liber_primus(
             cand["doublet_rate"] = doublet_rate_val
             cand["doublet_rate_ok"] = doublet_rate_ok
 
+            uni_params: Dict[str, Any] = {}
+            uni_fam = "vigenere_periodic"
+            m_upper = cand_method.upper()
+            if "ATBASH" in m_upper:
+                uni_fam = "atbash"
+            elif "AFFINE" in m_upper and "HILL" not in m_upper:
+                uni_fam = "affine_z29"
+            elif "HILL" in m_upper:
+                uni_fam = "hill"
+                uni_params["dim"] = max(1, cand_period or 2)
+                uni_params["affine"] = "AFFINE" in m_upper
+            elif cand_fam in ("masc", "spectral_masc"):
+                uni_fam = "masc"
+            elif cand_fam == "autokey":
+                uni_fam = "autokey"
+                uni_params["primer_len"] = max(1, cand_period or 1)
+            elif cand_fam == "progressive":
+                uni_fam = "progressive"
+                uni_params["period"] = max(1, cand_period or 1)
+            elif cand_fam in ("transposition", "route_2d"):
+                uni_fam = "transposition_2d"
+                uni_params["route_count"] = max(1, cand_period or 16)
+            elif cand_fam == "nonlinear_sbox":
+                uni_fam = "sbox_affine_inv"
+            elif cand_fam == "running_key":
+                uni_fam = "running_key"
+                uni_params["corpus_positions"] = max(1, n)
+            elif cand_fam == "streams":
+                uni_fam = "totient_stream"
+            elif cand_fam in ("dict_vigenere", "dict_beaufort", "metal_compound"):
+                uni_fam = "dictionary_sweep"
+                uni_params["vocab_size"] = 2000
+                uni_params["compound_k"] = 2 if cand_fam == "metal_compound" else 1
+            else:
+                uni_params["period"] = max(1, cand_period or 1)
+
+            uni_info = classify_unicity(uni_fam, max(1, n), **uni_params)
+            cand["unicity"] = uni_info
+            cand["unicity_status"] = str(uni_info.get("status", "IDENTIFIABLE"))
+            if cand.get("is_f_skip"):
+                cand.setdefault("interrupter_mode", "CIPHERTEXT_PASSTHROUGH")
+            else:
+                cand.setdefault("interrupter_mode", norm_interrupter_mode or effective_interrupter_mode)
+
             if rank_idx == 0:
                 _emit_calc(
                     stage="Phase 10: Surrogate Test",
@@ -4272,6 +4523,14 @@ def crack_liber_primus(
                     },
                     result=f"Z-Score = {effective_z:+.2f}, p_adj = {p_adj_eff:.4g}, e_adj = {e_val_adj_eff:.2f}",
                     verdict="PASS" if is_sig else "REJECT",
+                )
+                _emit_calc(
+                    stage="Phase 10: Unicity Audit",
+                    module="ciphers.unicity",
+                    formula="U = H(K) / (log2(29) - H_L)",
+                    inputs={"family": uni_fam, "n_symbols": n, "unicity_distance": uni_info.get("unicity_distance")},
+                    result=f"Unicity={cand['unicity_status']}, interrupter_mode={cand['interrupter_mode']}",
+                    verdict="INFO" if cand["unicity_status"] == "IDENTIFIABLE" else "WARN",
                 )
             if emitter:
                 emitter.emit_candidate_update(
@@ -4387,8 +4646,8 @@ def crack_liber_primus(
 
             hypothesis_counts["canonical"] += 6
 
-            # Auto-F-skip Viterbi on canonical sliced-page keys ONLY when f_skip=False, 0 in indices, doublet_rate <= 0.015
-            if (not f_skip) and (0 in indices) and triage.get("consecutive_doubles_rate", 1.0) <= 0.015 and n >= 16:
+            # Auto-F-skip Viterbi on canonical sliced-page keys ONLY when f_skip=False, interrupter_mode permits, 0 in indices, doublet_rate <= 0.015
+            if (norm_interrupter_mode not in ("NONE", "PLAINTEXT_PAUSE")) and (not effective_f_skip) and (0 in indices) and triage.get("consecutive_doubles_rate", 1.0) <= 0.015 and n >= 16:
                 for sw in ("DIVINITY", "FIRFUMFERENFE"):
                     sw_shifts = canonical_key_shifts(sw)
                     if tuple(sw_shifts) in canonical_solved_keys:
@@ -4466,6 +4725,8 @@ def crack_liber_primus(
                     score=best_candidate["score"],
                     passed=bool(sig_info_best and sig_info_best["is_statistically_significant"]),
                     result_preview=best_candidate["plaintext_latin"][:150],
+                    interrupter_mode_tag=str(best_candidate.get("interrupter_mode", effective_interrupter_mode)),
+                    unicity_status_tag=str(best_candidate.get("unicity_status", "IDENTIFIABLE")),
                 )
                 tested_words_count = 0
                 if (not defer_ledger_writes) and get_tested_words:
@@ -4674,17 +4935,27 @@ def crack_liber_primus(
                         sc_e = tbl_e[np.arange(L_e)[None, :], mat_e].mean(axis=1)
                         evals_vig += len(items_e)
                         top_i = int(np.argmax(sc_e))
-                        if float(sc_e[top_i]) >= -3.45:
-                            w_best, sh_best = items_e[top_i]
-                            dec_e = [(indices[i] - sh_best[i % L_e]) % M for i in range(n)]
-                            ext_survivors.append({
-                                "period": L_e,
-                                "word": w_best,
-                                "label": "EXTENDED_FORWARD",
-                                "shifts": sh_best,
-                                "dec": dec_e,
-                                "comp_score": score_composite_runes(dec_e),
-                            })
+                        best_sc_e = float(sc_e[top_i])
+                    else:
+                        evals_vig += len(items_e)
+                        top_i = 0
+                        best_sc_e = -1e18
+                        for idx_e, (_, sh_e) in enumerate(items_e):
+                            sc_val = math.fsum(norm_e[c][sh_e[c]] for c in range(L_e)) / float(L_e)
+                            if sc_val > best_sc_e:
+                                best_sc_e = sc_val
+                                top_i = idx_e
+                    if best_sc_e >= -3.45:
+                        w_best, sh_best = items_e[top_i]
+                        dec_e = [(indices[i] - sh_best[i % L_e]) % M for i in range(n)]
+                        ext_survivors.append({
+                            "period": L_e,
+                            "word": w_best,
+                            "label": "EXTENDED_FORWARD",
+                            "shifts": sh_best,
+                            "dec": dec_e,
+                            "comp_score": score_composite_runes(dec_e),
+                        })
             if ext_survivors:
                 ext_survivors.sort(key=lambda x: -x["comp_score"])
                 vig_hits = sorted(vig_hits + ext_survivors[:4], key=lambda x: -x["comp_score"])[:6]
@@ -4717,7 +4988,7 @@ def crack_liber_primus(
             })
 
     # Opt-in F-skip periodic & dictionary search when f_skip=True and ciphertext contains Fehu ('ᚠ' == 0)
-    if f_skip and 0 in indices and n >= 16:
+    if effective_f_skip and 0 in indices and n >= 16:
         buckets = _get_master_key_buckets()
         variant_by_shifts: Dict[Tuple[int, ...], Tuple[str, str]] = {}
         for L_b in range(3, 16):
@@ -4939,30 +5210,48 @@ def crack_liber_primus(
                             if w1 != w2 and len_by_w.get(w1, 0) + len_by_w.get(w2, 0) == p
                         ]
                         hypothesis_counts["metal_compound"] += max(0, len(words_lt_p) * (len(words_lt_p) - 1))
-                    elif np is not None:
+                    else:
                         by_len: Dict[int, List[Tuple[str, List[int]]]] = {}
                         for w, sh in words_lt_p:
                             by_len.setdefault(len(sh), []).append((w, sh))
-                        tbl_np = np.asarray(tbl_norm, dtype=np.float64)
-                        for l1, grp1 in by_len.items():
-                            if _check_cancelled(7, "Apple Silicon Metal GPU Compound Key Sweeps"):
-                                break
-                            l2 = p - l1
-                            grp2 = by_len.get(l2)
-                            if not grp2:
-                                continue
-                            m1 = np.asarray([g[1] for g in grp1], dtype=np.int64)
-                            m2 = np.asarray([g[1] for g in grp2], dtype=np.int64)
-                            sc1 = tbl_np[np.arange(l1)[None, :], m1].sum(axis=1)
-                            sc2 = tbl_np[(l1 + np.arange(l2))[None, :], m2].sum(axis=1)
-                            tot = (sc1[:, None] + sc2[None, :]) / float(p)
-                            hypothesis_counts["metal_compound"] += len(grp1) * len(grp2)
-                            mask = np.argwhere(tot >= comp_threshold)
-                            for i1, i2 in mask:
-                                w1_hit = grp1[int(i1)][0]
-                                w2_hit = grp2[int(i2)][0]
-                                if w1_hit != w2_hit:
-                                    comp_hits.append((w1_hit, w2_hit, round(float(tot[i1, i2]), 4)))
+                        if np is not None:
+                            tbl_np = np.asarray(tbl_norm, dtype=np.float64)
+                            for l1, grp1 in by_len.items():
+                                if _check_cancelled(7, "Apple Silicon Metal GPU Compound Key Sweeps"):
+                                    break
+                                l2 = p - l1
+                                grp2 = by_len.get(l2)
+                                if not grp2:
+                                    continue
+                                m1 = np.asarray([g[1] for g in grp1], dtype=np.int64)
+                                m2 = np.asarray([g[1] for g in grp2], dtype=np.int64)
+                                sc1 = tbl_np[np.arange(l1)[None, :], m1].sum(axis=1)
+                                sc2 = tbl_np[(l1 + np.arange(l2))[None, :], m2].sum(axis=1)
+                                tot = (sc1[:, None] + sc2[None, :]) / float(p)
+                                hypothesis_counts["metal_compound"] += len(grp1) * len(grp2)
+                                mask = np.argwhere(tot >= comp_threshold)
+                                for i1, i2 in mask:
+                                    w1_hit = grp1[int(i1)][0]
+                                    w2_hit = grp2[int(i2)][0]
+                                    if w1_hit != w2_hit:
+                                        comp_hits.append((w1_hit, w2_hit, round(float(tot[i1, i2]), 4)))
+                        else:
+                            for l1, grp1 in by_len.items():
+                                if _check_cancelled(7, "Apple Silicon Metal GPU Compound Key Sweeps"):
+                                    break
+                                l2 = p - l1
+                                grp2 = by_len.get(l2)
+                                if not grp2:
+                                    continue
+                                sc1_py = [(w1, math.fsum(tbl_norm[c][sh1[c]] for c in range(l1))) for w1, sh1 in grp1]
+                                sc2_py = [(w2, math.fsum(tbl_norm[l1 + c][sh2[c]] for c in range(l2))) for w2, sh2 in grp2]
+                                hypothesis_counts["metal_compound"] += len(grp1) * len(grp2)
+                                for w1_hit, s1 in sc1_py:
+                                    for w2_hit, s2 in sc2_py:
+                                        if w1_hit != w2_hit:
+                                            avg = (s1 + s2) / float(p)
+                                            if avg >= comp_threshold:
+                                                comp_hits.append((w1_hit, w2_hit, round(avg, 4)))
                         comp_hits.sort(key=lambda x: -x[2])
 
                     sh_by_w = dict(words_lt_p)
@@ -5032,7 +5321,7 @@ def crack_liber_primus(
     if emitter:
         emitter.emit_phase(8, 10, "Deterministic Stream Sweeps (Totients, Primes, Fibonacci)", PhaseStatus.STARTED)
     stream_max_off = 20000 if deep else 4000
-    stream_hits = sweep_deterministic_streams(indices, max_offset=stream_max_off, f_skip=f_skip, cancel_event=cancel_event)
+    stream_hits = sweep_deterministic_streams(indices, max_offset=stream_max_off, f_skip=effective_f_skip, cancel_event=cancel_event)
     hypothesis_counts["streams"] += stream_max_off * 3
     for hit in stream_hits[:5]:
         hit.setdefault("tier", 1)
@@ -5290,11 +5579,17 @@ def crack_liber_primus(
                     hit.setdefault("raw_score", hit.get("score", 0.0))
                     _register_candidate(hit)
 
-        if np is not None and sweep_autokey_z29 is not None:
+        if sweep_autokey_z29 is not None:
             primers = sacred_list[:750] if deep else sacred_list[:250]
             hypothesis_counts["autokey"] += len(primers) * 6
+            ak_im = norm_interrupter_mode or effective_interrupter_mode
             ak_hits = sweep_autokey_z29(
-                indices, primers, score_composite_runes, modes=("sub", "add", "beaufort"), cancel_event=cancel_event
+                indices,
+                primers,
+                score_composite_runes,
+                modes=("sub", "add", "beaufort"),
+                interrupter_mode=ak_im,
+                cancel_event=cancel_event,
             )
             for hit in ak_hits[:4]:
                 if hit.get("score", -999.0) >= -3.35:
@@ -5308,9 +5603,10 @@ def crack_liber_primus(
                         key_latin=f"{hit.get('primer', '')}_{hit.get('mode', 'sub')}",
                         period=len(sh_ak),
                         tier=1,
+                        extra={"interrupter_mode": str(hit.get("interrupter_mode", ak_im))},
                     )
 
-        if np is not None and sweep_transposition_z29 is not None and (
+        if sweep_transposition_z29 is not None and (
             triage.get("classification") == "TRANSPOSITION_LAYER" or deep
         ):
             tr_words = sacred_list[:750] if deep else sacred_list[:250]
@@ -5331,7 +5627,7 @@ def crack_liber_primus(
                     )
 
         best_so_far = max((c.get("score", -999.0) for c in candidates), default=-999.0)
-        if np is not None and solve_masc_z29 is not None and (
+        if solve_masc_z29 is not None and (
             triage.get("classification") == "MONOALPHABETIC_SUBSTITUTION"
             or (deep and best_so_far < -2.65)
         ):
@@ -5362,7 +5658,7 @@ def crack_liber_primus(
                         tier=int(hit.get("tier", 1)),
                     )
 
-        if np is not None and sweep_progressive_and_word_reset_z29 is not None:
+        if sweep_progressive_and_word_reset_z29 is not None:
             pw_words = sacred_list[:750] if deep else sacred_list[:250]
             hypothesis_counts["progressive"] += len(pw_words) * 2 + 56
             pw_hits = sweep_progressive_and_word_reset_z29(
@@ -5383,7 +5679,7 @@ def crack_liber_primus(
                     )
 
         # Opt-in & --deep extended solvers (Wave 1-3): lazy-loaded with bounded runtime budgets
-        if anti_repeat or f_skip:
+        if anti_repeat or effective_f_skip:
             from ciphers.skip_beam import decode_skip_aware_beam, unified_fst_sweep
 
             key_seeds: List[Tuple[str, List[int]]] = [
@@ -5443,7 +5739,7 @@ def crack_liber_primus(
                                 tier=1,
                             )
 
-        if np is not None and (hill_dim >= 2 or deep) and n >= 16:
+        if (hill_dim >= 2 or deep) and n >= 16:
             from ciphers.hill29 import sweep_hill_ciphertext_only
 
             h_dims = (hill_dim,) if hill_dim >= 2 else (2, 3)
@@ -5472,7 +5768,7 @@ def crack_liber_primus(
                             tier=1,
                         )
 
-        if np is not None and (sbox or deep) and n >= 12:
+        if (sbox or deep) and n >= 12:
             from ciphers.spectral_sbox import sweep_nonlinear_z29
 
             sb_res = sweep_nonlinear_z29(indices, top_k=4, cancel_event=cancel_event)
@@ -5581,6 +5877,24 @@ def crack_liber_primus(
             candidates.sort(key=lambda x: -x.get("blended_score", x["score"]))
         except (RuntimeError, ValueError, TypeError, AttributeError):
             pass
+    if is_rust_available() and build_high_order_z29_lm is not None and candidates:
+        try:
+            high_lm = build_high_order_z29_lm(order=5, cache_dir=None)
+            rust_lm_obj = getattr(high_lm, "_rust_lm", None)
+            if rust_lm_obj is not None and hasattr(rust_lm_obj, "score_batch_par"):
+                pool_9c = candidates[:max(28, top_k * 4)]
+                seqs_9c = [
+                    [INDEX_BY_RUNE[ch] for ch in (c.get("plaintext_runes") or "") if ch in INDEX_BY_RUNE]
+                    for c in pool_9c
+                ]
+                non_empty_idx = [idx_s for idx_s, s_q in enumerate(seqs_9c) if s_q]
+                if non_empty_idx:
+                    r_scores = rust_lm_obj.score_batch_par([seqs_9c[idx_s] for idx_s in non_empty_idx])
+                    for idx_s, r_sc in zip(non_empty_idx, r_scores):
+                        pool_9c[idx_s]["rust_lm_score"] = round(float(r_sc), 4)
+        except (RuntimeError, ValueError, TypeError, AttributeError, OSError):
+            pass
+
     phase_timings_ms["phase_9c"] = round((time.perf_counter() - _t9c) * 1000.0, 2)
 
     # Reserve at least 2 slots for tier == 1 candidates in top_k (e.g. top_k=5) when available
@@ -5628,6 +5942,8 @@ def crack_liber_primus(
             score=best_candidate["score"],
             passed=bool(sig_info_best and sig_info_best["is_statistically_significant"]),
             result_preview=best_candidate["plaintext_latin"][:150],
+            interrupter_mode_tag=str(best_candidate.get("interrupter_mode", effective_interrupter_mode)),
+            unicity_status_tag=str(best_candidate.get("unicity_status", "IDENTIFIABLE")),
         )
 
     tested_words_count = 0

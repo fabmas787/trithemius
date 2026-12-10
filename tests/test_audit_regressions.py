@@ -131,7 +131,10 @@ class TestAuditRegressions(unittest.TestCase):
             os.unlink(path)
 
     def test_rust_accel_masc_validation_and_trigram_cache_freshness(self) -> None:
-        import numpy as np
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("requires numpy")
         from ciphers.rust_accel import _flatten_t, is_rust_available, rust_solve_masc_beam
         from ciphers.skip_beam import decode_skip_aware_beam
 
@@ -155,7 +158,10 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertEqual(r_rs["dec_indices"], [])
 
     def test_native_and_metal_bounds_guards(self) -> None:
-        import numpy as np
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("requires numpy")
         from ciphers.metal_accel import metal_scan_running_key, metal_surrogate_shuffles, metal_sweep_3words
         from ciphers.native_accel import _as_u8_ptr, native_rk_scan_z29, native_score_trigram_batch
 
@@ -174,7 +180,10 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertEqual(metal_scan_running_key(b"\x01\x02", b"\x01\x02\x03", [-3.0] * 29, [-3.0] * 841, chunk_size=0) or [], [])
 
     def test_stego_outguess02_pass2_net_histogram_preservation(self) -> None:
-        import numpy as np
+        try:
+            import numpy as np
+        except ImportError:
+            self.skipTest("requires numpy")
         from ciphers.stego_dct import embed_outguess02_simulated
 
         rng = np.random.default_rng(42)

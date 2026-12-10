@@ -106,6 +106,18 @@ def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
                 chk.close()
                 chk = None
                 backup_ledger(resolved)
+            elif user_tables:
+                need_col_backup = False
+                for tbl in ("canonical_attempts", "batch_page_checkpoints"):
+                    if tbl in user_tables:
+                        t_cols = {r[1] for r in chk.execute(f"PRAGMA table_info({tbl})").fetchall()}
+                        if "interrupter_mode" not in t_cols or "unicity_status" not in t_cols:
+                            need_col_backup = True
+                            break
+                if need_col_backup:
+                    chk.close()
+                    chk = None
+                    backup_ledger(resolved)
         except Exception:
             pass
         finally:
@@ -158,6 +170,8 @@ def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
             scorer_version INTEGER NOT NULL DEFAULT 1,
             passed_gatekeeper BOOLEAN NOT NULL DEFAULT 0,
             result_preview TEXT,
+            interrupter_mode TEXT NOT NULL DEFAULT 'NONE',
+            unicity_status TEXT NOT NULL DEFAULT 'IDENTIFIABLE',
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
@@ -178,6 +192,10 @@ def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
         if "fingerprint" not in cols:
             conn.execute("ALTER TABLE canonical_attempts ADD COLUMN fingerprint TEXT")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_canonical_fingerprint ON canonical_attempts (fingerprint)")
+        if "interrupter_mode" not in cols:
+            conn.execute("ALTER TABLE canonical_attempts ADD COLUMN interrupter_mode TEXT NOT NULL DEFAULT 'NONE'")
+        if "unicity_status" not in cols:
+            conn.execute("ALTER TABLE canonical_attempts ADD COLUMN unicity_status TEXT NOT NULL DEFAULT 'IDENTIFIABLE'")
     except Exception:
         pass
 
@@ -310,6 +328,8 @@ def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
             best_candidate_json TEXT,
             e_stream_state_json TEXT,
             promoted INTEGER NOT NULL DEFAULT 0,
+            interrupter_mode TEXT NOT NULL DEFAULT 'NONE',
+            unicity_status TEXT NOT NULL DEFAULT 'IDENTIFIABLE',
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (batch_id, canonical_page)
         )
@@ -321,11 +341,32 @@ def _connect(db_path: Optional[str] = None) -> sqlite3.Connection:
             conn.execute("ALTER TABLE batch_page_checkpoints ADD COLUMN e_stream_state_json TEXT")
         if "promoted" not in cp_cols:
             conn.execute("ALTER TABLE batch_page_checkpoints ADD COLUMN promoted INTEGER NOT NULL DEFAULT 0")
+        if "interrupter_mode" not in cp_cols:
+            conn.execute("ALTER TABLE batch_page_checkpoints ADD COLUMN interrupter_mode TEXT NOT NULL DEFAULT 'NONE'")
+        if "unicity_status" not in cp_cols:
+            conn.execute("ALTER TABLE batch_page_checkpoints ADD COLUMN unicity_status TEXT NOT NULL DEFAULT 'IDENTIFIABLE'")
     except Exception:
         pass
     conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_batch_page_checkpoints_status
         ON batch_page_checkpoints (batch_id, status)
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS diagnostic_attempts (
+            diag_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tool TEXT NOT NULL,
+            target_label TEXT NOT NULL,
+            parameters_json TEXT NOT NULL,
+            input_digest TEXT NOT NULL,
+            status TEXT NOT NULL,
+            summary_json TEXT NOT NULL,
+            runtime_ms REAL NOT NULL,
+            created_at TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_diag_tool_digest
+        ON diagnostic_attempts (tool, input_digest)
     """)
     return conn
 
@@ -518,6 +559,82 @@ def evaluate_and_record_donation_elond(
         conn.close()
 
 
+def record_diagnostic_attempt(
+    tool: str,
+    target_label: str,
+    parameters: Dict[str, Any],
+    input_digest: str,
+    status: str,
+    summary: Dict[str, Any],
+    runtime_ms: float,
+    db_path: Optional[str] = None,
+) -> int:
+    """Persist one P3 diagnostic attempt (algebraic, rsa_audit, ecc_stream) in isolated ledger table."""
+    conn = _connect(db_path)
+    try:
+        created_at = datetime.now(timezone.utc).isoformat()
+        cur = conn.execute(
+            """
+            INSERT INTO diagnostic_attempts
+                (tool, target_label, parameters_json, input_digest, status, summary_json, runtime_ms, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(tool),
+                str(target_label),
+                json.dumps(parameters or {}, sort_keys=True),
+                str(input_digest),
+                str(status),
+                json.dumps(summary or {}, sort_keys=True),
+                float(runtime_ms),
+                created_at,
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid or 0)
+    finally:
+        conn.close()
+
+
+def query_diagnostic_attempts(
+    tool: Optional[str] = None,
+    input_digest: Optional[str] = None,
+    limit: int = 50,
+    db_path: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Query recorded P3 diagnostic attempts filtered optionally by tool and input_digest."""
+    conn = _connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if tool is not None:
+            clauses.append("tool = ?")
+            params.append(str(tool))
+        if input_digest is not None:
+            clauses.append("input_digest = ?")
+            params.append(str(input_digest))
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM diagnostic_attempts {where_sql} ORDER BY diag_id DESC LIMIT ?"
+        params.append(max(1, int(limit)))
+        rows = conn.execute(sql, params).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["parameters"] = json.loads(d["parameters_json"])
+            except Exception:
+                d["parameters"] = {}
+            try:
+                d["summary"] = json.loads(d["summary_json"])
+            except Exception:
+                d["summary"] = {}
+            out.append(d)
+        return out
+    finally:
+        conn.close()
+
+
 def canonical_json(data: Any) -> str:
     """Serialize parameters to canonical JSON: sorted keys, compact separators."""
     if not isinstance(data, dict):
@@ -536,6 +653,7 @@ def compute_canonical_fingerprint(
     polarity: int = 1,
     slice_id: str = "",
     reference_source: str = "",
+    interrupter_mode: str = "NONE",
 ) -> str:
     """Compute a deterministic SHA-256 fingerprint across all decryption-affecting parameters."""
     payload = {
@@ -550,6 +668,9 @@ def compute_canonical_fingerprint(
         "slice_id": str(slice_id),
         "reference_source": str(reference_source),
     }
+    imode = str(interrupter_mode or "NONE").strip().upper()
+    if imode != "NONE":
+        payload["interrupter_mode"] = imode
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
@@ -587,6 +708,7 @@ def canonical_key(page: Union[int, str], method: str, *args, **kwargs) -> str:
     method_version = kwargs.get("method_version", 1)
     parameters = kwargs.get("parameters", None)
     input_digest = kwargs.get("input_digest", None)
+    interrupter_mode = str(kwargs.get("interrupter_mode", "NONE") or "NONE").strip().upper()
 
     if len(args) == 3:
         if isinstance(args[0], int):
@@ -601,7 +723,20 @@ def canonical_key(page: Union[int, str], method: str, *args, **kwargs) -> str:
         elif input_digest is None:
             input_digest = args[0]
 
-    p_json = canonical_json(parameters)
+    eff_params = parameters
+    if interrupter_mode != "NONE":
+        if isinstance(eff_params, str):
+            try:
+                parsed = json.loads(eff_params)
+                if isinstance(parsed, dict):
+                    eff_params = parsed
+            except Exception:
+                pass
+        if isinstance(eff_params, dict):
+            eff_params = dict(eff_params)
+            eff_params["interrupter_mode"] = interrupter_mode
+
+    p_json = canonical_json(eff_params)
     raw = f"{c_page}:{c_method}:{method_version}:{p_json}:{input_digest}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -649,9 +784,15 @@ def _build_canonical_attempt_row(
     method_version: int = 1,
     scorer_version: int = 1,
     word: Optional[str] = None,
+    interrupter_mode: str = "NONE",
+    unicity_status: str = "IDENTIFIABLE",
 ) -> tuple:
     """Build a canonical_attempts INSERT tuple with normalized page and word."""
-    ckey = canonical_key(page, method, parameters, input_digest, method_version=method_version)
+    c_imode = str(interrupter_mode or parameters.get("interrupter_mode", "NONE") or "NONE").strip().upper()
+    c_unicity = str(unicity_status or "IDENTIFIABLE").strip().upper()
+    ckey = canonical_key(
+        page, method, parameters, input_digest, method_version=method_version, interrupter_mode=c_imode
+    )
     c_page = canonical_page(page)
     c_method = method.strip().lower()
     p_json = canonical_json(parameters)
@@ -670,6 +811,8 @@ def _build_canonical_attempt_row(
         1 if passed else 0,
         preview,
         target_word,
+        c_imode,
+        c_unicity,
     )
 
 
@@ -677,7 +820,9 @@ def log_canonical_attempt(page: Union[int, str], method: str, parameters: dict,
                           input_digest: str, score: float, passed: bool,
                           result_preview: str = "", method_version: int = 1,
                           scorer_version: int = 1, word: Optional[str] = None,
-                          db_path: Optional[str] = None) -> bool:
+                          db_path: Optional[str] = None,
+                          interrupter_mode: str = "NONE",
+                          unicity_status: str = "IDENTIFIABLE") -> bool:
     """Insert or ignore canonical attempt. Returns True if newly logged, False if duplicate."""
     row = _build_canonical_attempt_row(
         page=page,
@@ -690,6 +835,8 @@ def log_canonical_attempt(page: Union[int, str], method: str, parameters: dict,
         method_version=method_version,
         scorer_version=scorer_version,
         word=word,
+        interrupter_mode=interrupter_mode,
+        unicity_status=unicity_status,
     )
 
     conn = _connect(db_path)
@@ -697,8 +844,9 @@ def log_canonical_attempt(page: Union[int, str], method: str, parameters: dict,
         cur = conn.execute("""
             INSERT OR IGNORE INTO canonical_attempts (
                 page, method, method_version, parameters_json, input_digest,
-                canonical_key, score, scorer_version, passed_gatekeeper, result_preview, word
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                canonical_key, score, scorer_version, passed_gatekeeper, result_preview, word,
+                interrupter_mode, unicity_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, row)
         conn.commit()
         inserted = cur.rowcount > 0
@@ -772,6 +920,7 @@ def has_been_tried(
                 polarity=parameters.get("polarity", 1),
                 slice_id=parameters.get("slice_id", ""),
                 reference_source=parameters.get("source_file", parameters.get("reference_source", "")),
+                interrupter_mode=parameters.get("interrupter_mode", "NONE"),
             )
             cur = conn.execute(
                 "SELECT 1 FROM canonical_attempts WHERE fingerprint=? LIMIT 1",
@@ -851,6 +1000,8 @@ def record_sweep_summary_and_candidates(
             for cand in candidates:
                 params = dict(cand.get("cipher_params") or {})
                 c_method = str(params.get("family", sweep_meta.get("cipher_family", "unknown"))).strip().lower()
+                c_imode = str(params.get("interrupter_mode", cand.get("interrupter_mode", "NONE")) or "NONE").strip().upper()
+                c_unicity = str(cand.get("unicity_status", sweep_meta.get("unicity_status", "IDENTIFIABLE")) or "IDENTIFIABLE").strip().upper()
                 fp = compute_canonical_fingerprint(
                     page=c_page,
                     cipher_family=c_method,
@@ -862,14 +1013,15 @@ def record_sweep_summary_and_candidates(
                     polarity=params.get("polarity", 1),
                     slice_id=params.get("slice_id", ""),
                     reference_source=params.get("source_file", ""),
+                    interrupter_mode=c_imode,
                 )
                 p_json = canonical_json(params)
                 c_key = hashlib.sha256(f"{c_page}:{c_method}:{fp}".encode("utf-8")).hexdigest()
                 cur = conn.execute(
                     """
                     INSERT OR IGNORE INTO canonical_attempts
-                    (page, method, method_version, parameters_json, input_digest, canonical_key, score, scorer_version, passed_gatekeeper, result_preview, fingerprint)
-                    VALUES (?, ?, 1, ?, ?, ?, ?, 1, ?, ?, ?)
+                    (page, method, method_version, parameters_json, input_digest, canonical_key, score, scorer_version, passed_gatekeeper, result_preview, fingerprint, interrupter_mode, unicity_status)
+                    VALUES (?, ?, 1, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
                     """,
                     (
                         c_page,
@@ -881,6 +1033,8 @@ def record_sweep_summary_and_candidates(
                         1 if cand.get("passed", False) else 0,
                         str(cand.get("plaintext_preview", ""))[:200],
                         fp,
+                        c_imode,
+                        c_unicity,
                     ),
                 )
                 if cur.rowcount > 0:
@@ -906,6 +1060,7 @@ def compute_batch_digest(
     slice_id: Optional[str] = None,
     scorer_version: str = "v1",
     top_k: int = 20,
+    interrupter_mode: str = "NONE",
 ) -> str:
     """Compute a full 64-hex-char SHA-256 batch digest for O(1) sweep deduplication."""
     payload = {
@@ -925,6 +1080,9 @@ def compute_batch_digest(
         "scorer_version": str(scorer_version),
         "top_k": int(top_k),
     }
+    imode = str(interrupter_mode or "NONE").strip().upper()
+    if imode != "NONE":
+        payload["interrupter_mode"] = imode
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
 
@@ -955,6 +1113,7 @@ def _fp64(
     polarity: int = 1,
     slice_id: str = "",
     reference_source: str = "",
+    interrupter_mode: str = "NONE",
 ) -> int:
     """Truncated big-endian uint64 from canonical SHA-256 fingerprint."""
     payload = {
@@ -969,6 +1128,9 @@ def _fp64(
         "slice_id": str(slice_id),
         "reference_source": str(reference_source),
     }
+    imode = str(interrupter_mode or "NONE").strip().upper()
+    if imode != "NONE":
+        payload["interrupter_mode"] = imode
     digest = hashlib.sha256(canonical_json(payload).encode("utf-8")).digest()
     return struct.unpack(">Q", digest[:8])[0]
 
@@ -1084,6 +1246,7 @@ class TestedKeySet:
                 polarity=d.get("polarity", 1),
                 slice_id=d.get("slice_id", ""),
                 reference_source=d.get("source_file", d.get("reference_source", "")),
+                interrupter_mode=d.get("interrupter_mode", "NONE"),
             )
             if h in seen or key_set.contains(h):
                 continue
@@ -1214,8 +1377,10 @@ def _build_attempts_batch_rows(attempts: List[Dict[str, Any]]) -> List[tuple]:
         params = a.get("parameters") or {"word": w}
         p_json = canonical_json(params)
         digest = f"word_{w}"
-        ckey = canonical_key(p, m, params, digest, method_version=1)
-        rows.append((p, m, 1, p_json, digest, ckey, score, 1, passed, preview, w))
+        c_imode = str(a.get("interrupter_mode", params.get("interrupter_mode", "NONE")) or "NONE").strip().upper()
+        c_unicity = str(a.get("unicity_status", "IDENTIFIABLE") or "IDENTIFIABLE").strip().upper()
+        ckey = canonical_key(p, m, params, digest, method_version=1, interrupter_mode=c_imode)
+        rows.append((p, m, 1, p_json, digest, ckey, score, 1, passed, preview, w, c_imode, c_unicity))
     return rows
 
 
@@ -1244,8 +1409,9 @@ def record_attempts_batch(
                 """
                 INSERT OR IGNORE INTO canonical_attempts (
                     page, method, method_version, parameters_json, input_digest,
-                    canonical_key, score, scorer_version, passed_gatekeeper, result_preview, word
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    canonical_key, score, scorer_version, passed_gatekeeper, result_preview, word,
+                    interrupter_mode, unicity_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 rows,
             )
@@ -1520,6 +1686,7 @@ def export_ledger_json(
         "canonical_attempts": [],
         "detector_power": [],
         "experiment_runs": [],
+        "diagnostic_attempts": [],
     }
 
     if os.path.exists(resolved_db):
@@ -1544,6 +1711,10 @@ def export_ledger_json(
             if "experiment_runs" in tables:
                 payload["experiment_runs"] = [
                     dict(r) for r in conn.execute("SELECT * FROM experiment_runs ORDER BY started_at ASC, run_id ASC").fetchall()
+                ]
+            if "diagnostic_attempts" in tables:
+                payload["diagnostic_attempts"] = [
+                    dict(r) for r in conn.execute("SELECT * FROM diagnostic_attempts ORDER BY diag_id ASC").fetchall()
                 ]
         finally:
             conn.close()
@@ -1645,6 +1816,82 @@ def create_or_resume_batch(
         conn.close()
 
 
+def record_diagnostic_attempt(
+    tool: str,
+    target_label: str,
+    parameters: Dict[str, Any],
+    input_digest: str,
+    status: str,
+    summary: Dict[str, Any],
+    runtime_ms: float,
+    db_path: Optional[str] = None,
+) -> int:
+    """Persist one P3 diagnostic attempt (algebraic, rsa_audit, ecc_stream) in isolated ledger table."""
+    conn = _connect(db_path)
+    try:
+        created_at = datetime.now(timezone.utc).isoformat()
+        cur = conn.execute(
+            """
+            INSERT INTO diagnostic_attempts
+                (tool, target_label, parameters_json, input_digest, status, summary_json, runtime_ms, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(tool),
+                str(target_label),
+                json.dumps(parameters or {}, sort_keys=True),
+                str(input_digest),
+                str(status),
+                json.dumps(summary or {}, sort_keys=True),
+                float(runtime_ms),
+                created_at,
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid or 0)
+    finally:
+        conn.close()
+
+
+def query_diagnostic_attempts(
+    tool: Optional[str] = None,
+    input_digest: Optional[str] = None,
+    limit: int = 50,
+    db_path: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Query recorded P3 diagnostic attempts filtered optionally by tool and input_digest."""
+    conn = _connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if tool is not None:
+            clauses.append("tool = ?")
+            params.append(str(tool))
+        if input_digest is not None:
+            clauses.append("input_digest = ?")
+            params.append(str(input_digest))
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM diagnostic_attempts {where_sql} ORDER BY diag_id DESC LIMIT ?"
+        params.append(max(1, int(limit)))
+        rows = conn.execute(sql, params).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["parameters"] = json.loads(d["parameters_json"])
+            except Exception:
+                d["parameters"] = {}
+            try:
+                d["summary"] = json.loads(d["summary_json"])
+            except Exception:
+                d["summary"] = {}
+            out.append(d)
+        return out
+    finally:
+        conn.close()
+
+
 def commit_page_batch_result(
     batch_id: str,
     page: Union[int, str],
@@ -1662,6 +1909,8 @@ def commit_page_batch_result(
     db_path: Optional[str] = None,
     e_stream_state: Optional[Dict[str, Any]] = None,
     promoted: bool = False,
+    interrupter_mode: str = "NONE",
+    unicity_status: str = "IDENTIFIABLE",
 ) -> Dict[str, Any]:
     """Atomically upsert a batch page checkpoint and commit deferred ledger writes."""
     canon_page = canonical_page(page)
@@ -1669,6 +1918,8 @@ def commit_page_batch_result(
     best_json = json.dumps(best_candidate, sort_keys=True) if best_candidate is not None else None
     e_json = json.dumps(e_stream_state, sort_keys=True) if e_stream_state is not None else None
     promoted_int = 1 if promoted else 0
+    c_imode = str(interrupter_mode or "NONE").strip().upper()
+    c_unicity = str(unicity_status or "IDENTIFIABLE").strip().upper()
     writes = pending_ledger_writes or {}
 
     conn = _connect(db_path)
@@ -1680,8 +1931,8 @@ def commit_page_batch_result(
                 batch_id, canonical_page, canonical_rune_sha256, solver_digest,
                 policy_version, status, highest_tier_completed, elapsed_sec,
                 termination_reason, escalation_log_json, best_candidate_json,
-                e_stream_state_json, promoted, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                e_stream_state_json, promoted, interrupter_mode, unicity_status, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(batch_id, canonical_page) DO UPDATE SET
                 canonical_rune_sha256 = excluded.canonical_rune_sha256,
                 solver_digest = excluded.solver_digest,
@@ -1694,6 +1945,8 @@ def commit_page_batch_result(
                 best_candidate_json = excluded.best_candidate_json,
                 e_stream_state_json = excluded.e_stream_state_json,
                 promoted = excluded.promoted,
+                interrupter_mode = excluded.interrupter_mode,
+                unicity_status = excluded.unicity_status,
                 updated_at = CURRENT_TIMESTAMP
             """,
             (
@@ -1710,6 +1963,8 @@ def commit_page_batch_result(
                 best_json,
                 e_json,
                 promoted_int,
+                c_imode,
+                c_unicity,
             ),
         )
 
@@ -1738,6 +1993,8 @@ def commit_page_batch_result(
                     method_version=int(item.get("method_version", 1)),
                     scorer_version=int(item.get("scorer_version", 1)),
                     word=item.get("word"),
+                    interrupter_mode=str(item.get("interrupter_mode", c_imode) or "NONE"),
+                    unicity_status=str(item.get("unicity_status", c_unicity) or "IDENTIFIABLE"),
                 )
             )
         tested_rows = _build_attempts_batch_rows(writes.get("tested_keys") or [])
@@ -1749,8 +2006,9 @@ def commit_page_batch_result(
                 """
                 INSERT OR IGNORE INTO canonical_attempts (
                     page, method, method_version, parameters_json, input_digest,
-                    canonical_key, score, scorer_version, passed_gatekeeper, result_preview, word
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    canonical_key, score, scorer_version, passed_gatekeeper, result_preview, word,
+                    interrupter_mode, unicity_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 all_attempt_rows,
             )
@@ -1793,5 +2051,81 @@ def commit_page_batch_result(
     except Exception:
         conn.rollback()
         raise
+    finally:
+        conn.close()
+
+
+def record_diagnostic_attempt(
+    tool: str,
+    target_label: str,
+    parameters: Dict[str, Any],
+    input_digest: str,
+    status: str,
+    summary: Dict[str, Any],
+    runtime_ms: float,
+    db_path: Optional[str] = None,
+) -> int:
+    """Persist one P3 diagnostic attempt (algebraic, rsa_audit, ecc_stream) in isolated ledger table."""
+    conn = _connect(db_path)
+    try:
+        created_at = datetime.now(timezone.utc).isoformat()
+        cur = conn.execute(
+            """
+            INSERT INTO diagnostic_attempts
+                (tool, target_label, parameters_json, input_digest, status, summary_json, runtime_ms, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(tool),
+                str(target_label),
+                json.dumps(parameters or {}, sort_keys=True),
+                str(input_digest),
+                str(status),
+                json.dumps(summary or {}, sort_keys=True),
+                float(runtime_ms),
+                created_at,
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid or 0)
+    finally:
+        conn.close()
+
+
+def query_diagnostic_attempts(
+    tool: Optional[str] = None,
+    input_digest: Optional[str] = None,
+    limit: int = 50,
+    db_path: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Query recorded P3 diagnostic attempts filtered optionally by tool and input_digest."""
+    conn = _connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        clauses: List[str] = []
+        params: List[Any] = []
+        if tool is not None:
+            clauses.append("tool = ?")
+            params.append(str(tool))
+        if input_digest is not None:
+            clauses.append("input_digest = ?")
+            params.append(str(input_digest))
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM diagnostic_attempts {where_sql} ORDER BY diag_id DESC LIMIT ?"
+        params.append(max(1, int(limit)))
+        rows = conn.execute(sql, params).fetchall()
+        out: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            try:
+                d["parameters"] = json.loads(d["parameters_json"])
+            except Exception:
+                d["parameters"] = {}
+            try:
+                d["summary"] = json.loads(d["summary_json"])
+            except Exception:
+                d["summary"] = {}
+            out.append(d)
+        return out
     finally:
         conn.close()

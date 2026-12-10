@@ -33,7 +33,7 @@ from agents.experiment_journal import _atomic_write_text, resolve_input_metadata
 from ciphers.agrippa import INDEX_BY_RUNE, to_wiki_reading
 from ciphers.solved_pages import resolve_solved_chunk, resolve_solved_page
 
-POLICY_VERSION = "v1"
+POLICY_VERSION = "v2"
 DEFAULT_BATCH_TIMEOUT = 180.0
 GRACE_SECONDS = 5.0
 MIN_TIER2_BUDGET = 30.0
@@ -74,6 +74,8 @@ class TierResult:
     elapsed_sec: float = 0.0
     cancelled: bool = False
     error: Optional[str] = None
+    unicity_status: str = "IDENTIFIABLE"
+    interrupter_mode: str = "NONE"
 
 
 class _CompositeCancelEvent:
@@ -197,6 +199,7 @@ def compute_solver_digest(repo_root: Optional[Union[str, Path]] = None) -> str:
         "*.dylib",
         "trithemius_rs/src/*.rs",
         "agents/ledger.py",
+        "agents/evidence.py",
     )
     files: Set[Path] = set()
     for pat in patterns:
@@ -654,6 +657,8 @@ def _execute_adaptive_tiers(
                         pending_ledger_writes=res.get("pending_ledger_writes"),
                         elapsed_sec=tier_elapsed,
                         cancelled=True,
+                        unicity_status=str(res.get("unicity_status", "IDENTIFIABLE")),
+                        interrupter_mode=str(res.get("interrupter_mode", "NONE")),
                     )
                 )
             break
@@ -699,6 +704,8 @@ def _execute_adaptive_tiers(
                     e_stream_state=e_stream_state,
                     pending_ledger_writes=res.get("pending_ledger_writes"),
                     elapsed_sec=tier_elapsed,
+                    unicity_status=str(res.get("unicity_status", "IDENTIFIABLE")),
+                    interrupter_mode=str(res.get("interrupter_mode", "NONE")),
                 )
             )
 
@@ -714,6 +721,17 @@ def _execute_adaptive_tiers(
     total_elapsed = round(time.monotonic() - start_ts, 4)
     status = "interrupted" if cancelled else "completed"
     termination_reason = "promoted" if promoted else ("cancelled" if cancelled else "tiers_exhausted")
+
+    out_unicity = str(
+        (best_overall.get("unicity_status") if isinstance(best_overall, dict) else None)
+        or last_res.get("unicity_status")
+        or "IDENTIFIABLE"
+    )
+    out_im = str(
+        (best_overall.get("interrupter_mode") if isinstance(best_overall, dict) else None)
+        or last_res.get("interrupter_mode")
+        or "NONE"
+    )
 
     out: Dict[str, Any] = {
         "page_id": page_id,
@@ -734,6 +752,8 @@ def _execute_adaptive_tiers(
         "cancelled": cancelled,
         "auto": True,
         "policy_version": POLICY_VERSION,
+        "unicity_status": out_unicity,
+        "interrupter_mode": out_im,
         "effective_seed": config["seed"] if config["seed"] is not None else 3301,
     }
     _annotate_wiki_readings(out)
@@ -872,11 +892,17 @@ def _run_page_in_spawn_worker(
     highest_tier_completed = -1
     promoted = False
     worker_error: Optional[str] = None
+    unicity_status = "IDENTIFIABLE"
+    interrupter_mode = "NONE"
 
     for tr in collected:
         tier_num = int(tr.get("tier", -1))
         if tr.get("error"):
             worker_error = str(tr["error"])
+        if tr.get("unicity_status"):
+            unicity_status = str(tr["unicity_status"])
+        if tr.get("interrupter_mode"):
+            interrupter_mode = str(tr["interrupter_mode"])
         if tr.get("escalation_entry"):
             escalation_log.append(tr["escalation_entry"])
         if tr.get("triage") is not None:
@@ -951,6 +977,8 @@ def _run_page_in_spawn_worker(
         "cancelled": interrupted or timed_out,
         "auto": True,
         "policy_version": POLICY_VERSION,
+        "unicity_status": str((best_overall.get("unicity_status") if isinstance(best_overall, dict) else None) or unicity_status),
+        "interrupter_mode": str((best_overall.get("interrupter_mode") if isinstance(best_overall, dict) else None) or interrupter_mode),
         "effective_seed": req.get("seed") if req.get("seed") is not None else 3301,
     }
     _annotate_wiki_readings(out)
@@ -1023,7 +1051,7 @@ def run_adaptive_crack(
 
 
 def _extract_page_p_value(cand: Optional[Dict[str, Any]], e_stream_state: Optional[Dict[str, Any]]) -> Optional[float]:
-    """Compute per-page anytime-valid p_i = min(1.0, 1.0 / e_max_i) or fallback p_adj."""
+    """Compute per-page anytime-valid p_i = min(1.0, 1.0 / e_max_i) or raw fallback p_value."""
     if not isinstance(cand, dict):
         return None
     sig = cand.get("significance") or {}
@@ -1041,7 +1069,7 @@ def _extract_page_p_value(cand: Optional[Dict[str, Any]], e_stream_state: Option
             if isinstance(step, dict) and step.get("e_value") is not None:
                 e_max = max(e_max, float(step["e_value"]))
 
-    for k in ("e_value_fdr", "e_value", "e_value_adj"):
+    for k in ("e_value_fdr", "e_value"):
         val = sig.get(k, cand.get(k))
         if val is not None:
             e_max = max(e_max, float(val))
@@ -1049,16 +1077,17 @@ def _extract_page_p_value(cand: Optional[Dict[str, Any]], e_stream_state: Option
     if e_max > 0.0:
         return min(1.0, max(1e-300, 1.0 / e_max))
 
-    p_adj = sig.get("p_adj", cand.get("p_adj"))
-    if p_adj is not None:
-        return min(1.0, max(1e-300, float(p_adj)))
+    raw_p = sig.get("p_value", cand.get("p_value"))
+    if raw_p is not None:
+        return min(1.0, max(1e-300, float(raw_p)))
     return None
 
 
 def compute_benjamini_hochberg(page_records: List[Dict[str, Any]]) -> None:
-    """Annotate page_records in-place with batch_p_adj and promotion_status."""
+    """Annotate page_records in-place with post_batch_bh batch_p_adj and promotion_status."""
     scored: List[Tuple[int, float]] = []
     for idx, rec in enumerate(page_records):
+        rec["fdr_regime"] = "post_batch_bh"
         best = rec.get("best_candidate")
         e_state = rec.get("e_stream_state")
         p_i = _extract_page_p_value(best, e_state)
@@ -1119,8 +1148,8 @@ class BatchCrackRunner:
             f"- **Updated At:** {report_data['updated_at']}",
             f"- **Pages Total:** {len(report_data['pages'])}",
             "",
-            "| Page | Status | Tier | Elapsed (s) | Z-Score | batch_p_adj | Promotion |",
-            "| :--- | :--- | ---: | ---: | ---: | ---: | :--- |",
+            "| Page | Status | Tier | Elapsed (s) | Z-Score | batch_p_adj | Unicity | Mode | Promotion |",
+            "| :--- | :--- | ---: | ---: | ---: | ---: | :--- | :--- | :--- |",
         ]
         promoted_sections: List[str] = []
         for p in report_data["pages"]:
@@ -1131,7 +1160,9 @@ class BatchCrackRunner:
             padj_str = f"{float(padj):.4g}" if padj is not None else "null"
             lines.append(
                 f"| {p['canonical_page']} | {p['status']} | {p.get('highest_tier_completed', -1)} "
-                f"| {p.get('elapsed_sec', 0.0):.2f} | {z_str} | {padj_str} | {p.get('promotion_status', '—')} |"
+                f"| {p.get('elapsed_sec', 0.0):.2f} | {z_str} | {padj_str} "
+                f"| {p.get('unicity_status', 'IDENTIFIABLE')} | {p.get('interrupter_mode', 'NONE')} "
+                f"| {p.get('promotion_status', '—')} |"
             )
             if p.get("promotion_status") in ("confirmed", "needs_manual_review (batch_fdr_unconfirmed)") and best:
                 promoted_sections.extend(
@@ -1263,6 +1294,8 @@ class BatchCrackRunner:
                         "e_stream_state": e_state,
                         "promoted": bool(cp.get("promoted", False))
                         or _candidate_passes_promotion_gate(best_cand),
+                        "unicity_status": str(cp.get("unicity_status", "IDENTIFIABLE")),
+                        "interrupter_mode": str(cp.get("interrupter_mode", "NONE")),
                     }
                 )
             compute_benjamini_hochberg(page_records)
@@ -1270,6 +1303,7 @@ class BatchCrackRunner:
                 "batch_id": active_batch_id,
                 "status": batch_status,
                 "policy_version": str(effective_config.get("policy_version") or POLICY_VERSION),
+                "fdr_regime": "post_batch_bh",
                 "solver_digest": str(effective_config.get("solver_digest") or solver_digest),
                 "updated_at": _utc_now_iso(),
                 "config": effective_config,
@@ -1363,6 +1397,8 @@ class BatchCrackRunner:
                     "best_candidate": page_res["best_candidate"],
                     "e_stream_state": page_res.get("e_stream_state"),
                     "promoted": bool(page_res.get("promoted", False)),
+                    "unicity_status": str(page_res.get("unicity_status", "IDENTIFIABLE")),
+                    "interrupter_mode": str(page_res.get("interrupter_mode", "NONE")),
                 }
                 ledger.commit_page_batch_result(
                     **last_commit_meta,
@@ -1383,6 +1419,8 @@ class BatchCrackRunner:
                     "best_candidate": page_res["best_candidate"],
                     "e_stream_state": page_res.get("e_stream_state"),
                     "promoted": page_res["promoted"],
+                    "unicity_status": str(page_res.get("unicity_status", "IDENTIFIABLE")),
+                    "interrupter_mode": str(page_res.get("interrupter_mode", "NONE")),
                 }
 
                 report_data = _build_report_payload(

@@ -7,7 +7,7 @@ zero imports from agents/ or workstation/, and zero import-time disk I/O.
 from dataclasses import dataclass
 import math
 import random
-from typing import Callable, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 
 def _betacf(a: float, b: float, x: float) -> float:
@@ -230,3 +230,112 @@ def besag_clifford_e_process(
         sum_sq += diff * diff
 
     return trajectory, prod
+
+
+def fit_gpd_exceedances(
+    samples: Sequence[float],
+    tail_fraction: float = 0.10,
+    min_exceedances: int = 20,
+) -> Optional[Dict[str, float]]:
+    """
+    Fit a Generalized Pareto Distribution (GPD) to upper tail exceedances via
+    Hosking-Wallis (1987) complementary Probability-Weighted Moments (PWM).
+    Returns None when sample size or tail parameters are degenerate.
+    """
+    if not samples or min_exceedances < 2 or not (0.0 < tail_fraction < 1.0):
+        return None
+    s = sorted(float(x) for x in samples)
+    n = len(s)
+    k = max(int(min_exceedances), math.ceil(tail_fraction * n))
+    if k >= n:
+        return None
+
+    u = s[n - k - 1]
+    y = [x - u for x in s if x > u]
+    m = len(y)
+    if m < min_exceedances:
+        return None
+
+    a0 = math.fsum(y) / m
+    a1 = math.fsum(((m - 1 - i) / (m - 1)) * yi for i, yi in enumerate(y)) / m
+    denom = a0 - 2.0 * a1
+    if a0 <= 0.0 or denom <= 1e-15:
+        return None
+
+    xi = 2.0 - a0 / denom
+    sigma = 2.0 * a0 * a1 / denom
+    if not (math.isfinite(xi) and math.isfinite(sigma)) or sigma <= 0.0 or xi >= 0.5:
+        return None
+
+    return {"u": u, "xi": xi, "sigma": sigma, "k": float(m), "n": float(n)}
+
+
+def gpd_tail_pvalue(
+    observed: float,
+    samples: Sequence[float],
+    tail_fraction: float = 0.10,
+    min_exceedances: int = 20,
+) -> Dict[str, Any]:
+    """
+    Extrapolate continuous tail p-value via PWM-fitted GPD exceedances,
+    falling back to empirical (1 + #)/(N + 1) when invalid or below threshold u.
+    """
+    obs = float(observed)
+    s_list = [float(x) for x in samples]
+    n = len(s_list)
+    exceed_count = sum(1 for x in s_list if x >= obs)
+    p_emp = (1.0 + exceed_count) / (n + 1.0)
+
+    fit = fit_gpd_exceedances(s_list, tail_fraction=tail_fraction, min_exceedances=min_exceedances)
+    if fit is None or obs <= fit["u"]:
+        return {
+            "p_value": p_emp,
+            "method": "empirical",
+            "n_samples": n,
+            "exceedances": exceed_count,
+            "fit": fit,
+        }
+
+    u = fit["u"]
+    xi = fit["xi"]
+    sigma = fit["sigma"]
+    p_u = fit["k"] / float(n)
+    y_obs = obs - u
+
+    if abs(xi) < 1e-6:
+        p_val = max(1e-300, min(1.0, p_u * math.exp(-y_obs / sigma)))
+        return {
+            "p_value": p_val,
+            "method": "gpd",
+            "n_samples": n,
+            "exceedances": exceed_count,
+            "fit": fit,
+        }
+
+    if xi < 0.0 and obs >= u - sigma / xi:
+        return {
+            "p_value": (1.0 / (n + 1.0)) * 1e-6,
+            "method": "gpd_beyond_endpoint",
+            "n_samples": n,
+            "exceedances": exceed_count,
+            "fit": fit,
+        }
+
+    term = 1.0 + (xi * y_obs) / sigma
+    if term <= 0.0:
+        return {
+            "p_value": (1.0 / (n + 1.0)) * 1e-6,
+            "method": "gpd_beyond_endpoint",
+            "n_samples": n,
+            "exceedances": exceed_count,
+            "fit": fit,
+        }
+
+    p_val = max(1e-300, min(1.0, p_u * (term ** (-1.0 / xi))))
+    return {
+        "p_value": p_val,
+        "method": "gpd",
+        "n_samples": n,
+        "exceedances": exceed_count,
+        "fit": fit,
+    }

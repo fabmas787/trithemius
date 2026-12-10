@@ -150,6 +150,7 @@ trithemius>
 | Hardware Profile:STANDARD
 | Corpus Files:    101 files in corpus/
 | Official PGP:    7A35090F (6D854CD7933322A601C...)
+| Rust Kernels:    active (ABI v2)
 +--------------------------------------------------------------------------
 
 trithemius> [*] Workstation session terminated.

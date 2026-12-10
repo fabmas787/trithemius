@@ -9,7 +9,7 @@ Clean modular orchestrator composing domain services:
 
 import os
 import sys
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 if BASE_DIR not in sys.path:
@@ -156,11 +156,20 @@ class TerminalWorkstation:
         use_donation_fdr: bool = False,
         auto: bool = False,
         timeout: Optional[float] = None,
+        interrupter_mode: Optional[str] = None,
+        algebraic: bool = False,
+        rsa_audit: bool = False,
+        ecc_stream: bool = False,
+        max_degree: int = 2,
+        max_monomials: int = 256,
+        max_steps: Optional[int] = None,
+        ecc_prime: int = 3301,
+        ecc_curve: Optional[Tuple[int, int]] = None,
         progress_callback: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
     ) -> CrackResult:
         extra_kwargs = {}
-        if auto or timeout is not None:
+        if auto or timeout is not None or algebraic or rsa_audit or ecc_stream:
             extra_kwargs["auto"] = auto
             extra_kwargs["timeout"] = timeout
         res = self.ciphers.run_crack(
@@ -186,6 +195,15 @@ class TerminalWorkstation:
             mc_mode=mc_mode,
             use_glm=use_glm,
             use_donation_fdr=use_donation_fdr,
+            interrupter_mode=interrupter_mode,
+            algebraic=algebraic,
+            rsa_audit=rsa_audit,
+            ecc_stream=ecc_stream,
+            max_degree=max_degree,
+            max_monomials=max_monomials,
+            max_steps=max_steps,
+            ecc_prime=ecc_prime,
+            ecc_curve=ecc_curve,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
             **extra_kwargs,

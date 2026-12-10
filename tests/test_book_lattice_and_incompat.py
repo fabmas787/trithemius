@@ -1,7 +1,11 @@
 import unittest
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 
+@unittest.skipIf(np is None, "requires numpy")
 class TestAnchorWordLattice(unittest.TestCase):
     def test_beta_bin_probabilities_no_singularities(self) -> None:
         from ciphers.book_xor import AnchorWordLattice
@@ -60,6 +64,7 @@ class TestAliceOnnxHook(unittest.TestCase):
         self.assertIsNone(pred)
 
 
+@unittest.skipIf(np is None, "requires numpy")
 class TestIncompatibleJpegBlocks(unittest.TestCase):
     def test_rank1_dct_parity_exact(self) -> None:
         from ciphers.stego_dct import _dct_basis_1d, _fdct_2d_blocks, _rank1_dct_update

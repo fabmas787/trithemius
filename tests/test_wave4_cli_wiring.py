@@ -80,7 +80,10 @@ class TestWave4CliWiring(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmpdir:
             img_path = Path(tmpdir) / "sample.jpg"
-            import numpy as np
+            try:
+                import numpy as np
+            except ImportError:
+                self.skipTest("requires numpy")
 
             rng = np.random.default_rng(1)
             arr = rng.integers(40, 210, size=(64, 64), dtype=np.uint8)

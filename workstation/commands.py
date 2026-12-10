@@ -18,7 +18,132 @@ AUTO_TIER_CONTROLLED_FLAGS: Tuple[Tuple[str, str], ...] = (
     ("hill_dim", "--hill-dim"),
     ("extended_dict", "--extended-dict"),
     ("randomize", "--randomize"),
+    ("algebraic", "--algebraic"),
+    ("rsa_audit", "--rsa-audit"),
+    ("ecc_stream", "--ecc-stream"),
 )
+
+_P3_MODE_FLAGS: Tuple[Tuple[str, str], ...] = (
+    ("algebraic", "--algebraic"),
+    ("rsa_audit", "--rsa-audit"),
+    ("ecc_stream", "--ecc-stream"),
+)
+
+_P3_INCOMPATIBLE_STANDARD_FLAGS: Tuple[Tuple[str, str], ...] = (
+    ("deep", "--deep"),
+    ("compound", "--compound"),
+    ("hill_dim", "--hill-dim"),
+    ("sbox", "--sbox"),
+    ("route_2d", "--route-2d"),
+    ("auto", "--auto"),
+    ("f_skip", "--f-skip"),
+    ("include_rotations", "--rotations"),
+    ("anti_repeat", "--anti-repeat"),
+    ("extended_dict", "--extended-dict"),
+    ("randomize", "--randomize"),
+    ("interrupter_mode", "--interrupter-mode"),
+)
+
+
+def parse_ecc_curve_spec(raw: Any) -> Tuple[int, int]:
+    """Parse '--ecc-curve a,b' into an (a, b) integer tuple."""
+    if isinstance(raw, tuple) and len(raw) == 2 and all(isinstance(x, int) and not isinstance(x, bool) for x in raw):
+        return raw
+    if not isinstance(raw, str):
+        raise ValueError(f"--ecc-curve expects 'a,b' integers, got {raw!r}")
+    parts = [p.strip() for p in raw.split(",")]
+    if len(parts) != 2 or any(not p for p in parts):
+        raise ValueError(f"--ecc-curve expects two comma-separated integers 'a,b', got {raw!r}")
+    try:
+        return int(parts[0]), int(parts[1])
+    except ValueError as exc:
+        raise ValueError(f"--ecc-curve expects integer coefficients 'a,b', got {raw!r}") from exc
+
+
+def validate_crack_p3_options(options: Dict[str, Any]) -> Optional[str]:
+    """
+    Validate P3 opt-in diagnostic modes, mutual exclusions, and hard resource bounds.
+    Expects parameter flags (max_degree, max_monomials, max_steps, ecc_prime, ecc_curve)
+    to remain None unless explicitly passed on the command line / REPL.
+    """
+    active_p3 = [flag for key, flag in _P3_MODE_FLAGS if options.get(key)]
+    if len(active_p3) > 1:
+        return f"Only one P3 diagnostic flag may be specified at a time: {', '.join(active_p3)}"
+
+    if options.get("interrupter_mode") is not None:
+        raw_im = str(options["interrupter_mode"]).strip().lower()
+        if raw_im not in ("none", "plaintext-pause", "ciphertext-passthrough"):
+            return (
+                f"Invalid --interrupter-mode {options['interrupter_mode']!r}; "
+                "expected none, plaintext-pause, or ciphertext-passthrough"
+            )
+
+    is_alg = bool(options.get("algebraic"))
+    is_rsa = bool(options.get("rsa_audit"))
+    is_ecc = bool(options.get("ecc_stream"))
+
+    if active_p3:
+        conflicts = [
+            flag
+            for key, flag in _P3_INCOMPATIBLE_STANDARD_FLAGS
+            if options.get(key) is not None and bool(options.get(key))
+            or (key == "include_rotations" and options.get("rotations"))
+        ]
+        if conflicts:
+            return f"{active_p3[0]} cannot be combined with: {', '.join(conflicts)}"
+
+    max_degree = options.get("max_degree")
+    if max_degree is not None:
+        if not is_alg:
+            return "--max-degree requires --algebraic"
+        if isinstance(max_degree, bool) or not isinstance(max_degree, int) or not (1 <= max_degree <= 4):
+            return f"--max-degree must be between 1 and 4, got {max_degree!r}"
+
+    max_monomials = options.get("max_monomials")
+    if max_monomials is not None:
+        if not is_alg:
+            return "--max-monomials requires --algebraic"
+        if isinstance(max_monomials, bool) or not isinstance(max_monomials, int) or not (1 <= max_monomials <= 1024):
+            return f"--max-monomials must be between 1 and 1024, got {max_monomials!r}"
+
+    max_steps = options.get("max_steps")
+    if max_steps is not None:
+        if not (is_rsa or is_ecc):
+            return "--max-steps requires --rsa-audit or --ecc-stream"
+        cap = 500_000 if is_rsa else 100_000
+        if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not (1 <= max_steps <= cap):
+            return f"--max-steps must be between 1 and {cap}, got {max_steps!r}"
+
+    ecc_prime = options.get("ecc_prime")
+    if ecc_prime is not None:
+        if not is_ecc:
+            return "--ecc-prime requires --ecc-stream"
+        if isinstance(ecc_prime, bool) or not isinstance(ecc_prime, int) or ecc_prime <= 2 or ecc_prime.bit_length() > 64:
+            return f"--ecc-prime must be a prime > 2 and <= 64 bits, got {ecc_prime!r}"
+        from ciphers.ecc_stream import is_probable_prime_bpsw
+
+        if not is_probable_prime_bpsw(ecc_prime):
+            return f"--ecc-prime {ecc_prime} is not prime"
+
+    ecc_curve = options.get("ecc_curve")
+    if ecc_curve is not None:
+        if not is_ecc:
+            return "--ecc-curve requires --ecc-stream"
+        try:
+            parse_ecc_curve_spec(ecc_curve)
+        except ValueError as exc:
+            return str(exc)
+
+    timeout = options.get("timeout")
+    if active_p3 and timeout is not None:
+        try:
+            t_val = float(timeout)
+        except (TypeError, ValueError):
+            return f"--timeout must be a number in (0, 60], got {timeout!r}"
+        if not (0.0 < t_val <= 60.0):
+            return f"--timeout with {active_p3[0]} must be in (0, 60.0] seconds, got {t_val}"
+
+    return None
 
 
 def validate_crack_auto_conflicts(auto: bool, options: Dict[str, Any]) -> Optional[str]:
@@ -215,7 +340,16 @@ COMMAND_SPECS = (
             Option(flags=('--glm',), action='store_true', type=str, default=None, choices=(), help='Score shortlist candidates with 4-gram GLM Z_29 language model'),
             Option(flags=('--fdr',), action='store_true', type=str, default=None, choices=(), help='Apply Donation e-LOND sequential FDR gating on significance'),
             Option(flags=('--auto',), action='store_true', type=str, default=None, choices=(), help='Adaptively select and escalate solver tiers (0-3) from triage signals'),
-            Option(flags=('--timeout',), action='store', type=float, default=None, choices=(), help='Hard per-page wall-clock timeout in seconds (spawns isolated worker with --auto)'),
+            Option(flags=('--interrupter-mode',), action='store', type=str, default=None, choices=('none', 'plaintext-pause', 'ciphertext-passthrough'), help='Explicit Fehu trigger domain: none, plaintext-pause, or ciphertext-passthrough'),
+            Option(flags=('--algebraic',), action='store_true', type=str, default=None, choices=(), help='Opt-in bounded Macaulay/XL algebraic attack over GF(29) on JSON polynomial systems'),
+            Option(flags=('--rsa-audit',), action='store_true', type=str, default=None, choices=(), help='Opt-in bounded RSA/OpenPGP audit (Wiener, Fermat, Pollard rho/p-1, Batch GCD)'),
+            Option(flags=('--ecc-stream',), action='store_true', type=str, default=None, choices=(), help='Opt-in bounded short-Weierstrass E(F_p) coordinate keystream sweep'),
+            Option(flags=('--max-degree',), action='store', type=int, default=None, choices=(), help='Macaulay degree cap for --algebraic (default: 2, max: 4)'),
+            Option(flags=('--max-monomials',), action='store', type=int, default=None, choices=(), help='Macaulay monomial cap for --algebraic (default: 256, max: 1024)'),
+            Option(flags=('--max-steps',), action='store', type=int, default=None, choices=(), help='Iteration cap for --rsa-audit (max: 500000) or --ecc-stream (max: 100000)'),
+            Option(flags=('--ecc-prime',), action='store', type=int, default=None, choices=(), help='Prime modulus for --ecc-stream (default: 3301, <= 64 bits)'),
+            Option(flags=('--ecc-curve',), action='store', type=str, default=None, choices=(), help='Specific curve coefficients a,b for --ecc-stream'),
+            Option(flags=('--timeout',), action='store', type=float, default=None, choices=(), help='Hard per-page wall-clock timeout in seconds (spawns isolated worker with --auto; max 60s for P3)'),
             Option(flags=('--json',), action='store_true', help='CLI only: print machine-readable JSON'),
         ),
         examples=('/crack 56', '/crack 56 --auto', '/crack corpus/page_56_runes.md', '/crack 56 --compound', '/crack 56 --deep', '/crack 56 --randomize --rotations', '/crack 56 --crib-limit 200 --top-k 3', '/crack "ᛠᛁᚪ᛫ᛋᚣᛗᛞᚣᛋ᛫ᛒᛞᛄᛞ..."'),

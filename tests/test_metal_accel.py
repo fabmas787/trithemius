@@ -8,7 +8,10 @@ import os
 import tempfile
 import unittest
 from unittest.mock import patch
-import numpy as np
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore[assignment]
 
 import agents.ledger as ledger
 
@@ -30,6 +33,7 @@ from ciphers.ane_engine import (
 from ciphers.taxonomy import crack_liber_primus
 
 
+@unittest.skipIf(np is None, "requires numpy")
 class TestMetalAcceleration(unittest.TestCase):
 
     def test_metal_device_detection(self):
@@ -229,6 +233,7 @@ class TestNeuralEngineAcceleration(unittest.TestCase):
         # Natural Cicada / English text must score substantially higher than random noise
         self.assertGreater(max(nat_scores), max(rand_scores))
 
+    @unittest.skipIf(np is None, "requires numpy")
     def test_ane_custom_reference_anchor_does_not_poison_default(self):
         """Custom reference_anchor must not overwrite _CANONICAL_REF_EMBEDDING."""
         import ciphers.ane_engine as ane

@@ -22,6 +22,10 @@ def _to_indices(text: str) -> list[int]:
 
 class TestSpectralMasc(unittest.TestCase):
     def test_spectral_vc_partition_and_zero_degree_masking(self) -> None:
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            self.skipTest("spectral_vc_partition requires numpy")
         pt = _to_indices(
             "WELCOME PILGRIM TO THE GREAT JOURNEY TOWARD THE END OF ALL THINGS "
             "IT IS NOT AN EASY TRIP BUT FOR THOSE WHO FIND THEIR WAY HERE IT IS A NECESSARY ONE "
