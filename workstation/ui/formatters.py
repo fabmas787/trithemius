@@ -620,7 +620,7 @@ class ConsoleRenderer:
                                 break_on_hyphens=False))
         print("-" * 78)
 
-    def print_help(self, command: Optional[str] = None) -> None:
+    def print_help(self, command: Optional[str] = None, include_advanced: bool = False) -> None:
         """Display the categorized manual or detailed help for one command."""
         if command:
             spec = get_command(command)
@@ -628,7 +628,7 @@ class ConsoleRenderer:
                 print(f"[!] Unknown command '{command}'. Type '/help' for full command manual.\n")
                 return
 
-            doc = self.COMMAND_DOCS[f"/{spec.name}"]
+            doc = build_command_docs(include_advanced=True)[f"/{spec.name}"] if include_advanced else self.COMMAND_DOCS[f"/{spec.name}"]
             header = f"+--- [HELP: /{spec.name}] "
             print(f"\n{header.ljust(78, '-')}")
             print(f"| Summary:     {doc['summary']}")

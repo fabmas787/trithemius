@@ -1,7 +1,7 @@
 # scripts
 
 ## Overview
-Standalone CLI utilities and operational harnesses for the Trithemius Cryptanalytic Workstation. This package provides corpus ingestion and deduplication (`normalize_runes.py`, `split_master_transcript.py`, `porta.py`), canonical and exploratory cryptanalysis runners (`solve_canonical.py`, `totient_stream.py`, `cryptanalyze_page56.py`), microsecond component benchmarking (`benchmark.py`), and Obsidian vault experiment export (`export_experiments.py`).
+Standalone CLI utilities and operational harnesses for the Trithemius Cryptanalytic Workstation. Category A & B operational scripts (`benchmark.py`, `calibrate_power.py`, `export_experiments.py`, `normalize_runes.py`, `porta.py`, `solve_canonical.py`, `split_master_transcript.py`, `totient_stream.py`) now serve as thin CLI shims delegating execution through `workstation.services` (`SystemService`, `CorpusService`, `CipherService`), while preserving their importable library helpers and direct script usage alongside the unified `trithemius` CLI subcommands (`corpus`, `export`, `bench calibrate`, `solve`, `totient-stream`). `cryptanalyze_page56.py` remains a standalone Page 56 research harness.
 
 ## Interface
 - `scripts/__init__.py`: Empty package marker.

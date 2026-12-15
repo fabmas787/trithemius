@@ -171,6 +171,16 @@ def _parse_skip_csv(raw_val: str) -> tuple[Optional[set], Optional[str]]:
 
 
 def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
+    from workstation.commands import (
+        parse_ecc_curve_spec,
+        resolve_crack_preset_and_stages,
+        validate_crack_p3_options,
+    )
+    from workstation.settings import current as current_settings
+
+    settings = current_settings()
+    preset = None
+    stages: List[str] = []
     deep = False
     compound = False
     randomize = False
@@ -184,10 +194,10 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
     sbox = False
     route_2d = False
     crib_limit = None
-    top_k = 5
+    top_k: Optional[int] = None
     seed = None
-    use_metal = True
-    use_ane = True
+    use_metal = settings.use_metal
+    use_ane = settings.use_ane
     zlead = False
     mc_mode = "besag_clifford"
     use_glm = False
@@ -210,7 +220,16 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
         i += 1
         if a.startswith("-"):
             norm_flag, has_inline, inline_val = a.lstrip("-").lower().partition("=")
-            if norm_flag in ("crib-limit", "criblimit"):
+            if norm_flag == "preset":
+                preset, i, err = _parse_value_option(args, i, norm_flag, has_inline, inline_val)
+                if err:
+                    return None, err
+            elif norm_flag == "stage":
+                stage_val, i, err = _parse_value_option(args, i, norm_flag, has_inline, inline_val)
+                if err:
+                    return None, err
+                stages.append(stage_val)
+            elif norm_flag in ("crib-limit", "criblimit"):
                 crib_limit, i, err = _parse_int_option(
                     args, i, norm_flag, has_inline, inline_val, min_val=0, desc="a non-negative integer"
                 )
@@ -326,31 +345,78 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
             clean_args.append(a)
     if not clean_args:
         return None, "missing target ciphertext, filepath, or page number"
+
+    legacy_overrides: Dict[str, Any] = {}
+    if deep:
+        legacy_overrides["deep"] = True
+    if compound:
+        legacy_overrides["compound"] = True
+    if randomize:
+        legacy_overrides["randomize"] = True
+    if rotations:
+        legacy_overrides["include_rotations"] = True
+    if f_skip:
+        legacy_overrides["f_skip"] = True
+    if extended_dict:
+        legacy_overrides["extended_dict"] = True
+    if anti_repeat:
+        legacy_overrides["anti_repeat"] = True
+    if sbox:
+        legacy_overrides["sbox"] = True
+    if route_2d:
+        legacy_overrides["route_2d"] = True
+    if hill_dim:
+        legacy_overrides["hill_dim"] = hill_dim
+    if auto:
+        legacy_overrides["auto"] = True
+
+    has_p3_flag = bool(algebraic or rsa_audit or ecc_stream)
+    eff_preset = preset
+    if (
+        eff_preset is None
+        and not stages
+        and not legacy_overrides
+        and not has_p3_flag
+        and settings.default_preset != "standard"
+    ):
+        eff_preset = settings.default_preset
+
+    resolved, resolve_err = resolve_crack_preset_and_stages(
+        eff_preset,
+        stages,
+        overrides=legacy_overrides,
+    )
+    if resolve_err:
+        return None, resolve_err
+
+    eff_top_k = top_k if top_k is not None else settings.default_top_k
+    eff_timeout = timeout if timeout is not None else (None if has_p3_flag else settings.default_timeout)
+
     result = {
         "target": " ".join(clean_args),
-        "deep": deep,
-        "compound": compound,
-        "randomize": randomize,
-        "include_rotations": rotations,
-        "f_skip": f_skip,
-        "extended_dict": extended_dict,
+        "deep": bool(resolved.get("deep", False)),
+        "compound": bool(resolved.get("compound", False)),
+        "randomize": bool(resolved.get("randomize", False)),
+        "include_rotations": bool(resolved.get("include_rotations", False)),
+        "f_skip": bool(resolved.get("f_skip", False)),
+        "extended_dict": bool(resolved.get("extended_dict", False)),
         "force_retest_cribs": force_retest_cribs,
         "aligned_cribs": aligned_cribs,
-        "anti_repeat": anti_repeat,
-        "hill_dim": hill_dim,
-        "sbox": sbox,
-        "route_2d": route_2d,
-        "crib_limit": crib_limit,
-        "top_k": top_k,
+        "anti_repeat": bool(resolved.get("anti_repeat", False)),
+        "hill_dim": int(resolved.get("hill_dim", 0)),
+        "sbox": bool(resolved.get("sbox", False)),
+        "route_2d": bool(resolved.get("route_2d", False)),
+        "crib_limit": crib_limit if crib_limit is not None else resolved.get("crib_limit"),
+        "top_k": eff_top_k,
         "seed": seed,
         "use_metal": use_metal,
         "use_ane": use_ane,
         "zlead": zlead,
         "mc_mode": mc_mode,
-        "use_glm": use_glm,
-        "use_donation_fdr": use_donation_fdr,
-        "auto": auto,
-        "timeout": timeout,
+        "use_glm": bool(use_glm or resolved.get("use_glm", False)),
+        "use_donation_fdr": bool(use_donation_fdr or resolved.get("use_donation_fdr", False)),
+        "auto": bool(resolved.get("auto", False)),
+        "timeout": eff_timeout,
         "interrupter_mode": interrupter_mode,
         "algebraic": algebraic,
         "rsa_audit": rsa_audit,
@@ -361,20 +427,157 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
         "ecc_prime": ecc_prime,
         "ecc_curve": ecc_curve_raw,
     }
-    from workstation.commands import (
-        parse_ecc_curve_spec,
-        validate_crack_auto_conflicts,
-        validate_crack_p3_options,
-    )
-
-    conflict_err = validate_crack_auto_conflicts(auto, result) or validate_crack_p3_options(result)
-    if conflict_err:
-        return None, conflict_err
+    p3_err = validate_crack_p3_options(result)
+    if p3_err:
+        return None, p3_err
     result["max_degree"] = max_degree if max_degree is not None else 2
     result["max_monomials"] = max_monomials if max_monomials is not None else 256
     result["ecc_prime"] = ecc_prime if ecc_prime is not None else 3301
     result["ecc_curve"] = parse_ecc_curve_spec(ecc_curve_raw) if ecc_curve_raw is not None else None
     return result, None
+
+
+def _parse_algebraic_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
+    from workstation.commands import validate_algebraic_options
+
+    if not args:
+        return None, "missing JSON file path or polynomial system"
+    max_degree = 2
+    max_monomials = 256
+    timeout = None
+    seed = None
+    clean: List[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("-"):
+            nf, has_in, in_val = a.lstrip("-").lower().partition("=")
+            if nf == "max-degree":
+                max_degree, i, err = _parse_int_option(args, i, nf, has_in, in_val, min_val=1, desc="a positive integer")
+                if err:
+                    return None, err
+            elif nf == "max-monomials":
+                max_monomials, i, err = _parse_int_option(args, i, nf, has_in, in_val, min_val=1, desc="a positive integer")
+                if err:
+                    return None, err
+            elif nf == "timeout":
+                timeout, i, err = _parse_float_option(args, i, nf, has_in, in_val, min_val=0.0, exclusive_min=True, desc="a positive number")
+                if err:
+                    return None, err
+            elif nf == "seed":
+                seed, i, err = _parse_int_option(args, i, nf, has_in, in_val, min_val=None, desc="an integer")
+                if err:
+                    return None, err
+            else:
+                return None, f"unknown option '{a}'"
+        else:
+            clean.append(a)
+    if not clean:
+        return None, "missing JSON file path or polynomial system"
+    opts = {"max_degree": max_degree, "max_monomials": max_monomials, "timeout": timeout}
+    verr = validate_algebraic_options(opts)
+    if verr:
+        return None, verr
+    return {"target": " ".join(clean), "max_degree": max_degree, "max_monomials": max_monomials, "timeout": timeout, "seed": seed}, None
+
+
+def _parse_rsa_audit_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
+    from workstation.commands import validate_rsa_audit_options
+
+    if not args:
+        return None, "missing target key file, PGP block, or N=...,e=... literal"
+    max_steps = None
+    timeout = None
+    seed = None
+    clean: List[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("-"):
+            nf, has_in, in_val = a.lstrip("-").lower().partition("=")
+            if nf == "max-steps":
+                max_steps, i, err = _parse_int_option(args, i, nf, has_in, in_val, min_val=1, desc="a positive integer")
+                if err:
+                    return None, err
+            elif nf == "timeout":
+                timeout, i, err = _parse_float_option(args, i, nf, has_in, in_val, min_val=0.0, exclusive_min=True, desc="a positive number")
+                if err:
+                    return None, err
+            elif nf == "seed":
+                seed, i, err = _parse_int_option(args, i, nf, has_in, in_val, min_val=None, desc="an integer")
+                if err:
+                    return None, err
+            else:
+                return None, f"unknown option '{a}'"
+        else:
+            clean.append(a)
+    if not clean:
+        return None, "missing target key file, PGP block, or N=...,e=... literal"
+    opts = {"max_steps": max_steps, "timeout": timeout}
+    verr = validate_rsa_audit_options(opts)
+    if verr:
+        return None, verr
+    return {"target": " ".join(clean), "max_steps": max_steps, "timeout": timeout, "seed": seed}, None
+
+
+def _parse_ecc_stream_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
+    from workstation.commands import parse_ecc_curve_spec, validate_ecc_stream_options
+
+    if not args:
+        return None, "missing target ciphertext, filepath, or page number"
+    ecc_prime = 3301
+    ecc_curve_raw = None
+    max_steps = None
+    timeout = None
+    seed = None
+    clean: List[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("-"):
+            nf, has_in, in_val = a.lstrip("-").lower().partition("=")
+            if nf == "ecc-prime":
+                ecc_prime, i, err = _parse_int_option(args, i, nf, has_in, in_val, min_val=3, desc="an odd prime > 2")
+                if err:
+                    return None, err
+            elif nf == "ecc-curve":
+                ecc_curve_raw, i, err = _parse_value_option(args, i, nf, has_in, in_val)
+                if err:
+                    return None, err
+            elif nf == "max-steps":
+                max_steps, i, err = _parse_int_option(args, i, nf, has_in, in_val, min_val=1, desc="a positive integer")
+                if err:
+                    return None, err
+            elif nf == "timeout":
+                timeout, i, err = _parse_float_option(args, i, nf, has_in, in_val, min_val=0.0, exclusive_min=True, desc="a positive number")
+                if err:
+                    return None, err
+            elif nf == "seed":
+                seed, i, err = _parse_int_option(args, i, nf, has_in, in_val, min_val=None, desc="an integer")
+                if err:
+                    return None, err
+            else:
+                return None, f"unknown option '{a}'"
+        else:
+            clean.append(a)
+    if not clean:
+        return None, "missing target ciphertext, filepath, or page number"
+    opts = {"ecc_prime": ecc_prime, "ecc_curve": ecc_curve_raw, "max_steps": max_steps, "timeout": timeout}
+    verr = validate_ecc_stream_options(opts)
+    if verr:
+        return None, verr
+    curve_tup = parse_ecc_curve_spec(ecc_curve_raw) if ecc_curve_raw is not None else None
+    return {
+        "target": " ".join(clean),
+        "ecc_prime": ecc_prime,
+        "ecc_curve": curve_tup,
+        "max_steps": max_steps,
+        "timeout": timeout,
+        "seed": seed,
+    }, None
 
 
 def _parse_running_key_scan_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
@@ -631,6 +834,15 @@ def validate_solver_command(command: str) -> Optional[str]:
     if cmd == "/crack":
         _, err = _parse_crack_args(args)
         return err
+    if cmd == "/algebraic":
+        _, err = _parse_algebraic_args(args)
+        return err
+    if cmd == "/rsa-audit":
+        _, err = _parse_rsa_audit_args(args)
+        return err
+    if cmd == "/ecc-stream":
+        _, err = _parse_ecc_stream_args(args)
+        return err
     if cmd == "/running-key-scan":
         _, err = _parse_running_key_scan_args(args)
         return err
@@ -658,6 +870,7 @@ def _run_recorded_repl(
     *,
     target: Optional[str] = None,
     parameters: Optional[Dict[str, Any]] = None,
+    enabled: bool = True,
 ):
     """Execute a validated REPL cryptanalysis command inside an experiment journal run."""
     from agents.experiment_journal import record_experiment_run
@@ -668,6 +881,7 @@ def _run_recorded_repl(
         command=raw.strip(),
         parameters=parameters,
         target=target,
+        enabled=enabled,
     ) as recorder:
         res = run_fn()
         if print_fn is not None:
@@ -693,8 +907,10 @@ def dispatch_repl_command(
         args = parts[1:]
 
         if cmd == "/help":
-            target_cmd = args[0] if args else None
-            self.print_help(target_cmd)
+            include_adv = any(a == "--advanced" for a in args)
+            help_targets = [a for a in args if a != "--advanced"]
+            target_cmd = help_targets[0] if help_targets else None
+            self.print_help(target_cmd, include_advanced=include_adv)
 
         elif cmd in ("/explain", "/trace"):
             steps = getattr(self, "last_calc_steps", [])
@@ -712,7 +928,64 @@ def dispatch_repl_command(
             os.system("clear" if os.name != "nt" else "cls")
 
         elif cmd == "/bench":
-            usage = "Usage: /bench [--profile] [--compare BASELINE] [--save-baseline NAME]\n"
+            if args and args[0].lower() == "calibrate":
+                cal_usage = "Usage: /bench calibrate [--families LIST] [--lengths LIST] [--trials N] [--seed N] [--db-path FILE]\n"
+                families = None
+                lengths = None
+                trials = 50
+                seed = 3301
+                db_path = None
+                parse_err = None
+                i = 1
+                while i < len(args):
+                    a = args[i]
+                    i += 1
+                    if a.startswith("-"):
+                        nf, has_in, in_val = a.lstrip("-").lower().partition("=")
+                        if nf == "families":
+                            raw_fam, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                            if parse_err:
+                                break
+                            families = [f.strip() for f in raw_fam.split(",") if f.strip()]
+                        elif nf == "lengths":
+                            raw_len, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                            if parse_err:
+                                break
+                            try:
+                                lengths = [int(x.strip()) for x in raw_len.split(",") if x.strip()]
+                            except ValueError:
+                                parse_err = f"invalid --lengths value: {raw_len!r}"
+                                break
+                        elif nf == "trials":
+                            trials, i, parse_err = _parse_int_option(args, i, nf, has_in, in_val, min_val=1, desc="a positive integer")
+                            if parse_err:
+                                break
+                        elif nf == "seed":
+                            seed, i, parse_err = _parse_int_option(args, i, nf, has_in, in_val, min_val=None, desc="an integer")
+                            if parse_err:
+                                break
+                        elif nf == "db-path":
+                            db_path, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                            if parse_err:
+                                break
+                        else:
+                            parse_err = f"unknown option '--{nf}'"
+                            break
+                    else:
+                        parse_err = f"unexpected argument {a!r}"
+                        break
+                if parse_err:
+                    print(f"[!] {parse_err}\n{cal_usage}")
+                    return None
+                return self.run_calibrate(
+                    families=families,
+                    lengths=lengths,
+                    trials=trials,
+                    seed=seed,
+                    db_path=db_path,
+                )
+
+            usage = "Usage: /bench [--profile] [--compare BASELINE] [--save-baseline NAME] | /bench calibrate [options]\n"
             profile = False
             compare = None
             save_baseline = None
@@ -750,6 +1023,126 @@ def dispatch_repl_command(
                 compare=compare,
                 save_baseline=save_baseline,
             )
+
+        elif cmd == "/export":
+            exp_usage = "Usage: /export [--db-path FILE] [--vault-dir DIR] [--run-id ID] [--method M] [--outcome O] [--since ISO] [--include-sweeps]\n"
+            db_path = None
+            vault_dir = None
+            run_ids: List[str] = []
+            method = None
+            outcome = None
+            since = None
+            include_sweeps = False
+            parse_err = None
+            i = 0
+            while i < len(args):
+                a = args[i]
+                i += 1
+                if a.startswith("-"):
+                    nf, has_in, in_val = a.lstrip("-").lower().partition("=")
+                    if nf == "db-path":
+                        db_path, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                    elif nf == "vault-dir":
+                        vault_dir, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                    elif nf == "run-id":
+                        rid, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                        if not parse_err and rid is not None:
+                            run_ids.append(rid)
+                    elif nf == "method":
+                        method, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                    elif nf == "outcome":
+                        outcome, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                    elif nf == "since":
+                        since, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                    elif nf == "include-sweeps":
+                        if has_in:
+                            parse_err = "--include-sweeps does not take a value"
+                        else:
+                            include_sweeps = True
+                    else:
+                        parse_err = f"unknown option '--{nf}'"
+                    if parse_err:
+                        break
+                else:
+                    parse_err = f"unexpected argument {a!r}"
+                    break
+            if parse_err:
+                print(f"[!] {parse_err}\n{exp_usage}")
+                return None
+            return self.run_export(
+                db_path=db_path,
+                vault_dir=vault_dir,
+                run_ids=run_ids or None,
+                method=method,
+                outcome=outcome,
+                since=since,
+                include_sweeps=include_sweeps,
+            )
+
+        elif cmd == "/corpus":
+            corp_usage = "Usage: /corpus <page|organize|split|normalize> [options]\n"
+            if not args:
+                print(corp_usage)
+                return None
+            sub_action = args[0].lower()
+            sub_args = args[1:]
+            if sub_action == "page":
+                if len(sub_args) != 1 or sub_args[0].startswith("-"):
+                    print("[!] Usage: /corpus page <page_number>\n")
+                    return None
+                return self.run_page(sub_args[0])
+            elif sub_action == "organize":
+                dedup = False
+                for a in sub_args:
+                    if a == "--dedup":
+                        dedup = True
+                    else:
+                        print(f"[!] unknown option/argument {a!r}\nUsage: /corpus organize [--dedup]\n")
+                        return None
+                return self.run_organize(dedup_only=dedup)
+            elif sub_action == "split":
+                dry_run = False
+                force = False
+                for a in sub_args:
+                    if a == "--dry-run":
+                        dry_run = True
+                    elif a == "--force":
+                        force = True
+                    else:
+                        print(f"[!] unknown option/argument {a!r}\nUsage: /corpus split [--dry-run] [--force]\n")
+                        return None
+                return self.run_corpus_split(dry_run=dry_run, force=force)
+            elif sub_action == "normalize":
+                norm_usage = "Usage: /corpus normalize <input_file> [--output FILE | -o FILE]\n"
+                out_file = None
+                in_files: List[str] = []
+                parse_err = None
+                i = 0
+                while i < len(sub_args):
+                    a = sub_args[i]
+                    i += 1
+                    if a.startswith("-"):
+                        nf, has_in, in_val = a.lstrip("-").lower().partition("=")
+                        if nf in ("output", "o"):
+                            out_file, i, parse_err = _parse_value_option(sub_args, i, nf, has_in, in_val)
+                            if parse_err:
+                                break
+                        else:
+                            parse_err = f"unknown option '--{nf}'"
+                            break
+                    else:
+                        in_files.append(a)
+                if parse_err or len(in_files) != 1:
+                    print(f"[!] {parse_err or 'expected exactly one input_file'}\n{norm_usage}")
+                    return None
+                try:
+                    return self.run_corpus_normalize(in_files[0], output_file=out_file)
+                except FileNotFoundError as exc:
+                    print(f"[!] {exc}\n")
+                    return None
+            else:
+                print(f"[!] unknown corpus action {sub_action!r}\n{corp_usage}")
+                return None
 
         elif cmd == "/page":
             if not args:
@@ -870,7 +1263,7 @@ def dispatch_repl_command(
                 )
 
         elif cmd in ("/totient-stream", "/totient"):
-            usage = "Usage: /totient-stream <enc|dec> <text_or_page> [--offset N] [--f-skip] [--skip-indices ...]\n"
+            usage = "Usage: /totient-stream <enc|dec> <text_or_page> [--offset N] [--f-skip] [--skip-indices ...] [--no-separators] [--output FILE] [--quiet] [--no-log]\n"
             if len(args) < 2:
                 print(usage)
                 return None
@@ -883,6 +1276,10 @@ def dispatch_repl_command(
                 explicit_offset = False
                 f_skip = False
                 skips = None
+                no_separators = False
+                out_file = None
+                quiet_out = False
+                no_log = False
                 clean_args = []
                 parse_err = None
                 i = 1
@@ -908,6 +1305,25 @@ def dispatch_repl_command(
                                 parse_err = f"--{nf} does not take a value"
                                 break
                             f_skip = False
+                        elif nf == "no-separators":
+                            if has_in:
+                                parse_err = f"--{nf} does not take a value"
+                                break
+                            no_separators = True
+                        elif nf == "output":
+                            out_file, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
+                            if parse_err:
+                                break
+                        elif nf in ("quiet", "q"):
+                            if has_in:
+                                parse_err = f"--{nf} does not take a value"
+                                break
+                            quiet_out = True
+                        elif nf == "no-log":
+                            if has_in:
+                                parse_err = f"--{nf} does not take a value"
+                                break
+                            no_log = True
                         elif nf == "skip-indices":
                             raw_sk, i, parse_err = _parse_value_option(args, i, nf, has_in, in_val)
                             if parse_err:
@@ -926,34 +1342,78 @@ def dispatch_repl_command(
                 if not explicit_offset and len(clean_args) == 2 and clean_args[0].isdigit() and clean_args[1].isdigit():
                     offset = int(clean_args.pop())
                 target = " ".join(clean_args)
+
+                def _tot_print(res_obj):
+                    if out_file:
+                        with open(out_file, "w", encoding="utf-8") as fh:
+                            fh.write(str(res_obj.get("decoded_latin", "")) + "\n")
+                    if quiet_out:
+                        print(res_obj.get("decoded_latin", ""))
+                    else:
+                        self.print_totient_stream(res_obj)
+
                 _run_recorded_repl(
                     cmd,
                     cmd.lstrip("/"),
                     raw,
-                    lambda: self.run_totient_stream(mode, target, offset=offset, f_skip=f_skip, skip_indices=skips),
-                    self.print_totient_stream,
+                    lambda: self.run_totient_stream(
+                        mode,
+                        target,
+                        offset=offset,
+                        f_skip=f_skip,
+                        skip_indices=skips,
+                        preserve_separators=not no_separators,
+                    ),
+                    _tot_print,
                     target=target,
                     parameters={
                         "mode": mode,
                         "offset": offset,
                         "f_skip": f_skip,
                         "skip_indices": sorted(skips) if skips else None,
+                        "no_separators": no_separators,
                     },
+                    enabled=not no_log,
                 )
 
         elif cmd == "/solve":
-            target = args[0] if args else "all"
+            solve_usage = "Usage: /solve [page_id|all] [--verbose|-v] [--no-log]\n"
+            verbose = False
+            no_log = False
+            clean_solve = []
+            parse_err = None
+            for a in args:
+                if a.startswith("-"):
+                    nf, has_in, _ = a.lstrip("-").lower().partition("=")
+                    if has_in:
+                        parse_err = f"--{nf} does not take a value"
+                        break
+                    if nf in ("verbose", "v"):
+                        verbose = True
+                    elif nf == "no-log":
+                        no_log = True
+                    else:
+                        parse_err = f"unknown option '--{nf}'"
+                        break
+                else:
+                    clean_solve.append(a)
+            if parse_err or len(clean_solve) > 1:
+                print(f"[!] {parse_err or 'unexpected extra argument'}\n{solve_usage}")
+                return None
+            target = clean_solve[0] if clean_solve else "all"
             _run_recorded_repl(
                 cmd,
                 "solve",
                 raw,
-                lambda: self.run_solve(target),
+                lambda: self.run_solve(target, verbose=verbose),
                 self.print_solve,
                 target=target,
+                parameters={"verbose": verbose},
+                enabled=not no_log,
             )
 
         elif cmd == "/crack":
-            usage = "Usage: /crack <text_or_page> [--auto] [--timeout SEC] [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane] [--zlead]\n"
+            usage = "Usage: /crack <text_or_page> [--preset auto|fast|standard|deep|exhaustive] [--stage STAGE,...] [--timeout SEC] [--top-k N] [--seed N] [--interrupter-mode MODE]\n"
             if not args:
                 print(usage)
                 return None
@@ -1011,6 +1471,75 @@ def dispatch_repl_command(
                     target=parsed["target"],
                     parameters={k: v for k, v in parsed.items() if k != "target"},
                 )
+
+        elif cmd == "/algebraic":
+            usage = "Usage: /algebraic <json_file_or_system> [--max-degree N] [--max-monomials N] [--timeout SEC] [--seed N]\n"
+            parsed_alg, err = _parse_algebraic_args(args)
+            if err:
+                print(f"[!] {err}\n{usage}")
+                return None
+            return _run_recorded_repl(
+                cmd,
+                "algebraic",
+                raw,
+                lambda: self.run_algebraic(
+                    parsed_alg["target"],
+                    max_degree=parsed_alg["max_degree"],
+                    max_monomials=parsed_alg["max_monomials"],
+                    timeout=parsed_alg["timeout"],
+                    seed=parsed_alg["seed"],
+                    cancel_event=cancel_event,
+                ),
+                self.print_crack,
+                target=parsed_alg["target"],
+                parameters={k: v for k, v in parsed_alg.items() if k != "target"},
+            )
+
+        elif cmd == "/rsa-audit":
+            usage = "Usage: /rsa-audit <target> [--max-steps N] [--timeout SEC] [--seed N]\n"
+            parsed_rsa, err = _parse_rsa_audit_args(args)
+            if err:
+                print(f"[!] {err}\n{usage}")
+                return None
+            return _run_recorded_repl(
+                cmd,
+                "rsa-audit",
+                raw,
+                lambda: self.run_rsa_audit(
+                    parsed_rsa["target"],
+                    max_steps=parsed_rsa["max_steps"],
+                    timeout=parsed_rsa["timeout"],
+                    seed=parsed_rsa["seed"],
+                    cancel_event=cancel_event,
+                ),
+                self.print_crack,
+                target=parsed_rsa["target"],
+                parameters={k: v for k, v in parsed_rsa.items() if k != "target"},
+            )
+
+        elif cmd == "/ecc-stream":
+            usage = "Usage: /ecc-stream <target> [--ecc-prime P] [--ecc-curve A,B] [--max-steps N] [--timeout SEC] [--seed N]\n"
+            parsed_ecc, err = _parse_ecc_stream_args(args)
+            if err:
+                print(f"[!] {err}\n{usage}")
+                return None
+            return _run_recorded_repl(
+                cmd,
+                "ecc-stream",
+                raw,
+                lambda: self.run_ecc_stream(
+                    parsed_ecc["target"],
+                    ecc_prime=parsed_ecc["ecc_prime"],
+                    ecc_curve=parsed_ecc["ecc_curve"],
+                    max_steps=parsed_ecc["max_steps"],
+                    timeout=parsed_ecc["timeout"],
+                    seed=parsed_ecc["seed"],
+                    cancel_event=cancel_event,
+                ),
+                self.print_crack,
+                target=parsed_ecc["target"],
+                parameters={k: v for k, v in parsed_ecc.items() if k != "target"},
+            )
 
         elif cmd == "/crack-batch":
             print(
@@ -1108,7 +1637,14 @@ def dispatch_repl_command(
             )
 
         elif cmd == "/organize":
-            self.run_organize()
+            dedup = False
+            for a in args:
+                if a == "--dedup":
+                    dedup = True
+                else:
+                    print(f"[!] unknown option/argument {a!r}\nUsage: /organize [--dedup]\n")
+                    return None
+            self.run_organize(dedup_only=dedup)
 
         elif cmd == "/running-key":
             usage = "Usage: /running-key <page> <text_file> [--mode sub|add|beaufort] [--f-skip] [--offset N]\n"

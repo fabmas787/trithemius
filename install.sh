@@ -77,6 +77,9 @@ pip install --upgrade pip --quiet
 echo -e "  Installing dependencies from requirements.txt..."
 pip install -r "$SCRIPT_DIR/requirements.txt"
 
+echo -e "  Installing trithemius CLI entrypoint (editable)..."
+pip install --no-deps --no-build-isolation -e "$SCRIPT_DIR" --quiet || echo -e "  ${YELLOW}! Editable install skipped (use ./venv/bin/python trithemius.py)${NC}"
+
 echo -e "  ${GREEN}✓ Dependencies check completed.${NC}"
 
 echo -e "  Building optional native acceleration libraries (non-fatal if compiler unavailable)..."
@@ -92,6 +95,6 @@ echo -e "\n${BOLD}${GREEN}======================================================
 echo -e "${BOLD}${GREEN}                   SETUP COMPLETED SUCCESSFULLY!                      ${NC}"
 echo -e "${BOLD}${GREEN}======================================================================${NC}"
 echo -e "\nTo start the Trithemius Terminal Workstation, run:"
-echo -e "  ${BOLD}${CYAN}./start.sh${NC}   (or: ${CYAN}python3 trithemius.py${NC})\n"
+echo -e "  ${BOLD}${CYAN}./start.sh${NC}   (or: ${CYAN}./venv/bin/trithemius${NC} / ${CYAN}python3 trithemius.py${NC})\n"
 echo -e "To run on low-spec hardware (reduced memory footprint):"
 echo -e "  ${BOLD}${CYAN}./start.sh --low-spec${NC}\n"

@@ -467,7 +467,7 @@ class TrithemiusApp(App):
 
             out_stream = _ConsoleStream(self, sys.stdout)
             err_stream = _ConsoleStream(self, sys.stderr)
-            solver_cmds = ("/crack", "/running-key-scan", "/key-sweep", "/keysweep")
+            solver_cmds = ("/crack", "/algebraic", "/rsa-audit", "/ecc-stream", "/running-key-scan", "/key-sweep", "/keysweep")
 
             if cmd_name in solver_cmds and args and validate_solver_command(command) is None:
                 sort_by_z = any(a.lower() in ("--zlead", "--z-lead") for a in args)
@@ -489,7 +489,7 @@ class TrithemiusApp(App):
                 err_stream.flush()
                 if res is None:
                     self._safe_call_from_thread(self.action_show_console)
-                elif cmd_name == "/crack":
+                elif cmd_name in ("/crack", "/algebraic", "/rsa-audit", "/ecc-stream"):
                     self._safe_call_from_thread(self._display_crack_summary, res)
                 elif cmd_name in ("/key-sweep", "/keysweep"):
                     self._safe_call_from_thread(self._display_key_sweep_summary, res)

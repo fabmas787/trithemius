@@ -31,17 +31,75 @@ class CorpusService:
 
         return bool(self.ws and isinstance(getattr(self.ws, "ui", None), JsonRenderer))
 
-    def run_organize(self, quiet: Optional[bool] = None) -> dict:
+    def run_organize(self, dedup_only: bool = False, quiet: Optional[bool] = None) -> dict:
         """Deduplicate and classify corpus."""
         if quiet is None:
             quiet = self._is_json_ui()
+        porta = _get_porta()
+        if dedup_only:
+            if not quiet:
+                print("\n[*] Invoking Porta Corpus Deduplicator...")
+            dups = porta.find_and_remove_duplicates(remove=True, quiet=quiet)
+            if not quiet:
+                print(f"[+] Porta dedup complete. Duplicates moved: {len(dups)}.\n")
+            return {"dedup_only": True, "duplicates_moved": len(dups), "duplicates": dups}
         if not quiet:
             print("\n[*] Invoking Porta Corpus Librarian...")
-        porta = _get_porta()
         res = porta.organize_corpus(auto_rename=True, quiet=quiet)
         if not quiet:
             print(f"[+] Porta complete. Total: {res['total_files']}, Reorganized: {res['organized']}.\n")
         return res
+
+    def run_corpus_split(
+        self,
+        dry_run: bool = False,
+        force: bool = False,
+        quiet: Optional[bool] = None,
+    ) -> dict:
+        """Partition master Liber Primus transcript into corpus/page_XX_runes.md files."""
+        import scripts.split_master_transcript as split_mod
+
+        if quiet is None:
+            quiet = self._is_json_ui()
+        if not quiet:
+            print("=== Partitioning Liber Primus Master Transcript ===")
+        stats = split_mod.process_master_file(dry_run=dry_run, overwrite=force)
+        if not quiet:
+            action = "Scanned" if dry_run else "Created"
+            print(f"[✓] {action} {stats['created_files']} page file(s) in corpus/")
+            print(f"[*] Total runic characters indexed: {stats['total_runes']}")
+            print(f"[*] Source chunks processed: {stats['total_chunks']}")
+        return stats
+
+    def run_corpus_normalize(
+        self,
+        input_file: str,
+        output_file: Optional[str] = None,
+        quiet: Optional[bool] = None,
+    ) -> dict:
+        """Normalize Futhorc runes and punctuation in a transcription file."""
+        import scripts.normalize_runes as norm_mod
+
+        if quiet is None:
+            quiet = self._is_json_ui()
+        if not os.path.exists(input_file):
+            raise FileNotFoundError(f"File not found: {input_file}")
+        with open(input_file, "r", encoding="utf-8", errors="ignore") as f:
+            content = f.read()
+        cleaned, stats = norm_mod.normalize_text(content)
+        if output_file:
+            with open(output_file, "w", encoding="utf-8") as f:
+                f.write(cleaned)
+            if not quiet:
+                print(f"[+] Written normalized text to {output_file}")
+        elif not quiet:
+            print(cleaned)
+        return {
+            "input_file": input_file,
+            "output_file": output_file,
+            "text": cleaned,
+            "stats": stats,
+        }
 
     def run_page(self, page_num: str, quiet: Optional[bool] = None) -> dict:
         """Inspect specific Liber Primus page from corpus."""

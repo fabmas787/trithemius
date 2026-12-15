@@ -64,7 +64,9 @@ def main():
         resolve_input_metadata,
         sanitize_command,
     )
+    from workstation.services.cipher_service import CipherService
 
+    svc = CipherService()
     target = args.target.strip().lower()
     is_all = target in ("all", "*", "")
     if is_all:
@@ -84,7 +86,7 @@ def main():
         enabled=not args.no_log,
     ) as recorder:
         if is_all:
-            report = verify_all_solved_pages(verbose=args.verbose)
+            report = dict(svc.run_solve("all", verbose=args.verbose))
             recorder.finalize_from_result(
                 {
                     "error": None if report["all_passed"] else "Verification failed",
@@ -97,11 +99,7 @@ def main():
                 }
             )
             if args.json:
-                # Prepare JSON-serializable output
-                clean_results = {}
-                for k, v in report["results"].items():
-                    item = dict(v)
-                    clean_results[k] = item
+                clean_results = {k: dict(v) for k, v in report["results"].items()}
                 out = dict(report)
                 out["results"] = clean_results
                 print(json.dumps(out, indent=2))
@@ -120,7 +118,7 @@ def main():
 
         else:
             try:
-                res = solve_page(target)
+                res = dict(svc.run_solve(target))
             except Exception as e:
                 print(f"[!] Error solving '{target}': {e}", file=sys.stderr)
                 sys.exit(2)

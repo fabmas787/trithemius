@@ -9,9 +9,9 @@
 printf "\033]0;Trithemius Cicada 3301 Workstation\007"
 clear
 
-# Resolve directory of this script or default workspace
+# Resolve directory of this script
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$DIR" || cd "/Users/fabio/Downloads/trithemius-cicada" || exit 1
+cd "$DIR" || exit 1
 
 # Launch the interactive workstation REPL
 if [ -x "./venv/bin/python" ]; then

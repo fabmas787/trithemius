@@ -34,8 +34,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:
     """CLI entry point for exporting experiments to the Obsidian vault."""
+    from workstation.services.system_service import SystemService
+
     args = build_parser().parse_args(argv)
-    summary = export_experiments_to_vault(
+    summary = SystemService().run_export(
         db_path=args.db_path,
         vault_dir=args.vault_dir,
         run_ids=args.run_ids,
@@ -43,14 +45,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         outcome=args.outcome,
         since=args.since,
         include_sweeps=args.include_sweeps,
+        quiet=args.as_json,
     )
     if args.as_json:
         print(json.dumps(summary, indent=2))
-    else:
-        print(
-            f"Exported {summary['exported_runs']} experiment run(s) "
-            f"and {summary['exported_sweeps']} sweep(s) to {summary['vault_dir']}"
-        )
     return 0
 
 

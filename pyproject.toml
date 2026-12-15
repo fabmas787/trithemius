@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "trithemius"
+version = "1.0.0"
+description = "Offline GF(29) Liber Primus Cryptanalytic Workstation"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+trithemius = "workstation.cli.parser:main"
+
+[tool.setuptools]
+py-modules = ["trithemius"]
+
+[tool.setuptools.packages.find]
+include = ["workstation*", "ciphers*", "agents*", "scripts*"]

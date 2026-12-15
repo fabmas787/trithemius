@@ -50,6 +50,8 @@ TRITHEMIUS WORKSTATION — COMPLETE COMMAND REFERENCE MANUAL
 --- CORPUS MANAGEMENT --------------------------------------------------------
   /page                           Inspect and transcribe specific Liber Primus
                                   page from corpus
+  /corpus                         Unified corpus management (page inspect,
+                                  organize, split, normalize)
   /organize                       Deduplicate and classify corpus documents
                                   via Porta
 
@@ -67,6 +69,12 @@ TRITHEMIUS WORKSTATION — COMPLETE COMMAND REFERENCE MANUAL
   /crack                          Automated Liber Primus GF(29) Cryptanalytic
                                   Cascade Solver with Apple Silicon
                                   Acceleration
+  /algebraic                      Bounded Macaulay/XL algebraic solver over
+                                  GF(29) on JSON polynomial systems
+  /rsa-audit                      Bounded RSA/OpenPGP audit (Wiener, Fermat,
+                                  Pollard rho/p-1, Batch GCD)
+  /ecc-stream                     Bounded short-Weierstrass E(F_p) coordinate
+                                  keystream sweep
   /crack-batch                    CLI only: unattended sequential batch sweep
                                   across unsolved corpus pages
   /ledger, /attempts              Inspect recorded cryptanalytic attempts in
@@ -109,8 +117,10 @@ TRITHEMIUS WORKSTATION — COMPLETE COMMAND REFERENCE MANUAL
 
 --- TELEMETRY, BENCHMARKING & SYSTEM -----------------------------------------
   /status                         Display system telemetry and corpus metrics
-  /bench                          Run microsecond latency benchmark suite &
-                                  hotspot profiling
+  /bench                          Run microsecond latency benchmark suite,
+                                  profiling & power calibration
+  /export                         Export SQLite ledger experiment runs into
+                                  the Obsidian vault
   /clear                          Clear terminal screen buffer
   /help                           Display command manual or detailed help for
                                   a specific command

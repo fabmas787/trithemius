@@ -121,14 +121,22 @@ class TerminalWorkstation:
         offset: int = 0,
         f_skip: bool = False,
         skip_indices: Optional[Set[int]] = None,
+        preserve_separators: bool = True,
     ) -> TotientStreamResult:
-        return self.ciphers.run_totient_stream(mode, text, offset=offset, f_skip=f_skip, skip_indices=skip_indices)
+        return self.ciphers.run_totient_stream(
+            mode,
+            text,
+            offset=offset,
+            f_skip=f_skip,
+            skip_indices=skip_indices,
+            preserve_separators=preserve_separators,
+        )
 
     def run_totient(self, *args: Any, **kwargs: Any) -> TotientStreamResult:
         return self.ciphers.run_totient(*args, **kwargs)
 
-    def run_solve(self, target: str = "all") -> SolveResult:
-        return self.ciphers.run_solve(target)
+    def run_solve(self, target: str = "all", verbose: bool = False) -> SolveResult:
+        return self.ciphers.run_solve(target, verbose=verbose)
 
     def run_crack(
         self,
@@ -343,15 +351,51 @@ class TerminalWorkstation:
     def run_nist_f29(self, *args: Any, **kwargs: Any) -> NistF29Result:
         return self.ciphers.run_nist_f29(*args, **kwargs)
 
+    def run_algebraic(self, *args: Any, **kwargs: Any) -> CrackResult:
+        res = self.ciphers.run_algebraic(*args, **kwargs)
+        if isinstance(res, dict) and "calc_steps" in res:
+            self.last_calc_steps = res.get("calc_steps", [])
+        return res
+
+    def run_rsa_audit(self, *args: Any, **kwargs: Any) -> CrackResult:
+        res = self.ciphers.run_rsa_audit(*args, **kwargs)
+        if isinstance(res, dict) and "calc_steps" in res:
+            self.last_calc_steps = res.get("calc_steps", [])
+        return res
+
+    def run_ecc_stream(self, *args: Any, **kwargs: Any) -> CrackResult:
+        res = self.ciphers.run_ecc_stream(*args, **kwargs)
+        if isinstance(res, dict) and "calc_steps" in res:
+            self.last_calc_steps = res.get("calc_steps", [])
+        return res
+
     # -------------------------------------------------------------------------
     # Corpus & Document Operations (Delegated to CorpusService)
     # -------------------------------------------------------------------------
 
-    def run_organize(self) -> None:
-        return self.corpus.run_organize()
+    def run_organize(self, dedup_only: bool = False) -> dict:
+        return self.corpus.run_organize(dedup_only=dedup_only)
 
-    def run_page(self, page_num: str) -> None:
+    def run_page(self, page_num: str) -> dict:
         return self.corpus.run_page(page_num)
+
+    def run_corpus_split(self, dry_run: bool = False, force: bool = False) -> dict:
+        return self.corpus.run_corpus_split(dry_run=dry_run, force=force)
+
+    def run_corpus_normalize(self, input_file: str, output_file: Optional[str] = None) -> dict:
+        return self.corpus.run_corpus_normalize(input_file, output_file=output_file)
+
+    def run_corpus(self, action: str, target: Optional[str] = None, **kwargs: Any) -> dict:
+        act = (action or "").strip().lower()
+        if act == "page":
+            return self.run_page(target or "00")
+        if act == "organize":
+            return self.run_organize(dedup_only=bool(kwargs.get("dedup", False)))
+        if act == "split":
+            return self.run_corpus_split(dry_run=bool(kwargs.get("dry_run", False)), force=bool(kwargs.get("force", False)))
+        if act == "normalize":
+            return self.run_corpus_normalize(target or "", output_file=kwargs.get("output"))
+        raise ValueError(f"Unknown corpus action: {action!r}")
 
     # -------------------------------------------------------------------------
     # System, Hardware & Telemetry Operations (Delegated to SystemService)
@@ -374,9 +418,45 @@ class TerminalWorkstation:
         profile: bool = False,
         compare: str = None,
         save_baseline: str = None,
-    ) -> None:
+    ) -> dict:
         return self.system.run_bench(
             profile=profile,
             compare=compare,
             save_baseline=save_baseline,
+        )
+
+    def run_export(
+        self,
+        db_path: Optional[str] = None,
+        vault_dir: Optional[str] = None,
+        run_ids: Optional[list] = None,
+        method: Optional[str] = None,
+        outcome: Optional[str] = None,
+        since: Optional[str] = None,
+        include_sweeps: bool = False,
+    ) -> dict:
+        return self.system.run_export(
+            db_path=db_path,
+            vault_dir=vault_dir,
+            run_ids=run_ids,
+            method=method,
+            outcome=outcome,
+            since=since,
+            include_sweeps=include_sweeps,
+        )
+
+    def run_calibrate(
+        self,
+        families: Optional[list] = None,
+        lengths: Optional[list] = None,
+        trials: int = 50,
+        seed: int = 3301,
+        db_path: Optional[str] = None,
+    ) -> dict:
+        return self.system.run_calibrate(
+            families=families,
+            lengths=lengths,
+            trials=trials,
+            seed=seed,
+            db_path=db_path,
         )

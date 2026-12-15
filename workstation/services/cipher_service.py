@@ -421,6 +421,7 @@ class CipherService:
         offset: int = 0,
         f_skip: bool = False,
         skip_indices: Optional[Set[int]] = None,
+        preserve_separators: bool = True,
     ) -> TotientStreamResult:
         """Run Liber Primus Prime Totient Stream Cipher (phi(p_i) = p_i - 1 mod 29)."""
         payload, file_meta = self._resolve_cipher_input(text)
@@ -433,7 +434,7 @@ class CipherService:
             res_runes = prime_totient_stream_decode(
                 runes,
                 offset=offset,
-                preserve_separators=True,
+                preserve_separators=preserve_separators,
                 skip_indices=skip_indices,
                 f_skip=f_skip,
             )
@@ -441,14 +442,14 @@ class CipherService:
             res_runes, detected_skips = prime_totient_stream_encode(
                 runes,
                 offset=offset,
-                preserve_separators=True,
+                preserve_separators=preserve_separators,
                 skip_indices=skip_indices,
                 f_skip=f_skip,
             )
             if skip_indices is None and f_skip:
                 skip_indices = detected_skips
 
-        latin_res = decode_runes(res_runes)
+        latin_res = decode_runes(res_runes, preserve_punctuation=preserve_separators)
         ioc = rune_index_of_coincidence(res_runes)
         _, metrics = is_plausible_english(latin_res)
 
@@ -473,12 +474,12 @@ class CipherService:
         """Alias for run_totient_stream."""
         return self.run_totient_stream(*args, **kwargs)
 
-    def run_solve(self, target: str = "all") -> SolveResult:
+    def run_solve(self, target: str = "all", verbose: bool = False) -> SolveResult:
         """Solve and verify canonical Liber Primus solved pages from official wiki."""
         sp = _get_solved_pages()
         t = (target or "all").strip().lower()
         if t in ("all", "*", ""):
-            res = sp.verify_all_solved_pages()
+            res = sp.verify_all_solved_pages(verbose=verbose)
         else:
             res = sp.solve_page(target)
         return SolveResult(res)
@@ -726,6 +727,81 @@ class CipherService:
             diagnostic_status=diag_status,
             diagnostic_summary=summary,
             diag_id=diag_id,
+        )
+
+    def run_algebraic(
+        self,
+        target: str,
+        max_degree: int = 2,
+        max_monomials: int = 256,
+        timeout: Optional[float] = None,
+        seed: Optional[int] = None,
+        cancel_event: Optional[Any] = None,
+    ) -> CrackResult:
+        """Run bounded Macaulay/XL algebraic solver over GF(29)."""
+        return self._run_p3_diagnostic(
+            target=target,
+            algebraic=True,
+            rsa_audit=False,
+            ecc_stream=False,
+            max_degree=max_degree,
+            max_monomials=max_monomials,
+            max_steps=None,
+            ecc_prime=3301,
+            ecc_curve=None,
+            timeout=timeout,
+            seed=seed,
+            cancel_event=cancel_event,
+        )
+
+    def run_rsa_audit(
+        self,
+        target: str,
+        max_steps: Optional[int] = None,
+        timeout: Optional[float] = None,
+        seed: Optional[int] = None,
+        cancel_event: Optional[Any] = None,
+    ) -> CrackResult:
+        """Run bounded RSA/OpenPGP audit (Wiener, Fermat, Pollard rho/p-1, Batch GCD)."""
+        return self._run_p3_diagnostic(
+            target=target,
+            algebraic=False,
+            rsa_audit=True,
+            ecc_stream=False,
+            max_degree=2,
+            max_monomials=256,
+            max_steps=max_steps,
+            ecc_prime=3301,
+            ecc_curve=None,
+            timeout=timeout,
+            seed=seed,
+            cancel_event=cancel_event,
+        )
+
+    def run_ecc_stream(
+        self,
+        target: str,
+        ecc_prime: int = 3301,
+        ecc_curve: Optional[Tuple[int, int]] = None,
+        max_steps: Optional[int] = None,
+        timeout: Optional[float] = None,
+        seed: Optional[int] = None,
+        cancel_event: Optional[Any] = None,
+    ) -> CrackResult:
+        """Run bounded short-Weierstrass E(F_p) coordinate keystream sweep."""
+        return self._run_p3_diagnostic(
+            target=target,
+            algebraic=False,
+            rsa_audit=False,
+            ecc_stream=True,
+            max_degree=2,
+            max_monomials=256,
+            max_steps=max_steps,
+            ecc_prime=ecc_prime,
+            ecc_curve=ecc_curve,
+            timeout=timeout,
+            seed=seed,
+            cancel_event=cancel_event,
         )
 
     def run_triage(self, target: str) -> TriageResult:

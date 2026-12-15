@@ -62,6 +62,10 @@ if %ERRORLEVEL% neq 0 (
     pause
     exit /b 1
 )
+python -m pip install --no-deps --no-build-isolation -e . --quiet
+if %ERRORLEVEL% neq 0 (
+    echo   [!] Editable trithemius CLI install skipped; use python trithemius.py.
+)
 echo   All Python dependencies installed successfully.
 
 echo.

@@ -119,12 +119,19 @@ class TestCommandSpecParity(unittest.TestCase):
         self.assertEqual(vars(parsed), {**vars(canonical_args), "subcommand": "totient"})
 
     def test_documented_flags_match_cli(self) -> None:
+        import argparse
+
+        global_flags = {"-h", "--help", "--json", "--low-spec", "--no-metal", "--no-ane"}
         subparsers = next(action for action in self.parser._actions if action.dest == "subcommand")
         for spec in COMMAND_SPECS:
             if spec.name in subparsers.choices:
                 with self.subTest(command=spec.name):
-                    cli_flags = {flag for action in subparsers.choices[spec.name]._actions
-                                 for flag in action.option_strings} - {"-h", "--help"}
+                    cli_flags = {
+                        flag
+                        for action in subparsers.choices[spec.name]._actions
+                        if action.help is not argparse.SUPPRESS
+                        for flag in action.option_strings
+                    } - global_flags
                     self.assertEqual({flag for option in spec.options for flag in option.flags}, cli_flags)
 
     def test_status_json_dual_flag_positions(self):
@@ -327,11 +334,19 @@ class TestCommandSpecParity(unittest.TestCase):
         with redirect_stdout(buf):
             self.ws.print_help("crack")
         out = buf.getvalue()
-        self.assertIn("--deep", out)
-        self.assertIn("--compound", out)
-        self.assertIn("--crib-limit", out)
+        self.assertIn("--preset", out)
+        self.assertIn("--stage", out)
         self.assertIn("/key-sweep", out)
         self.assertIn("/running-key-scan", out)
+        self.assertIn("/algebraic", out)
+
+        buf_adv = io.StringIO()
+        with redirect_stdout(buf_adv):
+            self.ws.print_help("crack", include_advanced=True)
+        out_adv = buf_adv.getvalue()
+        self.assertIn("--crib-limit", out_adv)
+        self.assertIn("--glm", out_adv)
+        self.assertIn("--fdr", out_adv)
 
     def test_suggester_and_docs_match_command_specs(self):
         from workstation.ui.tui_dashboard import CommandSuggester

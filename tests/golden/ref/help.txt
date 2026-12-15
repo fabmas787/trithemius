@@ -1,13 +1,14 @@
 rc=0
 --stdout--
-usage: trithemius.py [-h] [--low-spec] [--json] [--tui | --no-tui]
-                     {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,crack-batch,triage,period,crib,opsec,layout,organize,page,bench,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace,hill,sbox,stego-dct,nist-f29,oracle}
+usage: trithemius.py [-h] [--low-spec] [--json] [--no-metal] [--no-ane]
+                     [--tui | --no-tui]
+                     {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,algebraic,rsa-audit,ecc-stream,crack-batch,triage,period,crib,opsec,layout,corpus,organize,page,bench,export,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace,hill,sbox,stego-dct,nist-f29,oracle}
                      ...
 
 Trithemius Liber Primus Cryptanalytic Workstation
 
 positional arguments:
-  {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,crack-batch,triage,period,crib,opsec,layout,organize,page,bench,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace,hill,sbox,stego-dct,nist-f29,oracle}
+  {help,gematria,atbash,vigenere,totient-stream,totient,solve,crack,algebraic,rsa-audit,ecc-stream,crack-batch,triage,period,crib,opsec,layout,corpus,organize,page,bench,export,status,running-key,running-key-scan,key-sweep,keysweep,lexicon,hardware,gpu,metal,ane,ledger,profile,explain,trace,hill,sbox,stego-dct,nist-f29,oracle}
                         Direct CLI subcommand
     help                Display command reference manual or command details
     gematria            Gematria Primus prime sum, totient, and Atbash
@@ -19,6 +20,11 @@ positional arguments:
                         1)
     solve               Solve and verify canonical Liber Primus solved pages
     crack               Liber Primus GF(29) Cryptanalytic Cascade Solver
+    algebraic           Bounded Macaulay/XL algebraic solver over GF(29)
+    rsa-audit           Bounded RSA/OpenPGP audit (Wiener, Fermat, Pollard,
+                        Batch GCD)
+    ecc-stream          Bounded short-Weierstrass E(F_p) coordinate keystream
+                        sweep
     crack-batch         Unattended sequential batch sweep across unsolved
                         corpus pages
     triage              Statistical triage & cipher classification
@@ -26,9 +32,14 @@ positional arguments:
     crib                Slide crib word for implied key analysis
     opsec               Inspect PGP 7A35090F signature and Shannon entropy
     layout              Layout side-channel mutual information analysis
+    corpus              Unified corpus management (page, organize, split,
+                        normalize)
     organize            Deduplicate and classify corpus via Porta
     page                Inspect specific Liber Primus page from corpus
-    bench               Run microsecond latency benchmark and profiling
+    bench               Run microsecond latency benchmark, profiling, or power
+                        calibration
+    export              Export SQLite experiment runs to Obsidian vault
+                        Markdown notes
     status              Display system telemetry and corpus health
     running-key         GF(29) running-key decryption against reference text
     running-key-scan    Scan canonical reference texts against target page
@@ -60,6 +71,9 @@ options:
   -h, --help            show this help message and exit
   --low-spec            Enable low-RAM/CPU profile
   --json                Format CLI output as machine-readable JSON
+  --no-metal            Force CPU execution instead of Apple Silicon Metal GPU
+                        shaders
+  --no-ane              Skip Apple Neural Engine (CoreML) semantic reranking
   --tui, --no-tui       Enable or disable interactive Textual TUI dashboard
 
 --stderr--

@@ -219,14 +219,11 @@ def process_master_file(dry_run: bool = False, overwrite: bool = False) -> Dict[
 
 
 def main():
+    from workstation.services.corpus_service import CorpusService
+
     dry_run = "--dry-run" in sys.argv
     overwrite = "--force" in sys.argv
-    print("=== Partitioning Liber Primus Master Transcript ===")
-    stats = process_master_file(dry_run=dry_run, overwrite=overwrite)
-    action = "Scanned" if dry_run else "Created"
-    print(f"[✓] {action} {stats['created_files']} page file(s) in corpus/")
-    print(f"[*] Total runic characters indexed: {stats['total_runes']}")
-    print(f"[*] Source chunks processed: {stats['total_chunks']}")
+    CorpusService().run_corpus_split(dry_run=dry_run, force=overwrite, quiet=False)
 
 
 if __name__ == "__main__":

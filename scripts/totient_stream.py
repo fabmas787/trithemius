@@ -112,6 +112,8 @@ def main():
         "output": sanitize_path_for_log(args.output) if args.output else None,
     }
 
+    from workstation.services.cipher_service import CipherService
+
     with record_experiment_run(
         entry_point="scripts/totient_stream.py",
         method="totient-stream-script",
@@ -141,43 +143,31 @@ def main():
                 except ValueError:
                     parser.error(f"invalid integer {tok!r} in --skip-indices")
 
-        has_runes = any(c in INDEX_BY_RUNE for c in raw_text)
-        input_runes = raw_text if has_runes else latin_to_rune(raw_text)
-
-        if is_dec:
-            result_runes = prime_totient_stream_decode(
-                input_runes,
+        svc_res = dict(
+            CipherService().run_totient_stream(
+                args.mode,
+                raw_text,
                 offset=args.offset,
-                preserve_separators=preserve,
-                skip_indices=skips,
                 f_skip=args.f_skip,
-            )
-        else:
-            result_runes, detected_skips = prime_totient_stream_encode(
-                input_runes,
-                offset=args.offset,
-                preserve_separators=preserve,
                 skip_indices=skips,
-                f_skip=args.f_skip,
+                preserve_separators=preserve,
             )
-            if skips is None and args.f_skip:
-                skips = detected_skips
-
-        latin_text = decode_runes(result_runes, preserve_punctuation=preserve)
-        ioc = rune_index_of_coincidence(result_runes)
-        passed, metrics = is_plausible_english(latin_text)
-
-        effective_skips = sorted(skips) if skips else ([56] if args.f_skip else None)
+        )
+        result_runes = svc_res["result_runes"]
+        latin_text = svc_res["decoded_latin"]
+        metrics = svc_res["metrics"]
+        passed = bool(metrics.get("passed", False))
+        rune_count = sum(1 for c in (raw_text if any(c in INDEX_BY_RUNE for c in raw_text) else latin_to_rune(raw_text)) if c in INDEX_BY_RUNE)
 
         data = {
-            "mode": "DECODE" if is_dec else "ENCODE",
-            "offset": args.offset,
-            "f_skip": args.f_skip,
-            "skip_indices": effective_skips,
-            "rune_count": sum(1 for c in input_runes if c in INDEX_BY_RUNE),
+            "mode": svc_res["mode"],
+            "offset": svc_res["offset"],
+            "f_skip": svc_res["f_skip"],
+            "skip_indices": svc_res["skip_indices"],
+            "rune_count": rune_count,
             "result_runes": result_runes,
             "latin_text": latin_text,
-            "ioc": round(ioc, 4),
+            "ioc": svc_res["ioc"],
             "metrics": metrics,
         }
 

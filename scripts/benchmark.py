@@ -302,6 +302,8 @@ def print_telemetry_table(results: Dict[str, Any], baseline_results: Optional[Di
 
 def main():
     import argparse
+    from workstation.services.system_service import SystemService
+
     parser = argparse.ArgumentParser(description="Trithemius Benchmarking & Profiling Harness")
     parser.add_argument("--profile", action="store_true", help="Run cProfile hotspot profiling")
     parser.add_argument("--save-baseline", type=str, default=None, help="Save run as tagged baseline name")
@@ -310,39 +312,14 @@ def main():
 
     if args.profile:
         print("[*] Running cProfile instrumentation pass...")
-        pstats_path = get_profile_pstats()
-        pstats_dir = os.path.dirname(pstats_path)
-        if pstats_dir:
-            os.makedirs(pstats_dir, exist_ok=True)
-        pr = cProfile.Profile()
-        pr.enable()
-        run_benchmark()
-        pr.disable()
-        pr.dump_stats(pstats_path)
-        print(f"[+] Saved cProfile stats to: {pstats_path}")
-        print("\n=== Top 20 Hotspots by Cumulative Time ===")
-        ps = pstats.Stats(pr).sort_stats(pstats.SortKey.CUMULATIVE)
-        ps.print_stats(20)
-        return
-
-    print("[*] Running microsecond-precision component benchmarks...")
-    results = run_benchmark()
-    save_history_entry(results)
-
-    baseline_data = None
-    baselines_path = get_baselines_file()
-    if args.compare:
-        baselines = load_baselines(baselines_file=baselines_path)
-        if args.compare in baselines:
-            baseline_data = baselines[args.compare]["results"]
-        else:
-            print(f"[!] Warning: baseline '{args.compare}' not found in {baselines_path}.")
-
-    print_telemetry_table(results, baseline_results=baseline_data, baseline_name=args.compare)
-
-    if args.save_baseline:
-        save_baseline(args.save_baseline, results, baselines_file=baselines_path)
-        print(f"[+] Saved baseline '{args.save_baseline}' to {baselines_path}")
+    else:
+        print("[*] Running microsecond-precision component benchmarks...")
+    SystemService().run_bench(
+        profile=args.profile,
+        compare=args.compare,
+        save_baseline=args.save_baseline,
+        quiet=False,
+    )
 
 
 if __name__ == "__main__":

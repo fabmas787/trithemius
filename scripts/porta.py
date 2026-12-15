@@ -344,11 +344,10 @@ def organize_corpus(
 
 
 if __name__ == "__main__":
+    from workstation.services.corpus_service import CorpusService
+
     parser = argparse.ArgumentParser(description="Trithemius Corpus Librarian")
     parser.add_argument("--dedup", action="store_true", help="Only run deduplication")
     args = parser.parse_args()
 
-    if args.dedup:
-        find_and_remove_duplicates(remove=True)
-    else:
-        organize_corpus(auto_rename=True)
+    CorpusService().run_organize(dedup_only=args.dedup, quiet=False)

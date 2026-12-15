@@ -38,7 +38,7 @@ Each core module is named after a historical cryptographer, philosopher, or scho
 > **100% Offline & Deterministic Pipeline**: Corpus indexing, cryptanalysis, hardware acceleration, and hypothesis tracking operate completely offline with zero external network dependencies, zero LLM runtime overhead, and deterministic reproducible outputs.
 
 ### Key Components
-1. **`trithemius.py` & `workstation/`** — Unified terminal cryptanalytic workstation featuring an interactive **Textual TUI Dashboard** (`--tui`), a readline **REPL**, direct **CLI subcommands**, unattended batch runner (`workstation/services/batch_crack_service.py`), and machine-readable **`--json`** output, with **32 canonical commands** in `workstation/commands.py`.
+1. **`trithemius.py`, `pyproject.toml` & `workstation/`** — Unified terminal cryptanalytic workstation (`./venv/bin/trithemius` CLI entrypoint or `python3 trithemius.py`) featuring an interactive **Textual TUI Dashboard** (`--tui`), a readline **REPL**, direct **CLI subcommands**, unattended batch runner (`workstation/services/batch_crack_service.py`), optional `trithemius.toml` runtime defaults, and machine-readable **`--json`** output, with **37 canonical commands** in `workstation/commands.py`.
 2. **`corpus/`** — Curated Liber Primus rune transcripts (`page_XX_runes.md`), solved page references (`page_XX_solved.md`), page metadata index (`pages_index.json`), and philosophical reference literature (`reference_texts/`).
 3. **`wordlists/`** — Deduplicated uppercase English wordlists (`00_sacred_lexicon.txt`, `01_english_dictionary.txt`, `02_english_ngrams_extra.txt`) totaling **1,248,755** words via `get_extended_dictionary()` for `/key-sweep` and T-table sweeps.
 4. **`scripts/split_master_transcript.py`** — Partitions the master Liber Primus runic transcription into standardized per-page rune files while preserving delimiters.
@@ -141,26 +141,30 @@ Trithemius operates as a high-performance **Terminal Workstation** with three in
 3. **Direct CLI & Headless JSON**: Execute any subcommand directly from the shell, optionally with `--json` for machine-readable output.
 
 ```bash
-python3 trithemius.py                # Launch TUI (or REPL if non-TTY / --no-tui)
-python3 trithemius.py --no-tui       # Launch classic text REPL
-python3 trithemius.py status --json  # Direct CLI with JSON output
+./venv/bin/trithemius                # Launch TUI (or REPL if non-TTY / --no-tui)
+./venv/bin/trithemius --no-tui       # Launch classic text REPL
+./venv/bin/trithemius status --json  # Direct CLI with JSON output (global flags work before or after subcommands)
 ```
 
-### Workstation Commands (32 Registered Commands)
+### Workstation Commands (37 Registered Commands)
 
-- **Corpus Navigation**:
+- **Corpus Navigation & Maintenance**:
+  - `/corpus <page|organize|split|normalize>`: Unified corpus namespace (`/corpus page 56`, `/corpus organize [--dedup]`, `/corpus split [--dry-run] [--force]`, `/corpus normalize <input> [-o FILE]`).
   - `/page <page_num>`: Inspect metadata, raw Futhorc runes, and English transcription preview for a page (e.g. `/page 56`, `/page 00`, `/page 73`).
-  - `/organize`: Deduplicate and classify corpus files via Porta.
+  - `/organize [--dedup]`: Deduplicate and classify corpus files via Porta.
 
 - **Gematria & Classical Ciphers**:
   - `/gematria <runes_or_latin>`: Bidirectional Latin/Futhorc transliteration, sacred prime sum (2..109), primality test, prime factorization, Euler totient $\phi(n)$, and Atbash reflection.
   - `/atbash <target> [--shift N]`: Atbash reflection in $\mathbb{F}_{29}$ with optional Caesar shift (e.g. `/atbash 00`, `/atbash 06 --shift 3` for Koan 1).
   - `/vigenere <enc|dec> <target> <key> [--f-skip] [--skip-indices ...]`: Modulo-29 (Futhorc) or Modulo-26 (Latin) Vigenère cipher with cleartext Fehu keystream pauses (`--f-skip`) and Al-Kindi statistical verification.
-  - `/totient-stream` (alias `/totient`) `<enc|dec> <target> [--offset N] [--f-skip] [--skip-indices ...]`: Prime Totient Stream Cipher ($\phi(p_k) = p_k - 1 \pmod{29}$) with offset and Fehu pause support (e.g. `/totient-stream dec 71 --f-skip`).
-  - `/solve [page_id|all]`: Execute and verify all 9 canonical solved Liber Primus pages (e.g. `/solve welcome`, `/solve 71`, `/solve all`).
+  - `/totient-stream` (alias `/totient`) `<enc|dec> <target> [--offset N] [--f-skip] [--skip-indices ...] [--no-separators] [-o FILE] [-q] [--no-log]`: Prime Totient Stream Cipher ($\phi(p_k) = p_k - 1 \pmod{29}$) with offset and Fehu pause support (e.g. `/totient-stream dec 71 --f-skip`).
+  - `/solve [page_id|all] [--verbose] [--no-log]`: Execute and verify all 9 canonical solved Liber Primus pages (e.g. `/solve welcome`, `/solve 71`, `/solve all`).
 
 - **Advanced Cryptanalysis & Statistical Rigor**:
-  - `/crack <target> [--auto] [--timeout SEC] [--deep] [--compound] [--randomize] [--rotations] [--f-skip] [--extended-dict] [--force-retest-cribs] [--unaligned-cribs] [--anti-repeat] [--hill-dim N] [--sbox] [--route-2d] [--crib-limit N] [--top-k N] [--seed N] [--no-metal] [--no-ane] [--zlead] [--betting-mc] [--glm] [--fdr] [--json]`: 10-stage $\text{GF}(29)$ cascade solver with optional 4-tier adaptive escalation (`--auto`) and isolated `spawn` timeout enforcement (`--timeout`), dual-reading Futhorc wiki orthography (`plaintext_latin_wiki`), Donation e-LOND sequential FDR (`--fdr`), and 4-gram GLM scoring (`--glm`).
+  - `/crack <target> [--preset auto|fast|standard|deep|exhaustive] [--stage STAGE,...] [--timeout SEC] [--top-k N] [--seed N] [--interrupter-mode MODE]`: 10-stage $\text{GF}(29)$ cascade solver with presets (`auto` runs 4-tier adaptive escalation), composable `--stage` overrides (`deep`, `compound`, `f-skip`, `rotations`, `anti-repeat`, `route-2d`, `sbox`, `extended-dict`, `randomize`, `hill:2|3|4`), dual-reading Futhorc wiki orthography (`plaintext_latin_wiki`), and advanced statistical/crib tuning flags (`/help crack --advanced`). Global hardware/output flags (`--no-metal`, `--no-ane`, `--low-spec`, `--json`) apply across commands.
+  - `/algebraic <target> [--max-degree N] [--max-monomials N] [--timeout SEC] [--seed N]`: Bounded Macaulay/XL algebraic solver over $\text{GF}(29)$ on JSON polynomial systems.
+  - `/rsa-audit <target> [--max-steps N] [--timeout SEC] [--seed N]`: Bounded RSA/OpenPGP audit (Wiener, Fermat, Pollard $\rho$/$p-1$, Batch GCD).
+  - `/ecc-stream <target> [--ecc-prime P] [--ecc-curve A,B] [--max-steps N] [--timeout SEC] [--seed N]`: Bounded short-Weierstrass $E(\mathbb{F}_p)$ coordinate keystream sweep.
   - `crack-batch [--timeout SEC] [--pages SPEC] [--dry-run] [--max-pages N] [--resume] [--batch-id ID] [--retry-timed-out] [--export-report] [--seed N] [--no-metal] [--no-ane] [--json]` (CLI only): Unattended sequential batch sweep across unsolved `corpus/page_XX_runes.md` files with per-page `spawn` timeout isolation, crash-safe SQLite checkpointing, Benjamini-Hochberg cross-page FDR reconciliation, and atomic JSON/Markdown reports in `reports/`.
   - `/key-sweep` (alias `/keysweep`) `<target> [--wordlist FILE] [--mode sub|add|beaufort] [--period N] [--f-skip] [--rotations] [--variants] [--top-k N] [--force] [--no-metal]`: Batch-test large wordlists or the full **1,248,755-word** extended dictionary using Metal GPU acceleration and compressed `TestedKeySet` deduplication in `vectordb/ledger.sqlite3`.
   - `/triage <target>`: Statistical triage classifying cipher family (unigram IC, normalized $\kappa = 29 \cdot \text{IC}$, bigram IC, conditional entropy).
@@ -181,7 +185,7 @@ python3 trithemius.py status --json  # Direct CLI with JSON output
   - `/ledger [page_id_or_word]`: Inspect persistent SQLite attempt records, deduplication counts, and substring hypothesis matches.
   - `/hardware` (aliases `/gpu`, `/metal`, `/ane`): Query and benchmark Apple Silicon Metal GPU throughput (M keys/sec) and Apple Neural Engine status.
   - `/explain` (alias `/trace`): Inspect step-by-step mathematical calculation events and formulas from the last solver run.
-  - `/profile [standard|low-spec]`, `/status`, `/bench [--profile] [--compare BASELINE] [--save-baseline NAME]`, `/clear`, `/help [command]`, `/exit` (`/quit`): Hardware memory profile, offline telemetry, microsecond benchmarking, manual, and session control.
+  - `/profile [standard|low-spec]`, `/status`, `/bench [--profile] [--compare BASELINE] [--save-baseline NAME] | /bench calibrate [options]`, `/export [options]`, `/clear`, `/help [command] [--advanced]`, `/exit` (`/quit`): Hardware memory profile, offline telemetry, microsecond benchmarking & power calibration, Obsidian vault export, manual, and session control.
 
 ---
 
@@ -295,7 +299,7 @@ Root entrypoint (`trithemius.py`) acts as a lightweight, lazy-loading CLI/REPL/T
 
 - **Canonical 29-Rune GF(29) Alphabet**: `ciphers/agrippa.py` (`RUNE_TABLE`, indices `0..28`, primes `2..109`) is the single source of truth; keys are converted to rune shift indices before periodic indexing or rotation rather than slicing Latin strings (which splits digraphs `TH`, `ING`, `EO`, `OE`, `AE`, `IA`, `IO`, `EA`).
 - **Orthography Separation**: `agrippa.decode_runes` emits canonical transliteration; `FUTHORC_VARIANT_MAP` is applied only at presentation (`to_wiki_reading`) and statistical scoring (`al_kindi._wiki_reading`), never in the cipher/index layer.
-- **Single Validation Source of Truth**: `workstation/commands.py` (`COMMAND_SPECS`, `validate_crack_auto_conflicts`, `validate_crack_p3_options`) governs CLI (`workstation/cli/parser.py`), REPL (`workstation/ui/repl.py`), and Textual TUI (`workstation/ui/tui_dashboard.py`); invalid, conflicting, or unknown flags are rejected explicitly while preserving `< 50 ms` CLI cold start via lazy P3/Rust loading.
+- **Single Validation Source of Truth**: `workstation/commands.py` (`COMMAND_SPECS`, `CRACK_PRESETS`, `VALID_CRACK_STAGES`, `resolve_crack_preset_and_stages()`, `validate_crack_auto_conflicts`, `validate_crack_p3_options`) governs CLI (`workstation/cli/parser.py`), REPL (`workstation/ui/repl.py`), and Textual TUI (`workstation/ui/tui_dashboard.py`); invalid, conflicting, or unknown flags are rejected explicitly while preserving `< 50 ms` CLI cold start via lazy P3/Rust loading.
 - **Normalized Ledger & Dynamic Paths**: `agents/ledger.py:canonical_page()` normalizes all page identifiers before indexing or checkpointing; `TRITHEMIUS_LEDGER_DB` and `TRITHEMIUS_BENCH_DIR` resolve dynamically via getter helpers while honoring direct module-attribute monkeypatches.
 - **Pure-Python / NumPy Fallbacks**: Native C99 (`ciphers/native_engine.c`), Metal (`ciphers/metal_engine.m`), CoreML (`ciphers/ane_engine.py`), and Rust (`trithemius_rs/`) backends degrade transparently to pure-Python/NumPy CPU paths when disabled or unavailable.
 

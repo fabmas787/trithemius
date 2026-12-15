@@ -64,27 +64,20 @@ def normalize_text(text: str) -> Tuple[str, Dict]:
 
 
 def main():
+    from workstation.services.corpus_service import CorpusService
+
     parser = argparse.ArgumentParser(description="Normalize Liber Primus text and runes.")
     parser.add_argument("input_file", help="Path to input text file")
     parser.add_argument("-o", "--output", help="Optional path to output file (default stdout)")
     args = parser.parse_args()
 
-    if not os.path.exists(args.input_file):
+    try:
+        res = CorpusService().run_corpus_normalize(args.input_file, output_file=args.output, quiet=False)
+    except FileNotFoundError:
         print(f"[!] File not found: {args.input_file}")
         sys.exit(1)
 
-    with open(args.input_file, "r", encoding="utf-8", errors="ignore") as f:
-        content = f.read()
-
-    cleaned, stats = normalize_text(content)
-
-    if args.output:
-        with open(args.output, "w", encoding="utf-8") as f:
-            f.write(cleaned)
-        print(f"[+] Written normalized text to {args.output}")
-    else:
-        print(cleaned)
-
+    stats = res["stats"]
     print(f"\n[Statistics: {stats['rune_count']} runes, Gematria Sum: {stats['gematria_prime_sum']}]", file=sys.stderr)
 
 

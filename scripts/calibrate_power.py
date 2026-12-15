@@ -202,6 +202,8 @@ def calibrate_power(
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    from workstation.services.system_service import SystemService
+
     parser = argparse.ArgumentParser(description="Calibrate empirical cipher detector power (Plant-and-Recover).")
     parser.add_argument(
         "--families",
@@ -223,21 +225,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     families = [f.strip() for f in args.families.split(",") if f.strip()]
     lengths = [int(x.strip()) for x in args.lengths.split(",") if x.strip()]
-    reports = calibrate_power(
+    res = SystemService().run_calibrate(
         families=families,
         lengths=lengths,
         trials=args.trials,
         seed=args.seed,
         db_path=args.db_path,
+        quiet=args.json,
     )
     if args.json:
-        print(json.dumps({"reports": reports}, indent=2, sort_keys=True))
-    else:
-        for r in reports:
-            print(
-                f"{r['detector_id']:<28} N={r['n_symbols']:<4} trials={r['trials']:<3} "
-                f"power={r['power']:.4f} unicity={r['unicity_status']}"
-            )
+        print(json.dumps(res, indent=2, sort_keys=True))
     return 0
 
 

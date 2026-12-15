@@ -161,3 +161,66 @@ class SystemService:
                 "baseline_found": baseline_data is not None if compare else None,
                 "save_baseline": save_baseline,
             }
+
+    def run_export(
+        self,
+        db_path: Optional[str] = None,
+        vault_dir: Optional[str] = None,
+        run_ids: Optional[list] = None,
+        method: Optional[str] = None,
+        outcome: Optional[str] = None,
+        since: Optional[str] = None,
+        include_sweeps: bool = False,
+        quiet: Optional[bool] = None,
+    ) -> dict:
+        """Export SQLite experiment runs to Obsidian vault Markdown notes."""
+        from agents.experiment_journal import export_experiments_to_vault
+
+        if quiet is None:
+            quiet = self._is_json_ui()
+        summary = export_experiments_to_vault(
+            db_path=db_path,
+            vault_dir=vault_dir,
+            run_ids=run_ids,
+            method=method,
+            outcome=outcome,
+            since=since,
+            include_sweeps=include_sweeps,
+        )
+        if not quiet:
+            print(
+                f"Exported {summary['exported_runs']} experiment run(s) "
+                f"and {summary['exported_sweeps']} sweep(s) to {summary['vault_dir']}"
+            )
+        return summary
+
+    def run_calibrate(
+        self,
+        families: Optional[list] = None,
+        lengths: Optional[list] = None,
+        trials: int = 50,
+        seed: int = 3301,
+        db_path: Optional[str] = None,
+        quiet: Optional[bool] = None,
+    ) -> dict:
+        """Calibrate empirical cipher detector power (Plant-and-Recover)."""
+        import scripts.calibrate_power as cal_mod
+
+        if quiet is None:
+            quiet = self._is_json_ui()
+        eff_families = families if families is not None else ["vigenere_periodic", "affine_z29"]
+        eff_lengths = lengths if lengths is not None else [200, 400]
+        reports = cal_mod.calibrate_power(
+            families=eff_families,
+            lengths=eff_lengths,
+            trials=trials,
+            seed=seed,
+            db_path=db_path,
+        )
+        if not quiet:
+            for r in reports:
+                print(
+                    f"{r['detector_id']:<28} N={r['n_symbols']:<4} trials={r['trials']:<3} "
+                    f"power={r['power']:.4f} unicity={r['unicity_status']}"
+                )
+        return {"reports": reports}

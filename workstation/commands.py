@@ -146,6 +146,179 @@ def validate_crack_p3_options(options: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+CRACK_PRESETS: Dict[str, Dict[str, Any]] = {
+    "auto": {"auto": True},
+    "fast": {"crib_limit": 200, "deep": False},
+    "standard": {"deep": False},
+    "deep": {
+        "deep": True,
+        "f_skip": True,
+        "include_rotations": True,
+        "use_glm": True,
+    },
+    "exhaustive": {
+        "deep": True,
+        "compound": True,
+        "f_skip": True,
+        "include_rotations": True,
+        "extended_dict": True,
+        "anti_repeat": True,
+        "route_2d": True,
+        "use_glm": True,
+        "use_donation_fdr": True,
+    },
+}
+
+VALID_CRACK_STAGES = frozenset({
+    "deep",
+    "compound",
+    "f-skip",
+    "rotations",
+    "anti-repeat",
+    "route-2d",
+    "sbox",
+    "extended-dict",
+    "randomize",
+    "hill:2",
+    "hill:3",
+    "hill:4",
+})
+
+_STAGE_TO_KWARG: Dict[str, Tuple[str, Any]] = {
+    "deep": ("deep", True),
+    "compound": ("compound", True),
+    "f-skip": ("f_skip", True),
+    "rotations": ("include_rotations", True),
+    "anti-repeat": ("anti_repeat", True),
+    "route-2d": ("route_2d", True),
+    "sbox": ("sbox", True),
+    "extended-dict": ("extended_dict", True),
+    "randomize": ("randomize", True),
+    "hill:2": ("hill_dim", 2),
+    "hill:3": ("hill_dim", 3),
+    "hill:4": ("hill_dim", 4),
+}
+
+
+def resolve_crack_preset_and_stages(
+    preset: Optional[str],
+    stages: Optional[List[str]] = None,
+    overrides: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """
+    Resolve --preset and --stage tokens into normalized run_crack kwargs.
+    Rejects unknown presets, invalid/empty stage tokens, conflicting hill dims,
+    and --preset auto combined with --stage or tier-controlled flags.
+    """
+    eff_preset: Optional[str] = None
+    if preset is not None:
+        eff_preset = str(preset).strip().lower()
+        if eff_preset not in CRACK_PRESETS:
+            valid = ", ".join(sorted(CRACK_PRESETS.keys()))
+            return None, f"invalid --preset {preset!r}; expected one of: {valid}"
+
+    parsed_stages: List[str] = []
+    if stages:
+        for raw_entry in stages:
+            if raw_entry is None:
+                continue
+            tokens = [tok.strip().lower() for tok in str(raw_entry).split(",")]
+            if not tokens or any(tok == "" for tok in tokens):
+                return None, f"invalid --stage value {raw_entry!r} (empty stage token)"
+            for tok in tokens:
+                if tok not in VALID_CRACK_STAGES:
+                    valid_st = ", ".join(sorted(VALID_CRACK_STAGES))
+                    return None, f"unknown --stage {tok!r}; valid stages: {valid_st}"
+                parsed_stages.append(tok)
+
+    if eff_preset == "auto" and parsed_stages:
+        return None, "--preset auto cannot be combined with --stage"
+
+    resolved: Dict[str, Any] = {}
+    if eff_preset is not None:
+        resolved.update(CRACK_PRESETS[eff_preset])
+
+    seen_hill_dim: Optional[int] = None
+    for tok in parsed_stages:
+        kw_name, kw_val = _STAGE_TO_KWARG[tok]
+        if kw_name == "hill_dim":
+            if seen_hill_dim is not None and seen_hill_dim != kw_val:
+                return None, f"conflicting hill dimensions in --stage: hill:{seen_hill_dim} and hill:{kw_val}"
+            seen_hill_dim = int(kw_val)
+        resolved[kw_name] = kw_val
+
+    if overrides:
+        for k, v in overrides.items():
+            if v is not None:
+                resolved[k] = v
+
+    if eff_preset == "auto" or resolved.get("auto"):
+        conflict_err = validate_crack_auto_conflicts(True, resolved)
+        if conflict_err:
+            if eff_preset == "auto":
+                conflict_err = conflict_err.replace("--auto", "--preset auto", 1)
+            return None, conflict_err
+
+    return resolved, None
+
+
+def _validate_p3_timeout(timeout: Any, tool_flag: str) -> Optional[str]:
+    if timeout is None:
+        return None
+    try:
+        t_val = float(timeout)
+    except (TypeError, ValueError):
+        return f"--timeout must be a number in (0, 60], got {timeout!r}"
+    if not (0.0 < t_val <= 60.0):
+        return f"--timeout with {tool_flag} must be in (0, 60.0] seconds, got {t_val}"
+    return None
+
+
+def validate_algebraic_options(options: Dict[str, Any]) -> Optional[str]:
+    """Validate option bounds for the algebraic subcommand."""
+    max_degree = options.get("max_degree")
+    if max_degree is not None:
+        if isinstance(max_degree, bool) or not isinstance(max_degree, int) or not (1 <= max_degree <= 4):
+            return f"--max-degree must be between 1 and 4, got {max_degree!r}"
+    max_monomials = options.get("max_monomials")
+    if max_monomials is not None:
+        if isinstance(max_monomials, bool) or not isinstance(max_monomials, int) or not (1 <= max_monomials <= 1024):
+            return f"--max-monomials must be between 1 and 1024, got {max_monomials!r}"
+    return _validate_p3_timeout(options.get("timeout"), "algebraic")
+
+
+def validate_rsa_audit_options(options: Dict[str, Any]) -> Optional[str]:
+    """Validate option bounds for the rsa-audit subcommand."""
+    max_steps = options.get("max_steps")
+    if max_steps is not None:
+        if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not (1 <= max_steps <= 500_000):
+            return f"--max-steps must be between 1 and 500000, got {max_steps!r}"
+    return _validate_p3_timeout(options.get("timeout"), "rsa-audit")
+
+
+def validate_ecc_stream_options(options: Dict[str, Any]) -> Optional[str]:
+    """Validate option bounds for the ecc-stream subcommand."""
+    max_steps = options.get("max_steps")
+    if max_steps is not None:
+        if isinstance(max_steps, bool) or not isinstance(max_steps, int) or not (1 <= max_steps <= 100_000):
+            return f"--max-steps must be between 1 and 100000, got {max_steps!r}"
+    ecc_prime = options.get("ecc_prime")
+    if ecc_prime is not None:
+        if isinstance(ecc_prime, bool) or not isinstance(ecc_prime, int) or ecc_prime <= 2 or ecc_prime.bit_length() > 64:
+            return f"--ecc-prime must be a prime > 2 and <= 64 bits, got {ecc_prime!r}"
+        from ciphers.ecc_stream import is_probable_prime_bpsw
+
+        if not is_probable_prime_bpsw(ecc_prime):
+            return f"--ecc-prime {ecc_prime} is not prime"
+    ecc_curve = options.get("ecc_curve")
+    if ecc_curve is not None:
+        try:
+            parse_ecc_curve_spec(ecc_curve)
+        except ValueError as exc:
+            return str(exc)
+    return _validate_p3_timeout(options.get("timeout"), "ecc-stream")
+
+
 def validate_crack_auto_conflicts(auto: bool, options: Dict[str, Any]) -> Optional[str]:
     """Return an error message if --auto is combined with any tier-controlled solver flag."""
     if not auto:
@@ -178,6 +351,7 @@ class Option:
     default: Any = None
     choices: Tuple[str, ...] = ()
     help: str = ""
+    advanced: bool = False
 
 
 @dataclass(frozen=True)
@@ -207,15 +381,27 @@ COMMAND_SPECS = (
         handler='run_page',
     ),
     CommandSpec(
+        name='corpus',
+        aliases=(),
+        syntax='/corpus <page|organize|split|normalize> [args]',
+        summary='Unified corpus management (page inspect, organize, split, normalize)',
+        description='Unified namespace for Liber Primus corpus operations:\n- page <num>: Inspect a corpus page\n- organize [--dedup]: Classify and deduplicate corpus files via Porta\n- split [--dry-run] [--force]: Partition master transcription into page_XX_runes.md files\n- normalize <input_file> [-o FILE]: Clean Futhorc punctuation and OCR artifacts',
+        category='CORPUS MANAGEMENT',
+        args=(Arg(name='action', kind='choice', choices=('page', 'organize', 'split', 'normalize'), optional=False, default=None, help='Corpus action (page, organize, split, normalize)'),),
+        options=(),
+        examples=('/corpus page 56', '/corpus organize --dedup', '/corpus split --dry-run', '/corpus normalize raw.txt -o clean.txt'),
+        handler='run_corpus',
+    ),
+    CommandSpec(
         name='organize',
         aliases=(),
-        syntax='/organize',
+        syntax='/organize [--dedup]',
         summary='Deduplicate and classify corpus documents via Porta',
         description='Corpus curation engine (Porta). Computes SHA-256 digests and normalized rune\nsignatures across all corpus files. Moves duplicates into corpus/_duplicates/\nand generates structured classification metadata.',
         category='CORPUS MANAGEMENT',
         args=(),
-        options=(),
-        examples=('/organize',),
+        options=(Option(flags=('--dedup',), action='store_true', help='Only run duplicate detection and removal'),),
+        examples=('/organize', '/organize --dedup'),
         handler='run_organize',
     ),
     CommandSpec(
@@ -264,7 +450,7 @@ COMMAND_SPECS = (
     CommandSpec(
         name='totient-stream',
         aliases=('totient',),
-        syntax='/totient-stream <enc|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...]',
+        syntax='/totient-stream <enc|dec> <text_filepath_or_page> [--offset N] [--f-skip] [--skip-indices ...] [--no-separators] [-o FILE] [-q] [--no-log]',
         summary='Liber Primus Prime Totient Stream Cipher (phi(p_i) = p_i - 1 mod 29)',
         description="Executes the canonical Liber Primus stream cipher based on Euler totients of prime numbers:\n    decimal[i] = (decimal[i] - (primes[i + offset] - 1)) mod 29\nwhere primes[k] is the k-th prime (2, 3, 5, 7, 11, ...). Supports cleartext Fehu (F) skips\n(as on Page 56.jpg / 73.jpg 'An end', where index 56 has an unencrypted Fehu pausing the prime pointer).",
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
@@ -276,6 +462,10 @@ COMMAND_SPECS = (
             Option(flags=('--offset',), type=int, default=0, help='Starting prime offset (default: 0; REPL also accepts -o)'),
             Option(flags=('--f-skip',), action='store_true', type=str, default=None, choices=(), help='Enable cleartext Fehu keystream pause'),
             Option(flags=('--skip-indices',), action='store', type=str, default=None, choices=(), help='Comma-separated explicit skip indices'),
+            Option(flags=('--no-separators',), action='store_true', help='Strip Futhorc word separators from output'),
+            Option(flags=('--output', '-o'), action='store', type=str, default=None, help='Write result text (or JSON with --json) to file'),
+            Option(flags=('--quiet', '-q'), action='store_true', help='Print only the decoded/encoded output text'),
+            Option(flags=('--no-log',), action='store_true', help='Disable experiment journal logging'),
         ),
         examples=('/totient-stream dec 71 --f-skip', '/totient-stream dec 56 --f-skip', '/totient-stream enc "AN END WITHIN THE DEEP WEB" --f-skip'),
         handler='run_totient_stream',
@@ -283,19 +473,22 @@ COMMAND_SPECS = (
     CommandSpec(
         name='solve',
         aliases=(),
-        syntax='/solve [page_id|all]',
+        syntax='/solve [page_id|all] [--verbose] [--no-log]',
         summary='Solve and verify canonical Liber Primus solved pages from official wiki',
         description='Executes and validates the exact canonical cryptographic methods documented on the\nUncovering Cicada wiki for all 9 solved Liber Primus pages:\n1. Page 00: Atbash in F_29\n2. Welcome (01-02): Vigenère DIVINITY with cleartext F-skips\n3. Some wisdom (03): Direct Gematria transliteration\n4. Koan 1 (04-07): Atbash + Caesar (+3) in F_29\n5. The loss of divinity (08-11): Direct Gematria transliteration\n6. Koan 2 (12-13): Vigenère FIRFUMFERENFE with cleartext F-skips\n7. An instruction (14): Direct Gematria transliteration\n8. An end (71 / 56.jpg): Prime Totient Stream Cipher with Fehu skip\n9. Parable (72 / 57.jpg): Direct Gematria transliteration',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
         args=(Arg(name='target', kind='token', choices=(), optional=True, default='all', help='Target page or all'),),
-        options=(),
+        options=(
+            Option(flags=('--verbose', '-v'), action='store_true', help='Print verbose step-by-step verification telemetry'),
+            Option(flags=('--no-log',), action='store_true', help='Disable experiment journal logging'),
+        ),
         examples=('/solve', '/solve all', '/solve 00', '/solve welcome', '/solve koan1', '/solve 71'),
         handler='run_solve',
     ),
     CommandSpec(
         name='crack',
         aliases=(),
-        syntax='/crack <text_filepath_or_page> [options]',
+        syntax='/crack <text_filepath_or_page> [--preset fast|standard|deep|exhaustive|auto] [--stage STAGE,...] [options]',
         summary='Automated Liber Primus GF(29) Cryptanalytic Cascade Solver with Apple Silicon Acceleration',
         description=(
             'Executes the full 10-stage end-to-end cryptanalytic taxonomy pipeline:\n'
@@ -303,57 +496,91 @@ COMMAND_SPECS = (
             '2. Period Detection: Kasiski weighted GCD, difference periodogram comb, and column IoC.\n'
             '3. Periodic Solvers: Separable T-table coordinate optimization, MIC gauge scan, and coupled hill climbing.\n'
             '4. Dictionary Attack: O(m) candidate keyword evaluation using precomputed T-tables.\n'
-            '5. Metal GPU Compound Sweeps: Evaluates all W^2 multi-word compound phrases on Metal shaders.\n'
+            '5. Metal GPU Compound Sweeps (--stage compound): Evaluates W^2 multi-word compound phrases on Metal shaders.\n'
             '6. Deterministic Streams: Totients phi(p), primes, Fibonacci, and natural counters with Fehu skip.\n'
             '7. Crib Dragging: Implied key linear complexity (Berlekamp-Massey) and stream hash bank matching.\n'
             '8. Apple Neural Engine Reranking: Cosine semantic naturalness scoring on CoreML ANE.\n'
-            '9. Deep Mode (--deep): 812-space affine transforms, autokey, and cross-page running-key correlation.\n'
+            '9. Deep Mode (--preset deep / --stage deep): 812-space affine transforms, autokey, and cross-page running-key correlation.\n'
             '10. Verification & Ledger: Monte Carlo surrogate shuffle test and persistent SQLite logging.\n\n'
+            'Presets (--preset): fast, standard (default), deep, exhaustive, auto.\n'
+            'Stages (--stage): deep, compound, f-skip, rotations, anti-repeat, route-2d, sbox, extended-dict, randomize, hill:2|3|4.\n\n'
             'Note: the dual-reading rune ᛡ decodes canonically as IA (e.g. INSTRUCTIAN); candidates whose\n'
             'Latin differs additionally show a Wiki Orthography line reading ᛡ as IO (e.g. INSTRUCTION).\n'
             'Use --json to read the plaintext_latin_wiki field directly.\n\n'
             'Tip: For million-key wordlist/dictionary sweeps or multi-book running-key scans with compressed\n'
-            'TestedKeySet deduplication (skipping already-tested keys), use /key-sweep or /running-key-scan.'
+            'TestedKeySet deduplication (skipping already-tested keys), use /key-sweep or /running-key-scan.\n'
+            'For bounded algebraic, RSA, or ECC diagnostics, use /algebraic, /rsa-audit, or /ecc-stream.'
         ),
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
         args=(Arg(name='target', kind='token', choices=(), optional=False, default=None, help='Runes, filepath, or corpus page'),),
         options=(
-            Option(flags=('--deep',), action='store_true', type=str, default=None, choices=(), help='Enable slow exhaustive stages: 812 affine transforms, autokey, cross-page running keys, and Metal compound sweeps'),
-            Option(flags=('--compound',), action='store_true', type=str, default=None, choices=(), help='Sweep all W^2 two-word compound keys (w1+w2) on Metal GPU without enabling the full --deep suite'),
-            Option(flags=('--randomize', '--random'), action='store_true', type=str, default=None, choices=(), help='Shuffle and sample from the full corpus lexicon instead of only top-ranked curated words'),
-            Option(flags=('--rotations',), action='store_true', type=str, default=None, choices=(), help='Test every cyclic phase rotation of each dictionary keyword (for mid-key / shifted alignments)'),
-            Option(flags=('--f-skip',), action='store_true', type=str, default=None, choices=(), help='Enable cleartext Fehu (F) keystream pause sweeps in Vigenère and stream stages'),
-            Option(flags=('--extended-dict',), action='store_true', type=str, default=None, choices=(), help='Score the 1.25M-word extended dictionary in T-table sweeps'),
-            Option(flags=('--force-retest-cribs',), action='store_true', type=str, default=None, choices=(), help='Ignore prior ledger exclusions and re-test cribs'),
-            Option(flags=('--unaligned-cribs',), action='store_true', type=str, default=None, choices=(), help='Disable word-boundary alignment in crib dragging'),
-            Option(flags=('--anti-repeat',), action='store_true', type=str, default=None, choices=(), help='Enable anti-repeat skip-aware beam and FST sweeps'),
-            Option(flags=('--hill-dim',), action='store', type=int, default=0, choices=(), help='Enable ciphertext-only Hill/Affine Hill F_29 sweep for dimension d in {2,3,4}'),
-            Option(flags=('--sbox',), action='store_true', type=str, default=None, choices=(), help='Enable disjoint non-linear F_29 S-Box sweep (31,668 maps)'),
-            Option(flags=('--route-2d',), action='store_true', type=str, default=None, choices=(), help='Enable 2D and Largo split route transposition sweeps'),
-            Option(flags=('--crib-limit',), action='store', type=int, default=None, choices=(), help='Cap the number of crib words dragged across the ciphertext in Stage 7 (lower = faster triage)'),
+            Option(flags=('--preset',), action='store', type=str, default=None, choices=('auto', 'fast', 'standard', 'deep', 'exhaustive'), help='Solver preset (auto, fast, standard, deep, exhaustive)'),
+            Option(flags=('--stage',), action='append', type=str, default=None, choices=(), help='Enable specific solver stage(s) (repeatable or comma-separated)'),
+            Option(flags=('--timeout',), action='store', type=float, default=None, choices=(), help='Hard per-page wall-clock timeout in seconds (spawns isolated worker)'),
             Option(flags=('--top-k',), action='store', type=int, default=5, choices=(), help='Number of highest-scoring candidate decryptions to validate and display (default: 5)'),
             Option(flags=('--seed',), action='store', type=int, default=None, choices=(), help='Deterministic PRNG seed for randomized lexicon sampling and Monte Carlo surrogate tests'),
-            Option(flags=('--no-metal',), action='store_true', type=str, default=None, choices=(), help='Force CPU execution instead of Apple Silicon Metal GPU shaders'),
-            Option(flags=('--no-ane',), action='store_true', type=str, default=None, choices=(), help='Skip Apple Neural Engine (CoreML) semantic reranking; use pure statistical rune scoring'),
-            Option(flags=('--zlead', '--z-lead'), action='store_true', type=str, default=None, choices=(), help='Sort leaderboard by Z-score descending (highest first)'),
-            Option(flags=('--betting-mc',), action='store_true', type=str, default=None, choices=(), help='Use binomial-mixture betting sequential Monte Carlo for early stopping'),
-            Option(flags=('--glm',), action='store_true', type=str, default=None, choices=(), help='Score shortlist candidates with 4-gram GLM Z_29 language model'),
-            Option(flags=('--fdr',), action='store_true', type=str, default=None, choices=(), help='Apply Donation e-LOND sequential FDR gating on significance'),
-            Option(flags=('--auto',), action='store_true', type=str, default=None, choices=(), help='Adaptively select and escalate solver tiers (0-3) from triage signals'),
             Option(flags=('--interrupter-mode',), action='store', type=str, default=None, choices=('none', 'plaintext-pause', 'ciphertext-passthrough'), help='Explicit Fehu trigger domain: none, plaintext-pause, or ciphertext-passthrough'),
-            Option(flags=('--algebraic',), action='store_true', type=str, default=None, choices=(), help='Opt-in bounded Macaulay/XL algebraic attack over GF(29) on JSON polynomial systems'),
-            Option(flags=('--rsa-audit',), action='store_true', type=str, default=None, choices=(), help='Opt-in bounded RSA/OpenPGP audit (Wiener, Fermat, Pollard rho/p-1, Batch GCD)'),
-            Option(flags=('--ecc-stream',), action='store_true', type=str, default=None, choices=(), help='Opt-in bounded short-Weierstrass E(F_p) coordinate keystream sweep'),
-            Option(flags=('--max-degree',), action='store', type=int, default=None, choices=(), help='Macaulay degree cap for --algebraic (default: 2, max: 4)'),
-            Option(flags=('--max-monomials',), action='store', type=int, default=None, choices=(), help='Macaulay monomial cap for --algebraic (default: 256, max: 1024)'),
-            Option(flags=('--max-steps',), action='store', type=int, default=None, choices=(), help='Iteration cap for --rsa-audit (max: 500000) or --ecc-stream (max: 100000)'),
-            Option(flags=('--ecc-prime',), action='store', type=int, default=None, choices=(), help='Prime modulus for --ecc-stream (default: 3301, <= 64 bits)'),
-            Option(flags=('--ecc-curve',), action='store', type=str, default=None, choices=(), help='Specific curve coefficients a,b for --ecc-stream'),
-            Option(flags=('--timeout',), action='store', type=float, default=None, choices=(), help='Hard per-page wall-clock timeout in seconds (spawns isolated worker with --auto; max 60s for P3)'),
-            Option(flags=('--json',), action='store_true', help='CLI only: print machine-readable JSON'),
+            Option(flags=('--crib-limit',), action='store', type=int, default=None, choices=(), help='Cap the number of crib words dragged across the ciphertext in Stage 7 (lower = faster triage)', advanced=True),
+            Option(flags=('--force-retest-cribs',), action='store_true', type=str, default=None, choices=(), help='Ignore prior ledger exclusions and re-test cribs', advanced=True),
+            Option(flags=('--unaligned-cribs',), action='store_true', type=str, default=None, choices=(), help='Disable word-boundary alignment in crib dragging', advanced=True),
+            Option(flags=('--zlead', '--z-lead'), action='store_true', type=str, default=None, choices=(), help='Sort leaderboard by Z-score descending (highest first)', advanced=True),
+            Option(flags=('--betting-mc',), action='store_true', type=str, default=None, choices=(), help='Use binomial-mixture betting sequential Monte Carlo for early stopping', advanced=True),
+            Option(flags=('--glm',), action='store_true', type=str, default=None, choices=(), help='Score shortlist candidates with 4-gram GLM Z_29 language model', advanced=True),
+            Option(flags=('--fdr',), action='store_true', type=str, default=None, choices=(), help='Apply Donation e-LOND sequential FDR gating on significance', advanced=True),
         ),
-        examples=('/crack 56', '/crack 56 --auto', '/crack corpus/page_56_runes.md', '/crack 56 --compound', '/crack 56 --deep', '/crack 56 --randomize --rotations', '/crack 56 --crib-limit 200 --top-k 3', '/crack "ᛠᛁᚪ᛫ᛋᚣᛗᛞᚣᛋ᛫ᛒᛞᛄᛞ..."'),
+        examples=('/crack 56', '/crack 56 --preset auto', '/crack 56 --preset deep', '/crack 56 --stage f-skip,rotations', '/crack corpus/page_56_runes.md', '/crack "ᛠᛁᚪ᛫ᛋᚣᛗᛞᚣᛋ᛫ᛒᛞᛄᛞ..."'),
         handler='run_crack',
+    ),
+    CommandSpec(
+        name='algebraic',
+        aliases=(),
+        syntax='/algebraic <json_file_or_system> [--max-degree N] [--max-monomials N] [--timeout SEC] [--seed N]',
+        summary='Bounded Macaulay/XL algebraic solver over GF(29) on JSON polynomial systems',
+        description='Solves multivariate polynomial systems over GF(29) using bounded Macaulay/XL linearization.\nRejects raw rune pages; requires a JSON system file or inline polynomial specification.',
+        category='CRYPTANALYSIS & SACRED NUMEROLOGY',
+        args=(Arg(name='target', kind='token', choices=(), optional=False, default=None, help='JSON file path or inline polynomial system'),),
+        options=(
+            Option(flags=('--max-degree',), action='store', type=int, default=2, choices=(), help='Macaulay degree cap (1..4, default: 2)'),
+            Option(flags=('--max-monomials',), action='store', type=int, default=256, choices=(), help='Macaulay monomial cap (1..1024, default: 256)'),
+            Option(flags=('--timeout',), action='store', type=float, default=None, choices=(), help='Wall-clock cap in seconds (0 < t <= 60, default: 10)'),
+            Option(flags=('--seed',), action='store', type=int, default=None, choices=(), help='Deterministic PRNG seed'),
+        ),
+        examples=('/algebraic system.json', '/algebraic system.json --max-degree 3 --max-monomials 512'),
+        handler='run_algebraic',
+    ),
+    CommandSpec(
+        name='rsa-audit',
+        aliases=(),
+        syntax='/rsa-audit <target> [--max-steps N] [--timeout SEC] [--seed N]',
+        summary='Bounded RSA/OpenPGP audit (Wiener, Fermat, Pollard rho/p-1, Batch GCD)',
+        description='Audits RSA public keys, N=...,e=... literals, or armored PGP blocks using bounded algebraic\nand factoring checks (Wiener continued fractions, Fermat, Pollard rho/p-1, Batch GCD).',
+        category='CRYPTANALYSIS & SACRED NUMEROLOGY',
+        args=(Arg(name='target', kind='token', choices=(), optional=False, default=None, help='Key file path, PGP block, or N=...,e=... literal'),),
+        options=(
+            Option(flags=('--max-steps',), action='store', type=int, default=None, choices=(), help='Iteration cap (1..500000, default: 50000)'),
+            Option(flags=('--timeout',), action='store', type=float, default=None, choices=(), help='Wall-clock cap in seconds (0 < t <= 60, default: 10)'),
+            Option(flags=('--seed',), action='store', type=int, default=None, choices=(), help='Deterministic PRNG seed'),
+        ),
+        examples=('/rsa-audit "N=1000003036000999,e=65537" --max-steps 200', '/rsa-audit pubkey.asc'),
+        handler='run_rsa_audit',
+    ),
+    CommandSpec(
+        name='ecc-stream',
+        aliases=(),
+        syntax='/ecc-stream <target> [--ecc-prime P] [--ecc-curve A,B] [--max-steps N] [--timeout SEC] [--seed N]',
+        summary='Bounded short-Weierstrass E(F_p) coordinate keystream sweep',
+        description='Sweeps short-Weierstrass elliptic curve E(F_p) point-coordinate keystreams against\na runic target ciphertext within bounded steps and wall-clock limits.',
+        category='CRYPTANALYSIS & SACRED NUMEROLOGY',
+        args=(Arg(name='target', kind='token', choices=(), optional=False, default=None, help='Runes, filepath, or corpus page'),),
+        options=(
+            Option(flags=('--ecc-prime',), action='store', type=int, default=3301, choices=(), help='Odd prime modulus <= 64 bits (default: 3301)'),
+            Option(flags=('--ecc-curve',), action='store', type=str, default=None, choices=(), help='Specific curve coefficients a,b (e.g. 1,1)'),
+            Option(flags=('--max-steps',), action='store', type=int, default=None, choices=(), help='Step iteration cap (1..100000, default: 10000)'),
+            Option(flags=('--timeout',), action='store', type=float, default=None, choices=(), help='Wall-clock cap in seconds (0 < t <= 60, default: 10)'),
+            Option(flags=('--seed',), action='store', type=int, default=None, choices=(), help='Deterministic PRNG seed'),
+        ),
+        examples=('/ecc-stream 56 --ecc-prime 3301 --max-steps 500', '/ecc-stream 00 --ecc-curve 1,1'),
+        handler='run_ecc_stream',
     ),
     CommandSpec(
         name='crack-batch',
@@ -378,9 +605,6 @@ COMMAND_SPECS = (
             Option(flags=('--retry-timed-out',), action='store_true', type=str, default=None, choices=(), help='Implies --resume and re-queues timed_out/interrupted pages'),
             Option(flags=('--export-report',), action='store_true', type=str, default=None, choices=(), help='Re-render .json and .md reports for --batch-id without running solvers'),
             Option(flags=('--seed',), action='store', type=int, default=None, choices=(), help='Deterministic PRNG seed for randomized lexicon sampling and Monte Carlo tests'),
-            Option(flags=('--no-metal',), action='store_true', type=str, default=None, choices=(), help='Force CPU execution instead of Apple Silicon Metal GPU shaders'),
-            Option(flags=('--no-ane',), action='store_true', type=str, default=None, choices=(), help='Skip Apple Neural Engine (CoreML) semantic reranking'),
-            Option(flags=('--json',), action='store_true', help='CLI only: print machine-readable JSON'),
         ),
         examples=('crack-batch --dry-run', 'crack-batch --timeout 180 --max-pages 5', 'crack-batch --resume --retry-timed-out'),
         handler='run_crack_batch',
@@ -524,7 +748,6 @@ COMMAND_SPECS = (
             Option(flags=('--variants',), action='store_true', type=str, default=None, choices=(), help='Expand each key with Reversed, Atbash, and Prime-mod-29 variants'),
             Option(flags=('--top-k', '-k'), action='store', type=int, default=10, choices=(), help='Number of top candidates to retain (default: 10)'),
             Option(flags=('--force',), action='store_true', type=str, default=None, choices=(), help='Bypass TestedKeySet deduplication and re-test all keys'),
-            Option(flags=('--no-metal',), action='store_true', type=str, default=None, choices=(), help='Disable Apple Silicon Metal GPU batch scoring'),
         ),
         examples=('/key-sweep 56', '/key-sweep 56 --wordlist keys.txt --period 14', '/key-sweep 56 --rotations --top-k 20 --force'),
         handler='run_key_sweep',
@@ -635,16 +858,16 @@ COMMAND_SPECS = (
         description='Prints workstation status, hardware profile, corpus document count, and authentic Cicada PGP identity.',
         category='TELEMETRY, BENCHMARKING & SYSTEM',
         args=(),
-        options=(Option(flags=('--json',), action='store_true', help='CLI only: print machine-readable JSON'),),
+        options=(),
         examples=('/status',),
         handler='run_status',
     ),
     CommandSpec(
         name='bench',
         aliases=(),
-        syntax='/bench [--profile] [--compare BASELINE] [--save-baseline NAME]',
-        summary='Run microsecond latency benchmark suite & hotspot profiling',
-        description='Executes the Trithemius performance benchmark suite. Measures cryptographic\nprimitive latencies (Agrippa, Kasiski, Al-Kindi, Shannon entropy) and\ncan run Python cProfile hotspot profiling.',
+        syntax='/bench [--profile] [--compare BASELINE] [--save-baseline NAME] | /bench calibrate [options]',
+        summary='Run microsecond latency benchmark suite, profiling & power calibration',
+        description='Executes the Trithemius performance benchmark suite. Measures cryptographic\nprimitive latencies (Agrippa, Kasiski, Al-Kindi, Shannon entropy), supports\ncProfile hotspot profiling, and runs Plant-and-Recover detector calibration via\n/bench calibrate [--families ...] [--lengths ...] [--trials N] [--seed N].',
         category='TELEMETRY, BENCHMARKING & SYSTEM',
         args=(),
         options=(
@@ -652,8 +875,28 @@ COMMAND_SPECS = (
             Option(flags=('--save-baseline',), help='Save the run as a named baseline'),
             Option(flags=('--compare',), help='Compare results against a saved baseline'),
         ),
-        examples=('/bench', '/bench --profile'),
+        examples=('/bench', '/bench --profile', '/bench calibrate --trials 25'),
         handler='run_bench',
+    ),
+    CommandSpec(
+        name='export',
+        aliases=(),
+        syntax='/export [--db-path FILE] [--vault-dir DIR] [--run-id ID] [--method M] [--outcome O] [--since ISO] [--include-sweeps]',
+        summary='Export SQLite ledger experiment runs into the Obsidian vault',
+        description='Exports recorded experiment_runs (and optional sweep_summaries) from the SQLite\nledger into structured Markdown notes in Trithemius-Knowledge/.',
+        category='TELEMETRY, BENCHMARKING & SYSTEM',
+        args=(),
+        options=(
+            Option(flags=('--db-path',), action='store', type=str, default=None, help='Path to SQLite ledger DB'),
+            Option(flags=('--vault-dir',), action='store', type=str, default=None, help='Path to Obsidian vault directory'),
+            Option(flags=('--run-id',), action='append', type=str, default=None, help='Specific run_id to export (repeatable)'),
+            Option(flags=('--method',), action='store', type=str, default=None, help='Filter by method name'),
+            Option(flags=('--outcome',), action='store', type=str, default=None, help='Filter by outcome (running, completed, failed, interrupted)'),
+            Option(flags=('--since',), action='store', type=str, default=None, help='Filter runs with started_at >= ISO timestamp'),
+            Option(flags=('--include-sweeps',), action='store_true', help='Also export sweep_summaries rows'),
+        ),
+        examples=('/export', '/export --method crack --include-sweeps'),
+        handler='run_export',
     ),
     CommandSpec(
         name='clear',
@@ -729,16 +972,26 @@ class CommandDoc(TypedDict):
     examples: List[str]
 
 
-def build_command_docs() -> Dict[str, CommandDoc]:
+def build_command_docs(include_advanced: bool = False) -> Dict[str, CommandDoc]:
     """Project command metadata into the public help mapping."""
-    return {
-        f"/{spec.name}": {
+    docs: Dict[str, CommandDoc] = {}
+    for spec in COMMAND_SPECS:
+        opts = [f"{arg.name}: {arg.help}" for arg in spec.args]
+        adv_count = 0
+        for option in spec.options:
+            if option.advanced and not include_advanced:
+                adv_count += 1
+                continue
+            opts.append(f"{', '.join(option.flags)}: {option.help}")
+        if adv_count > 0:
+            opts.append(
+                f"[advanced]: Pass --advanced to '/help {spec.name}' for {adv_count} tuning flags"
+            )
+        docs[f"/{spec.name}"] = {
             "syntax": spec.syntax,
             "summary": spec.summary,
             "description": spec.description,
-            "options": [f"{arg.name}: {arg.help}" for arg in spec.args]
-            + [f"{', '.join(option.flags)}: {option.help}" for option in spec.options],
+            "options": opts,
             "examples": list(spec.examples),
         }
-        for spec in COMMAND_SPECS
-    }
+    return docs
