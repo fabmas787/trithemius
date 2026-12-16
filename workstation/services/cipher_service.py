@@ -62,6 +62,7 @@ from workstation.core.results import (
     OracleEvalResult,
     StegoDctResult,
     NistF29Result,
+    ExactCpsatResult,
 )
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -502,6 +503,11 @@ class CipherService:
         hill_dim: int = 0,
         sbox: bool = False,
         route_2d: bool = False,
+        quagmire: bool = False,
+        gromark: bool = False,
+        prng: bool = False,
+        prng_budget: int = 0,
+        homophonic: bool = False,
         use_metal: bool = True,
         use_ane: bool = True,
         zlead: bool = False,
@@ -588,6 +594,11 @@ class CipherService:
             hill_dim=hill_dim,
             sbox=sbox,
             route_2d=route_2d,
+            quagmire=quagmire,
+            gromark=gromark,
+            prng=prng,
+            prng_budget=prng_budget,
+            homophonic=homophonic,
             use_metal=use_metal,
             use_ane=use_ane,
             mc_mode=mc_mode,
@@ -804,12 +815,84 @@ class CipherService:
             cancel_event=cancel_event,
         )
 
-    def run_triage(self, target: str) -> TriageResult:
-        """Run statistical triage to classify cipher family."""
+    def run_exact_cpsat(
+        self,
+        target: str,
+        mode: str = "masc_bigram",
+        k_plain: int = 29,
+        crib: Optional[str] = None,
+        enforce_word_patterns: bool = True,
+        timeout: Optional[float] = None,
+        seed: Optional[int] = None,
+    ) -> ExactCpsatResult:
+        """Run optional OR-Tools CP-SAT exact certifier and UNSAT-core prover."""
+        from ciphers.exact_cpsat import OptionalDependencyError, solve_exact_cpsat
+
+        payload, file_meta = self._resolve_cipher_input(target)
+        crib_map: Optional[Dict[int, int]] = None
+        if crib:
+            crib_map = {}
+            for pair in str(crib).split(","):
+                pair = pair.strip()
+                if ":" in pair:
+                    c_s, p_s = pair.split(":", 1)
+                    crib_map[int(c_s.strip())] = int(p_s.strip())
+
+        t_lim = float(timeout) if timeout is not None else 15.0
+        eff_seed = int(seed) if seed is not None else 3301
+        try:
+            res = solve_exact_cpsat(
+                payload,
+                mode=mode,
+                k_plain=int(k_plain),
+                cribs=crib_map,
+                enforce_word_patterns=bool(enforce_word_patterns),
+                time_limit_s=t_lim,
+                seed=eff_seed,
+            )
+            res["target_input"] = target
+            if file_meta:
+                res.update(file_meta)
+            try:
+                from agents.ledger import record_diagnostic_attempt
+
+                record_diagnostic_attempt(
+                    tool="exact_cpsat",
+                    target=str(file_meta.get("source_file", target) if file_meta else target),
+                    params={"mode": mode, "k_plain": int(k_plain), "timeout": t_lim, "seed": eff_seed},
+                    status=str(res.get("status", "UNKNOWN")),
+                    summary={
+                        "optimality_gap": res.get("optimality_gap"),
+                        "unsat_core_assumptions": res.get("unsat_core_assumptions"),
+                    },
+                )
+            except Exception:
+                pass
+            return ExactCpsatResult(res)
+        except OptionalDependencyError as exc:
+            return ExactCpsatResult(
+                target_input=target,
+                mode=mode,
+                status="unavailable",
+                k_plain=int(k_plain),
+                optimality_gap=None,
+                unsat_core_assumptions=None,
+                error=str(exc),
+            )
+
+    def run_triage(self, target: str, falsify: bool = False) -> TriageResult:
+        """Run statistical triage to classify cipher family and optional A8+ free falsifiers."""
         tax = _get_taxonomy()
         payload, file_meta = self._resolve_cipher_input(target)
         res = tax.triage_cipher(payload)
         res["target_input"] = target
+        if falsify:
+            from ciphers.falsify import run_free_falsification_suite
+            from ciphers.isomorph import isomorph_scan
+
+            indices = tax.clean_runes_to_indices(payload)
+            res["falsification"] = run_free_falsification_suite(payload)
+            res["isomorphs"] = isomorph_scan(indices, n_perm=80)
         if file_meta:
             res.update(file_meta)
         return TriageResult(res)
@@ -828,15 +911,17 @@ class CipherService:
             res.update(file_meta)
         return PeriodResult(res)
 
-    def run_crib(self, target: str, crib: str) -> CribResult:
+    def run_crib(self, target: str, crib: str, fuzzy: bool = False, max_skips: int = 0) -> CribResult:
         """Slide known crib across target to analyze implied key fragments."""
         tax = _get_taxonomy()
         payload, file_meta = self._resolve_cipher_input(target)
         indices = tax.clean_runes_to_indices(payload)
-        hits = tax.drag_crib(indices, crib)
+        hits = tax.drag_crib(indices, crib, fuzzy=fuzzy, max_skips=max_skips)
         res = {
             "target_input": target,
             "crib": crib,
+            "fuzzy": bool(fuzzy or max_skips > 0),
+            "max_skips": int(max_skips),
             "hits": hits,
             "total_tested": max(0, len(indices) - len(tax.clean_runes_to_indices(crib)) + 1),
         }
@@ -933,11 +1018,62 @@ class CipherService:
         top_k: int = 5,
         force: bool = False,
         f_skip: bool = False,
+        depth: bool = False,
+        max_drift: int = 8,
         dedup_db_path: Optional[str] = None,
         progress_callback: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
     ) -> RunningKeyScanResult:
-        """Scan canonical reference texts against target page."""
+        """Scan canonical reference texts against target page, or run skip-tolerant depth alignment."""
+        if depth:
+            from ciphers.depth_align import scan_multi_page_depth
+
+            pages_map: Dict[str, List[int]] = {}
+            tokens = [tok.strip() for tok in str(page_target).split(",") if tok.strip()]
+            if len(tokens) >= 2:
+                for tok in tokens:
+                    p_str, _ = self._resolve_cipher_input(tok)
+                    idx = text_to_rune_indices(p_str)
+                    if idx:
+                        pages_map[tok] = idx
+            else:
+                payload, file_meta = self._resolve_cipher_input(page_target)
+                base_idx = text_to_rune_indices(payload)
+                if base_idx:
+                    base_name = file_meta.get("source_file", page_target) if file_meta else str(page_target)
+                    pages_map[base_name] = base_idx
+                    # Pair against up to 8 corpus rune pages
+                    for cand_path in sorted(glob.glob(os.path.join(CORPUS_DIR, "page_*_runes.md")))[:8]:
+                        cname = os.path.basename(cand_path)
+                        if cname == base_name:
+                            continue
+                        extracted = self._extract_file_runes(cand_path)
+                        if extracted and extracted[0]:
+                            cidx = text_to_rune_indices(extracted[0])
+                            if cidx:
+                                pages_map[cname] = cidx
+
+            if len(pages_map) < 2:
+                return RunningKeyScanResult(error="Depth alignment requires at least 2 resolvable pages")
+
+            depth_res = scan_multi_page_depth(
+                pages_map,
+                max_drift=max(1, int(max_drift)),
+                top_k=top_k,
+                cancel_event=cancel_event,
+            )
+            return RunningKeyScanResult(
+                page=page_target,
+                ref_dir=CORPUS_DIR,
+                rune_count=sum(len(v) for v in pages_map.values()),
+                step=step,
+                top_k=top_k,
+                depth=True,
+                max_drift=int(max_drift),
+                depth_alignments=depth_res,
+                candidates=[],
+            )
+
         payload, file_meta = self._resolve_cipher_input(page_target)
         cipher_indices = text_to_rune_indices(payload)
         if not cipher_indices:

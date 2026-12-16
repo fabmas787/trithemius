@@ -2226,13 +2226,30 @@ def drag_crib(
     modes: Tuple[str, ...] = ("sub",),
     word_token_spans: Optional[List[Tuple[int, int]]] = None,
     aligned_only: bool = True,
+    fuzzy: bool = False,
+    max_skips: int = 0,
+    max_mismatches: int = 0,
 ) -> List[dict]:
     """
     Slides a crib word across candidate positions of the ciphertext under
     Z_29 modes ('sub', 'beaufort', 'add').
     Uses word-boundary alignment when word_token_spans is provided for single-word cribs,
     and skips redundant Berlekamp-Massey synthesis on 'add' when 'sub' is also evaluated.
+    When fuzzy=True or max_skips > 0 or max_mismatches > 0, delegates to skip/mismatch-tolerant
+    fuzzy crib dragging in ciphers.isomorph.
     """
+    if fuzzy or max_skips > 0 or max_mismatches > 0:
+        from ciphers.isomorph import drag_crib_fuzzy
+
+        return drag_crib_fuzzy(
+            ciphertext_indices,
+            crib_text_or_runes,
+            modes=modes,
+            max_skips=max(1, max_skips) if (fuzzy and max_skips == 0) else max_skips,
+            max_mismatches=max_mismatches,
+            word_token_spans=word_token_spans,
+            aligned_only=aligned_only,
+        )
     crib_indices = clean_runes_to_indices(crib_text_or_runes)
     c_len = len(crib_indices)
     n = len(ciphertext_indices)
@@ -3744,12 +3761,24 @@ _HYPOTHESIS_FAMILIES = (
     "nonlinear_sbox",
     "spectral_masc",
     "route_2d",
+    "quagmire",
+    "gromark",
+    "prng",
+    "homophonic",
 )
 
 
 def _family_for_method(method: str) -> str:
     """Map a candidate method string to one of the registered hypothesis families."""
     m = method.upper()
+    if "QUAGMIRE" in m:
+        return "quagmire"
+    if "GROMARK" in m:
+        return "gromark"
+    if "PRNG_" in m:
+        return "prng"
+    if "HOMOPHONIC" in m:
+        return "homophonic"
     if "SKIP_BEAM" in m or "ANTI_REPEAT" in m or "FST_" in m:
         return "anti_repeat_beam"
     if "HILL_F29" in m or "AFFINE_HILL" in m:
@@ -3921,6 +3950,11 @@ def crack_liber_primus(
     cached_periods: Optional[Sequence[Any]] = None,
     skip_baseline: bool = False,
     interrupter_mode: Optional[str] = None,
+    quagmire: bool = False,
+    gromark: bool = False,
+    prng: bool = False,
+    prng_budget: int = 0,
+    homophonic: bool = False,
 ) -> dict:
     """
     Full end-to-end staged cascade solver:
@@ -5827,6 +5861,73 @@ def crack_liber_primus(
                     key_shifts=[],
                     key_runes="",
                     key_latin="Spectral+5gram Beam",
+                    period=0,
+                    tier=1,
+                )
+
+        if quagmire and n >= 16:
+            from ciphers.quagmire_gromark import solve_quagmire_z29
+
+            q_res = solve_quagmire_z29(indices, restarts=2 if deep else 0, steps=600, top_k=3, seed=effective_seed, cancel_event=cancel_event)
+            hypothesis_counts["quagmire"] += int(q_res.get("n_tested_hypotheses", 0))
+            for qhit in q_res.get("candidates", [])[:2]:
+                if float(qhit.get("score", -999.0)) >= -3.35:
+                    _register_dec_candidate(
+                        method=str(qhit.get("method", "QUAGMIRE_3")),
+                        dec_indices=qhit["dec_indices"],
+                        key_shifts=qhit.get("shifts", []),
+                        key_runes="",
+                        key_latin=f"kw={qhit.get('keyword', '')}",
+                        period=int(qhit.get("period", 0)),
+                        tier=1,
+                    )
+
+        if gromark and n >= 16:
+            from ciphers.quagmire_gromark import solve_gromark_z29
+
+            g_res = solve_gromark_z29(indices, primer_lens=(2, 3), anti_repeat=bool(anti_repeat), top_k=3, seed=effective_seed, cancel_event=cancel_event)
+            hypothesis_counts["gromark"] += int(g_res.get("n_tested_hypotheses", 0))
+            for ghit in g_res.get("candidates", [])[:2]:
+                if float(ghit.get("score", -999.0)) >= -3.35:
+                    _register_dec_candidate(
+                        method=str(ghit.get("method", "GROMARK_Z29")),
+                        dec_indices=ghit["dec_indices"],
+                        key_shifts=ghit.get("primer", []),
+                        key_runes="",
+                        key_latin=f"lags={ghit.get('lags', [])}",
+                        period=0,
+                        tier=1,
+                    )
+
+        if prng and n >= 12:
+            from ciphers.prng_sweep import sweep_prng_hypotheses
+
+            p_res = sweep_prng_hypotheses(indices, budget=max(0, int(prng_budget)), f_skip=bool(f_skip), anti_repeat=bool(anti_repeat), top_k=3, cancel_event=cancel_event)
+            hypothesis_counts["prng"] += int((p_res.get("coverage") or {}).get("n_eff", 0))
+            for phit in p_res.get("candidates", [])[:2]:
+                if float(phit.get("score", -999.0)) >= -3.35:
+                    _register_dec_candidate(
+                        method=str(phit.get("method", "PRNG_SWEEP")),
+                        dec_indices=phit["dec_indices"],
+                        key_shifts=[],
+                        key_runes="",
+                        key_latin=f"{phit.get('generator', '')}:{phit.get('seed', '')}",
+                        period=0,
+                        tier=1,
+                    )
+
+        if homophonic and n >= 16:
+            from ciphers.homophonic import homophonic_gibbs_solve
+
+            h_res = homophonic_gibbs_solve(indices, k_plain=26, chains=2, sweeps=120, burn_in=40, transposition_routes=bool(route_2d), seed=effective_seed, cancel_event=cancel_event)
+            hypothesis_counts["homophonic"] += 1
+            if h_res.get("dec_indices") and float(h_res.get("score", -999.0)) >= -3.35:
+                _register_dec_candidate(
+                    method="HOMOPHONIC_GIBBS",
+                    dec_indices=h_res["dec_indices"],
+                    key_shifts=[],
+                    key_runes="",
+                    key_latin=f"H_post={h_res.get('mean_posterior_entropy', 0.0)}",
                     period=0,
                     tier=1,
                 )

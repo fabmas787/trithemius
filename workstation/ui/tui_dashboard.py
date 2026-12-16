@@ -467,7 +467,7 @@ class TrithemiusApp(App):
 
             out_stream = _ConsoleStream(self, sys.stdout)
             err_stream = _ConsoleStream(self, sys.stderr)
-            solver_cmds = ("/crack", "/algebraic", "/rsa-audit", "/ecc-stream", "/running-key-scan", "/key-sweep", "/keysweep")
+            solver_cmds = ("/crack", "/algebraic", "/rsa-audit", "/ecc-stream", "/exact-cpsat", "/running-key-scan", "/key-sweep", "/keysweep")
 
             if cmd_name in solver_cmds and args and validate_solver_command(command) is None:
                 sort_by_z = any(a.lower() in ("--zlead", "--z-lead") for a in args)

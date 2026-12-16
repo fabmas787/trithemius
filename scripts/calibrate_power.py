@@ -32,14 +32,16 @@ from ciphers.unicity import classify_unicity
 
 M = 29
 
-_CALIBRATION_CORPUS_RUNES: Optional[List[int]] = None
+_CALIBRATION_CORPUS_POOLS: Dict[Optional[str], List[int]] = {}
 
 
-def _get_plaintext_pool() -> List[int]:
-    global _CALIBRATION_CORPUS_RUNES
-    if _CALIBRATION_CORPUS_RUNES is None:
+def _get_plaintext_pool(exclude_page_id: Optional[str] = None) -> List[int]:
+    key = exclude_page_id.strip().lower() if exclude_page_id else None
+    if key not in _CALIBRATION_CORPUS_POOLS:
         pool: List[int] = []
         for entry in SOLVED_PAGES_REGISTRY:
+            if key and (entry.id.lower() == key or key in entry.title.lower()):
+                continue
             try:
                 solved = solve_page(entry.id)
                 pt_runes = solved.get("decoded_runes") or ""
@@ -54,12 +56,12 @@ def _get_plaintext_pool() -> List[int]:
             )
             while len(pool) < 1024:
                 pool.extend(clean_runes_to_indices(latin_to_rune(fallback)))
-        _CALIBRATION_CORPUS_RUNES = pool
-    return _CALIBRATION_CORPUS_RUNES
+        _CALIBRATION_CORPUS_POOLS[key] = pool
+    return _CALIBRATION_CORPUS_POOLS[key]
 
 
-def _sample_plaintext(length: int, rng: random.Random) -> List[int]:
-    pool = _get_plaintext_pool()
+def _sample_plaintext(length: int, rng: random.Random, exclude_page_id: Optional[str] = None) -> List[int]:
+    pool = _get_plaintext_pool(exclude_page_id=exclude_page_id)
     if len(pool) <= length:
         reps = (length // len(pool)) + 1
         return (pool * reps)[:length]
@@ -135,6 +137,55 @@ def _plant_and_test_trial(family: str, length: int, rng: random.Random) -> bool:
                 return True
         return False
 
+    if fam == "quagmire_3":
+        from ciphers.quagmire_gromark import build_mixed_alphabet, quagmire_encrypt, solve_quagmire_z29
+
+        kw = rng.choice(["DIVINITY", "SACRED", "WISDOM", "PILGRIM"])
+        alpha = build_mixed_alphabet(kw)
+        ind = [rng.randrange(0, M) for _ in range(5)]
+        ct = quagmire_encrypt(pt, qtype=3, pt_alphabet=alpha, ct_alphabet=alpha, indicator_shifts=ind)
+        res = solve_quagmire_z29(ct, qtypes=(3,), periods=(5,), keyword_list=(kw, "TRUTH", "PATH"), restarts=0, seed=3301)
+        best = res.get("best_candidate")
+        if not best:
+            return False
+        dec = best.get("dec_indices", [])
+        return sum(1 for a, b in zip(pt, dec) if a == b) / max(1, length) >= 0.85
+
+    if fam == "gromark_z29":
+        from ciphers.quagmire_gromark import gromark_encrypt, solve_gromark_z29
+
+        primer = [rng.randrange(0, M) for _ in range(3)]
+        ct = gromark_encrypt(pt, primer, lags=(3, 1), base=29)
+        res = solve_gromark_z29(ct, base=29, primer_lens=(3,), lag_pairs=((3, 1),), seed=3301)
+        best = res.get("best_candidate")
+        if not best:
+            return False
+        dec = best.get("dec_indices", [])
+        return sum(1 for a, b in zip(pt, dec) if a == b) / max(1, length) >= 0.90
+
+    if fam == "homophonic_reduced":
+        from ciphers.homophonic import homophonic_gibbs_solve
+
+        k_plain = 22
+        pt_red = [min(x, k_plain - 1) for x in pt]
+        f_map = [i % k_plain for i in range(M)]
+        inv_g = {p_v: [c_v for c_v in range(M) if f_map[c_v] == p_v] for p_v in range(k_plain)}
+        ct = [rng.choice(inv_g[p_v]) for p_v in pt_red]
+        res = homophonic_gibbs_solve(ct, k_plain=k_plain, chains=2, sweeps=100, burn_in=35, seed=3301)
+        return float(res.get("entropy_margin", 0.0)) > 0.0
+
+    if fam == "prng_sweep":
+        from ciphers.prng_sweep import gen_mt19937_py, sweep_prng_hypotheses
+
+        seed_val = rng.choice([1033, 3301, 42])
+        ks = gen_mt19937_py(seed_val, length, api="randint_0_28")
+        ct = [(pt[i] + ks[i]) % M for i in range(length)]
+        res = sweep_prng_hypotheses(ct, generators=("mt19937_py",), seeds=(1033, 3301, 42), modes=("sub",))
+        best = res.get("best_candidate")
+        if not best:
+            return False
+        return best.get("dec_indices") == pt
+
     raise ValueError(f"Unsupported calibration family: {family!r}")
 
 
@@ -146,6 +197,14 @@ def _family_params(family: str) -> Dict[str, Any]:
         return {"primer_len": 4}
     if fam == "hill":
         return {"dim": 2, "affine": False}
+    if fam == "quagmire_3":
+        return {"period": 5, "vocab_size": 3}
+    if fam == "gromark_z29":
+        return {"primer_len": 3, "base": 29}
+    if fam == "homophonic_reduced":
+        return {"k_plain": 22}
+    if fam == "prng_sweep":
+        return {"seed_count": 3, "api_count": 2, "mapping_count": 1}
     return {}
 
 

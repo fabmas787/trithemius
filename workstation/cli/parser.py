@@ -208,6 +208,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_crk_adv.add_argument("--betting-mc", action="store_true", help="Use binomial-mixture betting sequential Monte Carlo for early stopping")
     p_crk_adv.add_argument("--glm", action="store_true", help="Score shortlist candidates with 4-gram GLM Z_29 language model")
     p_crk_adv.add_argument("--fdr", action="store_true", help="Apply Donation e-LOND sequential FDR gating on significance")
+    p_crk_adv.add_argument("--prng-budget", type=_non_negative_int, default=0, help="Expand per-second PRNG timestamp sweep up to N seeds (default: 0)")
 
     # Deprecated hidden aliases preserved for backwards compatibility
     p_crk.add_argument("--deep", action="store_true", default=False, help=argparse.SUPPRESS)
@@ -254,6 +255,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_ecc.add_argument("--timeout", type=_positive_float, default=None, help="Wall-clock cap in seconds (0 < t <= 60, default: 10)")
     p_ecc.add_argument("--seed", type=int, default=None, help="Deterministic PRNG seed")
 
+    # exact-cpsat subcommand
+    p_cpsat = subparsers.add_parser("exact-cpsat", parents=[global_parent], help="Optional OR-Tools CP-SAT exact certifier & UNSAT-core prover")
+    p_cpsat.add_argument("target", type=str, help="Runes, filepath, or corpus page number")
+    p_cpsat.add_argument("--mode", choices=["masc_bigram", "homophonic_bigram"], default="masc_bigram", help="Model mode (default: masc_bigram)")
+    p_cpsat.add_argument("--k-plain", type=int, default=29, help="Plaintext alphabet size 20..29 (default: 29)")
+    p_cpsat.add_argument("--crib", type=str, default=None, help="Optional comma-separated cipher:plain index pairs (e.g. 1:5,2:10)")
+    p_cpsat.add_argument("--no-word-patterns", action="store_true", help="Disable 1-rune and 2-rune Futhorc word-pattern assumptions")
+    p_cpsat.add_argument("--timeout", type=_positive_float, default=None, help="Wall-clock cap in seconds (0 < t <= 60, default: 15)")
+    p_cpsat.add_argument("--seed", type=int, default=None, help="Deterministic PRNG seed")
+
     # crack-batch subcommand
     p_crkb = subparsers.add_parser("crack-batch", parents=[global_parent], help="Unattended sequential batch sweep across unsolved corpus pages")
     p_crkb.add_argument("--timeout", type=_positive_float, default=180.0, help="Hard per-page wall-clock timeout in seconds (default: 180)")
@@ -269,6 +280,7 @@ def build_parser() -> argparse.ArgumentParser:
     # triage subcommand
     p_trg = subparsers.add_parser("triage", parents=[global_parent], help="Statistical triage & cipher classification")
     p_trg.add_argument("text", type=str, help="Ciphertext, filepath, or corpus page number")
+    p_trg.add_argument("--falsify", action="store_true", help="Run A8+ free structural falsifiers and A6 isomorph scan")
 
     # period subcommand
     p_prd = subparsers.add_parser("period", parents=[global_parent], help="Key length consensus & periodogram comb estimation")
@@ -279,6 +291,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_crb = subparsers.add_parser("crib", parents=[global_parent], help="Slide crib word for implied key analysis")
     p_crb.add_argument("text", type=str, help="Ciphertext, filepath, or corpus page number")
     p_crb.add_argument("crib", type=str, help="Crib word or runes")
+    p_crb.add_argument("--fuzzy", action="store_true", help="Enable skip-tolerant fuzzy crib dragging")
+    p_crb.add_argument("--max-skips", type=_non_negative_int, default=0, help="Maximum pointer skips inside crib window (0..4, default: 0)")
 
     # opsec subcommand
     p_ops = subparsers.add_parser("opsec", parents=[global_parent], help="Inspect PGP 7A35090F signature and Shannon entropy")
@@ -356,6 +370,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_rks.add_argument("--limit", "-l", type=_positive_int, default=None, help="Alias for --top-k")
     p_rks.add_argument("--force", action="store_true", help="Bypass O(1) batch_digest dedup cache and re-scan")
     p_rks.add_argument("--f-skip", action="store_true", help="Also test cleartext Fehu (F) keystream pause mode during scan")
+    p_rks.add_argument("--depth", action="store_true", help="Run skip-tolerant cross-page depth alignment")
+    p_rks.add_argument("--max-drift", type=_positive_int, default=8, help="Maximum monotonic skip drift band for --depth (default: 8)")
 
     # key-sweep subcommand
     p_ks = subparsers.add_parser("key-sweep", aliases=["keysweep"], parents=[global_parent], help="Batch-test large key lists with Metal GPU and compressed TestedKeySet dedup")
@@ -437,6 +453,7 @@ _CRYPTANALYSIS_COMMANDS = frozenset({
     "algebraic",
     "rsa-audit",
     "ecc-stream",
+    "exact-cpsat",
     "triage",
     "period",
     "crib",
@@ -720,6 +737,11 @@ def _dispatch_cli_subcommand(
             hill_dim=int(resolved.get("hill_dim", 0)),
             sbox=bool(resolved.get("sbox", False)),
             route_2d=bool(resolved.get("route_2d", False)),
+            quagmire=bool(resolved.get("quagmire", False)),
+            gromark=bool(resolved.get("gromark", False)),
+            prng=bool(resolved.get("prng", False)),
+            prng_budget=int(getattr(parsed_args, "prng_budget", 0) or 0),
+            homophonic=bool(resolved.get("homophonic", False)),
             crib_limit=parsed_args.crib_limit if parsed_args.crib_limit is not None else resolved.get("crib_limit"),
             top_k=eff_top_k,
             seed=parsed_args.seed,
@@ -749,6 +771,13 @@ def _dispatch_cli_subcommand(
             if parser is not None:
                 parser.error(p3_err)
             raise ValueError(p3_err)
+        from workstation.commands import validate_prng_budget
+
+        pb_err = validate_prng_budget(getattr(parsed_args, "prng_budget", 0))
+        if pb_err:
+            if parser is not None:
+                parser.error(pb_err)
+            raise ValueError(pb_err)
 
         crack_kwargs["max_degree"] = parsed_args.max_degree if parsed_args.max_degree is not None else 2
         crack_kwargs["max_monomials"] = parsed_args.max_monomials if parsed_args.max_monomials is not None else 256
@@ -828,6 +857,29 @@ def _dispatch_cli_subcommand(
         )
         ws.print_crack(res)
         return res
+    elif parsed_args.subcommand == "exact-cpsat":
+        from workstation.commands import validate_exact_cpsat_options
+
+        err = validate_exact_cpsat_options({
+            "mode": parsed_args.mode,
+            "k_plain": parsed_args.k_plain,
+            "timeout": parsed_args.timeout,
+        })
+        if err:
+            if parser is not None:
+                parser.error(err)
+            raise ValueError(err)
+        res = ws.run_exact_cpsat(
+            parsed_args.target,
+            mode=parsed_args.mode,
+            k_plain=parsed_args.k_plain,
+            crib=parsed_args.crib,
+            enforce_word_patterns=not parsed_args.no_word_patterns,
+            timeout=parsed_args.timeout,
+            seed=parsed_args.seed,
+        )
+        ws.print_exact_cpsat(res)
+        return res
     elif parsed_args.subcommand == "crack-batch":
         from workstation.settings import current as current_settings
 
@@ -851,7 +903,7 @@ def _dispatch_cli_subcommand(
             JsonRenderer().print_json(res)
         return res
     elif parsed_args.subcommand == "triage":
-        res = ws.run_triage(parsed_args.text)
+        res = ws.run_triage(parsed_args.text, falsify=getattr(parsed_args, "falsify", False))
         ws.print_triage(res)
         return res
     elif parsed_args.subcommand == "period":
@@ -859,7 +911,12 @@ def _dispatch_cli_subcommand(
         ws.print_period(res)
         return res
     elif parsed_args.subcommand == "crib":
-        res = ws.run_crib(parsed_args.text, parsed_args.crib)
+        res = ws.run_crib(
+            parsed_args.text,
+            parsed_args.crib,
+            fuzzy=getattr(parsed_args, "fuzzy", False),
+            max_skips=getattr(parsed_args, "max_skips", 0),
+        )
         ws.print_crib(res)
         return res
     elif parsed_args.subcommand == "opsec":
@@ -910,6 +967,8 @@ def _dispatch_cli_subcommand(
             top_k=effective_top_k,
             force=parsed_args.force,
             f_skip=parsed_args.f_skip,
+            depth=getattr(parsed_args, "depth", False),
+            max_drift=getattr(parsed_args, "max_drift", 8),
         )
         ws.print_running_key_scan(res)
         return res

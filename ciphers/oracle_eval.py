@@ -196,13 +196,36 @@ def _fit_uni_bi_logp(seqs: Sequence[Sequence[int]], smoothing: float = 0.5) -> T
     return u_logp, b_logp
 
 
-@functools.lru_cache(maxsize=1)
-def _get_register_models() -> Dict[str, Tuple[List[float], List[List[float]]]]:
+@functools.lru_cache(maxsize=16)
+def _get_register_models(exclude_page_id: Optional[str] = None) -> Dict[str, Tuple[List[float], List[List[float]]]]:
     """Lazily build and cache (unigram_logp, bigram_logp) for all 5 linguistic registers."""
     from ciphers.taxonomy import RUNIC_BIGRAM_LOGP, RUNIC_UNIGRAM_LOGP, SOLVED_LP_PLAINTEXTS
 
+    excl_norm = exclude_page_id.strip().lower() if exclude_page_id else None
+    solved_texts = list(SOLVED_LP_PLAINTEXTS)
+    if excl_norm:
+        try:
+            from ciphers.solved_pages import SOLVED_PAGES_REGISTRY, solve_page
+            excluded_frags: List[str] = []
+            for entry in SOLVED_PAGES_REGISTRY:
+                if entry.id.lower() == excl_norm or excl_norm in entry.title.lower():
+                    excluded_frags.extend(entry.expected_latin_fragments or [])
+                    try:
+                        sres = solve_page(entry.id)
+                        if sres.get("decoded_latin"):
+                            excluded_frags.append(str(sres["decoded_latin"]))
+                    except Exception:
+                        pass
+            if excluded_frags:
+                solved_texts = [
+                    t for t in solved_texts
+                    if not any(frag and frag[:16] in t for frag in excluded_frags)
+                ]
+        except Exception:
+            pass
+
     modern_seqs: List[List[int]] = []
-    archaic_seqs: List[List[int]] = [_to_indices(t) for t in SOLVED_LP_PLAINTEXTS]
+    archaic_seqs: List[List[int]] = [_to_indices(t) for t in solved_texts]
 
     if _REF_CORPUS_DIR.is_dir():
         for txt_path in sorted(_REF_CORPUS_DIR.glob("*.txt")):
@@ -267,6 +290,7 @@ def evaluate_multiregister_oracle(
     n_surrogates: int = 100,
     seed: int = 3301,
     n_eff_base: int = 1,
+    exclude_page_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Score runes_or_indices simultaneously against 5 Futhorc-mapped registers
@@ -288,7 +312,7 @@ def evaluate_multiregister_oracle(
             "registers": {},
         }
 
-    models = _get_register_models()
+    models = _get_register_models(exclude_page_id=exclude_page_id)
     for reg in registers:
         if reg not in models:
             raise ValueError(f"Unknown oracle register: {reg!r}")

@@ -266,3 +266,14 @@ class NistF29Result(TypedResult):
     target_input: str
     matrix_rank: Dict[str, Any]
     spectral_blue_noise: Dict[str, Any]
+
+
+class ExactCpsatResult(TypedResult):
+    """Result of optional OR-Tools CP-SAT exact certifier and UNSAT-core prover."""
+    target_input: str
+    mode: str
+    status: str
+    k_plain: Optional[int]
+    optimality_gap: Optional[float]
+    unsat_core_assumptions: Optional[List[str]]
+    error: Optional[str]

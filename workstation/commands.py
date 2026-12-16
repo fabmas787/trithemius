@@ -18,6 +18,10 @@ AUTO_TIER_CONTROLLED_FLAGS: Tuple[Tuple[str, str], ...] = (
     ("hill_dim", "--hill-dim"),
     ("extended_dict", "--extended-dict"),
     ("randomize", "--randomize"),
+    ("quagmire", "--quagmire"),
+    ("gromark", "--gromark"),
+    ("prng", "--prng"),
+    ("homophonic", "--homophonic"),
     ("algebraic", "--algebraic"),
     ("rsa_audit", "--rsa-audit"),
     ("ecc_stream", "--ecc-stream"),
@@ -35,6 +39,10 @@ _P3_INCOMPATIBLE_STANDARD_FLAGS: Tuple[Tuple[str, str], ...] = (
     ("hill_dim", "--hill-dim"),
     ("sbox", "--sbox"),
     ("route_2d", "--route-2d"),
+    ("quagmire", "--quagmire"),
+    ("gromark", "--gromark"),
+    ("prng", "--prng"),
+    ("homophonic", "--homophonic"),
     ("auto", "--auto"),
     ("f_skip", "--f-skip"),
     ("include_rotations", "--rotations"),
@@ -179,6 +187,10 @@ VALID_CRACK_STAGES = frozenset({
     "sbox",
     "extended-dict",
     "randomize",
+    "quagmire",
+    "gromark",
+    "prng",
+    "homophonic",
     "hill:2",
     "hill:3",
     "hill:4",
@@ -194,6 +206,10 @@ _STAGE_TO_KWARG: Dict[str, Tuple[str, Any]] = {
     "sbox": ("sbox", True),
     "extended-dict": ("extended_dict", True),
     "randomize": ("randomize", True),
+    "quagmire": ("quagmire", True),
+    "gromark": ("gromark", True),
+    "prng": ("prng", True),
+    "homophonic": ("homophonic", True),
     "hill:2": ("hill_dim", 2),
     "hill:3": ("hill_dim", 3),
     "hill:4": ("hill_dim", 4),
@@ -317,6 +333,31 @@ def validate_ecc_stream_options(options: Dict[str, Any]) -> Optional[str]:
         except ValueError as exc:
             return str(exc)
     return _validate_p3_timeout(options.get("timeout"), "ecc-stream")
+
+
+def validate_exact_cpsat_options(options: Dict[str, Any]) -> Optional[str]:
+    """Validate option bounds for the exact-cpsat subcommand."""
+    mode = options.get("mode")
+    if mode is not None and str(mode).strip().lower() not in ("masc_bigram", "homophonic_bigram"):
+        return f"--mode must be masc_bigram or homophonic_bigram, got {mode!r}"
+    k_plain = options.get("k_plain")
+    if k_plain is not None:
+        if isinstance(k_plain, bool) or not isinstance(k_plain, int) or not (20 <= k_plain <= 29):
+            return f"--k-plain must be between 20 and 29, got {k_plain!r}"
+    workers = options.get("workers")
+    if workers is not None:
+        if isinstance(workers, bool) or not isinstance(workers, int) or not (1 <= workers <= 16):
+            return f"--workers must be between 1 and 16, got {workers!r}"
+    return _validate_p3_timeout(options.get("timeout"), "exact-cpsat")
+
+
+def validate_prng_budget(prng_budget: Any) -> Optional[str]:
+    """Validate --prng-budget bounds."""
+    if prng_budget is None:
+        return None
+    if isinstance(prng_budget, bool) or not isinstance(prng_budget, int) or not (0 <= prng_budget <= 1_000_000):
+        return f"--prng-budget must be between 0 and 1000000, got {prng_budget!r}"
+    return None
 
 
 def validate_crack_auto_conflicts(auto: bool, options: Dict[str, Any]) -> Optional[str]:
@@ -503,7 +544,7 @@ COMMAND_SPECS = (
             '9. Deep Mode (--preset deep / --stage deep): 812-space affine transforms, autokey, and cross-page running-key correlation.\n'
             '10. Verification & Ledger: Monte Carlo surrogate shuffle test and persistent SQLite logging.\n\n'
             'Presets (--preset): fast, standard (default), deep, exhaustive, auto.\n'
-            'Stages (--stage): deep, compound, f-skip, rotations, anti-repeat, route-2d, sbox, extended-dict, randomize, hill:2|3|4.\n\n'
+            'Stages (--stage): deep, compound, f-skip, rotations, anti-repeat, route-2d, sbox, extended-dict, randomize, quagmire, gromark, prng, homophonic, hill:2|3|4.\n\n'
             'Note: the dual-reading rune ᛡ decodes canonically as IA (e.g. INSTRUCTIAN); candidates whose\n'
             'Latin differs additionally show a Wiki Orthography line reading ᛡ as IO (e.g. INSTRUCTION).\n'
             'Use --json to read the plaintext_latin_wiki field directly.\n\n'
@@ -527,6 +568,7 @@ COMMAND_SPECS = (
             Option(flags=('--betting-mc',), action='store_true', type=str, default=None, choices=(), help='Use binomial-mixture betting sequential Monte Carlo for early stopping', advanced=True),
             Option(flags=('--glm',), action='store_true', type=str, default=None, choices=(), help='Score shortlist candidates with 4-gram GLM Z_29 language model', advanced=True),
             Option(flags=('--fdr',), action='store_true', type=str, default=None, choices=(), help='Apply Donation e-LOND sequential FDR gating on significance', advanced=True),
+            Option(flags=('--prng-budget',), action='store', type=int, default=0, choices=(), help='Expand per-second PRNG timestamp sweep up to N seeds (default: 0)', advanced=True),
         ),
         examples=('/crack 56', '/crack 56 --preset auto', '/crack 56 --preset deep', '/crack 56 --stage f-skip,rotations', '/crack corpus/page_56_runes.md', '/crack "ᛠᛁᚪ᛫ᛋᚣᛗᛞᚣᛋ᛫ᛒᛞᛄᛞ..."'),
         handler='run_crack',
@@ -583,6 +625,25 @@ COMMAND_SPECS = (
         handler='run_ecc_stream',
     ),
     CommandSpec(
+        name='exact-cpsat',
+        aliases=(),
+        syntax='/exact-cpsat <text_filepath_or_page> [--mode masc_bigram|homophonic_bigram] [--k-plain N] [--crib C:P] [--no-word-patterns] [--timeout SEC] [--seed N]',
+        summary='Optional exact OR-Tools CP-SAT bigram certifier & UNSAT-core prover',
+        description='Certifies exact optimality gaps or infeasibility UNSAT cores over GF(29) bigram\nand 1/2-rune word-pattern constraints using optional Google OR-Tools CP-SAT.',
+        category='CRYPTANALYSIS & SACRED NUMEROLOGY',
+        args=(Arg(name='target', kind='token', choices=(), optional=False, default=None, help='Runes, filepath, or corpus page'),),
+        options=(
+            Option(flags=('--mode',), action='store', type=str, default='masc_bigram', choices=('masc_bigram', 'homophonic_bigram'), help='Model mode (default: masc_bigram)'),
+            Option(flags=('--k-plain',), action='store', type=int, default=29, choices=(), help='Plaintext alphabet size 20..29 (default: 29)'),
+            Option(flags=('--crib',), action='store', type=str, default=None, choices=(), help='Optional comma-separated cipher:plain index pairs (e.g. 1:5,2:10)'),
+            Option(flags=('--no-word-patterns',), action='store_true', type=str, default=None, choices=(), help='Disable 1-rune and 2-rune Futhorc word-pattern assumptions'),
+            Option(flags=('--timeout',), action='store', type=float, default=None, choices=(), help='Wall-clock cap in seconds (0 < t <= 60, default: 15)'),
+            Option(flags=('--seed',), action='store', type=int, default=None, choices=(), help='Deterministic PRNG seed'),
+        ),
+        examples=('/exact-cpsat 56', '/exact-cpsat 18 --mode homophonic_bigram --k-plain 26'),
+        handler='run_exact_cpsat',
+    ),
+    CommandSpec(
         name='crack-batch',
         aliases=(),
         syntax='crack-batch [options] (CLI only)',
@@ -636,13 +697,15 @@ COMMAND_SPECS = (
     CommandSpec(
         name='triage',
         aliases=(),
-        syntax='/triage <text_filepath_or_page>',
+        syntax='/triage <text_filepath_or_page> [--falsify]',
         summary='Statistical triage & cipher family classification',
-        description='Computes unigram IC, normalized kappa (29*IC), bigram IC, conditional entropy,\nand word-length distribution to classify ciphertext into Monoalphabetic, Periodic\nPolyalphabetic, Transposition, or Stream/OTP cipher families.',
+        description='Computes unigram IC, normalized kappa (29*IC), bigram IC, conditional entropy,\nand word-length distribution to classify ciphertext into Monoalphabetic, Periodic\nPolyalphabetic, Transposition, or Stream/OTP cipher families. Pass --falsify to run\nfree structural falsifiers (Playfair parity, absent symbols, quasigroup slots, isomorphs).',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
         args=(Arg(name='target', kind='token', choices=(), optional=False, default=None, help='Target page or runes'),),
-        options=(),
-        examples=('/triage 56', '/triage corpus/page_00_runes.md'),
+        options=(
+            Option(flags=('--falsify',), action='store_true', type=str, default=None, choices=(), help='Include A8+ free structural falsifiers and A6 isomorph scan'),
+        ),
+        examples=('/triage 56', '/triage 18 --falsify', '/triage corpus/page_00_runes.md'),
         handler='run_triage',
     ),
     CommandSpec(
@@ -660,13 +723,16 @@ COMMAND_SPECS = (
     CommandSpec(
         name='crib',
         aliases=(),
-        syntax='/crib <text_filepath_or_page> <crib_word>',
+        syntax='/crib <text_filepath_or_page> <crib_word> [--fuzzy] [--max-skips N]',
         summary='Slide crib word to extract & analyze implied key fragments',
-        description='Slides candidate crib across all ciphertext positions and evaluates implied\nkeystream fragments: Berlekamp-Massey linear complexity over GF(29), constant\nfinite differences, and O(1) matching against precomputed deterministic stream hash bank.',
+        description='Slides candidate crib across all ciphertext positions and evaluates implied\nkeystream fragments: Berlekamp-Massey linear complexity over GF(29), constant\nfinite differences, and O(1) matching against precomputed deterministic stream hash bank.\nPass --fuzzy or --max-skips N to tolerate anti-repeat or Fehu pointer skips.',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
         args=(Arg(name='target', kind='token', choices=(), optional=False, default=None, help='Target page or runes'), Arg(name='crib_word', kind='token', choices=(), optional=False, default=None, help='Crib word')),
-        options=(),
-        examples=('/crib 56 DIVINITY', '/crib 56 WELCOME', '/crib corpus/page_56_runes.md SACRED'),
+        options=(
+            Option(flags=('--fuzzy',), action='store_true', type=str, default=None, choices=(), help='Enable skip-tolerant fuzzy crib dragging'),
+            Option(flags=('--max-skips',), action='store', type=int, default=0, choices=(), help='Maximum pointer skips inside crib window (0..4, default: 0)'),
+        ),
+        examples=('/crib 56 DIVINITY', '/crib 56 DIVINITY --fuzzy --max-skips 2', '/crib corpus/page_56_runes.md SACRED'),
         handler='run_crib',
     ),
     CommandSpec(
@@ -714,11 +780,11 @@ COMMAND_SPECS = (
     CommandSpec(
         name='running-key-scan',
         aliases=(),
-        syntax='/running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N] [--force] [--f-skip]',
-        summary='Sliding window running-key scan across canonical reference texts',
-        description='Scans all .txt reference texts in corpus/reference_texts/ across shift modes,\nskipping already-completed sweeps via O(1) batch_digest unless --force is set. Pass --f-skip to also test Fehu-skip.',
+        syntax='/running-key-scan <page> [--ref-dir DIR] [--step N] [--top-k N] [--force] [--f-skip] [--depth] [--max-drift N]',
+        summary='Sliding window running-key scan & skip-tolerant depth alignment',
+        description='Scans all .txt reference texts in corpus/reference_texts/ across shift modes,\nskipping already-completed sweeps via O(1) batch_digest unless --force is set. Pass --f-skip to also test Fehu-skip.\nPass --depth to run skip-tolerant cross-page depth alignment.',
         category='CRYPTANALYSIS & SACRED NUMEROLOGY',
-        args=(Arg(name='page', kind='token', choices=(), optional=False, default=None, help='Ciphertext page'),),
+        args=(Arg(name='page', kind='token', choices=(), optional=False, default=None, help='Ciphertext page or range (e.g. 18,19 for --depth)'),),
         options=(
             Option(flags=('--ref-dir',), help='Reference texts directory'),
             Option(flags=('--step',), type=int, default=1, help='Sliding window step size'),
@@ -726,9 +792,11 @@ COMMAND_SPECS = (
             Option(flags=('--limit', '-l'), type=int, help='Alias for --top-k'),
             Option(flags=('--force',), action='store_true', help='Re-scan even if batch_digest is already recorded in ledger'),
             Option(flags=('--f-skip',), action='store_true', help='Also test cleartext Fehu (F) keystream pause mode'),
+            Option(flags=('--depth',), action='store_true', help='Run skip-tolerant cross-page depth alignment instead of reference-text scan'),
+            Option(flags=('--max-drift',), type=int, default=8, help='Maximum monotonic skip drift band for --depth (default: 8)'),
             Option(flags=('--page', '-p'), help='CLI only: ciphertext page instead of the positional argument'),
         ),
-        examples=('/running-key-scan 56', '/running-key-scan 56 --step 2 --top-k 10', '/running-key-scan 56 --force'),
+        examples=('/running-key-scan 56', '/running-key-scan 18,19 --depth', '/running-key-scan 56 --step 2 --top-k 10', '/running-key-scan 56 --force'),
         handler='run_running_key_scan',
     ),
     CommandSpec(

@@ -75,6 +75,8 @@ TRITHEMIUS WORKSTATION — COMPLETE COMMAND REFERENCE MANUAL
                                   Pollard rho/p-1, Batch GCD)
   /ecc-stream                     Bounded short-Weierstrass E(F_p) coordinate
                                   keystream sweep
+  /exact-cpsat                    Optional exact OR-Tools CP-SAT bigram
+                                  certifier & UNSAT-core prover
   /crack-batch                    CLI only: unattended sequential batch sweep
                                   across unsolved corpus pages
   /ledger, /attempts              Inspect recorded cryptanalytic attempts in
@@ -91,8 +93,8 @@ TRITHEMIUS WORKSTATION — COMPLETE COMMAND REFERENCE MANUAL
                                   Shannon entropy
   /running-key                    GF(29) running-key decryption against
                                   reference text
-  /running-key-scan               Sliding window running-key scan across
-                                  canonical reference texts
+  /running-key-scan               Sliding window running-key scan & skip-
+                                  tolerant depth alignment
   /key-sweep, /keysweep           Batch-test large key lists at once with
                                   Metal GPU & compressed TestedKeySet dedup
   /lexicon                        Inspect master vocabulary, philosophical

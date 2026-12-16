@@ -388,6 +388,17 @@ class ConsoleRenderer:
             print(f"| Word Lengths:        {top_lens}")
         print(f"| Cipher Diagnosis:    [{data.get('classification', 'UNKNOWN')}]")
         print(f"| Recommendation:      {data.get('recommendation', '')}")
+        fals = data.get("falsification")
+        if isinstance(fals, dict):
+            pf = fals.get("playfair_parity") or {}
+            qg = fals.get("quasigroup_slots") or {}
+            ab = fals.get("absent_symbols") or {}
+            print(f"| Playfair Parity:     {pf.get('verdict', 'n/a')} (compatible={pf.get('playfair_compatible')})")
+            print(f"| Absent Symbols:      {ab.get('active_symbols', 29)}/29 active")
+            print(f"| Quasigroup Slots:    {qg.get('verdict', 'n/a')} (doublets={qg.get('observed_doublets', 0)})")
+        iso = data.get("isomorphs")
+        if isinstance(iso, dict):
+            print(f"| Pattern Isomorphs:   max_Z={iso.get('max_z_score', 0.0):+.3f} p_adj={iso.get('min_p_adj', 1.0):.6f} sig={iso.get('is_significant')}")
         print("+--------------------------------------------------------------------------\n")
 
 
@@ -419,7 +430,8 @@ class ConsoleRenderer:
             for h in hits[:10]:
                 match_str = h.get("bank_match") or ("Lexicon Word" if h.get("is_lexicon_word") else "-")
                 alg_str = f"Diff-deg {h.get('algebraic_order')}" if h.get('algebraic_order') is not None else "-"
-                print(f"|  {h.get('position'):<4d} {h.get('implied_key_runes'):<12} LC={h.get('linear_complexity'):<8d} {alg_str:<10} {match_str}")
+                sk_str = f" skips={h.get('skips_used')}" if h.get("skips_used") else ""
+                print(f"|  {h.get('position'):<4d} {h.get('implied_key_runes'):<12} LC={h.get('linear_complexity'):<8d} {alg_str:<10} {match_str}{sk_str}")
         else:
             print("| No significant linear recurrences or stream bank matches found for this crib.")
         print("+--------------------------------------------------------------------------\n")
@@ -451,6 +463,20 @@ class ConsoleRenderer:
     def print_running_key_scan(self, data: dict):
         if "error" in data:
             print(f"\n[!] Error: {data['error']}\n")
+            return
+
+        if data.get("depth") and isinstance(data.get("depth_alignments"), dict):
+            da = data["depth_alignments"]
+            print("\n+--- [GF(29) SKIP-TOLERANT CROSS-PAGE DEPTH ALIGNMENT] --------------------")
+            print(f"| Pages Analyzed:  {da.get('n_pages', 0)} ({da.get('n_pairs_tested', 0)} pairs, Z_crit={da.get('z_crit', 4.0):.4f})")
+            print(f"| Significant:     {da.get('significant_count', 0)} | Clusters (m>=3): {len(da.get('clusters', []))}")
+            for p in (da.get("pairs") or [])[:10]:
+                print(
+                    f"|   {p.get('page_a')} <-> {p.get('page_b')}: "
+                    f"Z={p.get('z_score', 0):+.3f} sig={p.get('is_significant')} "
+                    f"aligned={p.get('n_aligned', 0)} skips=({p.get('skips_a', 0)},{p.get('skips_b', 0)})"
+                )
+            print("+--------------------------------------------------------------------------\n")
             return
 
         print("\n+--- [GF(29) RUNNING-KEY REFERENCE SCAN] ----------------------------------")
@@ -726,4 +752,22 @@ class ConsoleRenderer:
                 f"(exceeds_ceiling={cg.get('exceeds_nonlanguage_ceiling')}) | "
                 f"split_half_gap={sh.get('generalization_gap', 0.0):+.4f}"
             )
+        print("+--------------------------------------------------------------------------\n")
+
+    def print_exact_cpsat(self, data: dict):
+        print("\n+--- [OR-TOOLS EXACT CP-SAT CERTIFIER] -----------------------------------")
+        if data.get("error"):
+            print(f"| Status:          {data.get('status', 'unavailable')}")
+            print(f"| Note:            {data['error']}")
+            print("+--------------------------------------------------------------------------\n")
+            return
+        print(f"| Target:          {data.get('target_input', '')}")
+        print(f"| Mode:            {data.get('mode')} (k_plain={data.get('k_plain')})")
+        print(f"| Solver Status:   {data.get('status')}")
+        if data.get("optimality_gap") is not None:
+            print(f"| Optimality Gap:  {data.get('optimality_gap')} (obj={data.get('objective_value')}, bound={data.get('best_bound')})")
+        if data.get("unsat_core_assumptions"):
+            print(f"| UNSAT Core:      {', '.join(data['unsat_core_assumptions'][:10])}")
+        if data.get("plaintext_latin"):
+            print(f"| Preview:         {str(data['plaintext_latin'])[:56]}")
         print("+--------------------------------------------------------------------------\n")

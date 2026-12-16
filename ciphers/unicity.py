@@ -71,6 +71,52 @@ def estimate_keyspace_entropy_bits(family: str, **params: Any) -> float:
         return 3.0 * _LOG2_29
     if fam == "anti_repeat_stream":
         return 2.0 * _LOG2_29
+    if fam in ("quagmire_1", "quagmire_2", "quagmire_3"):
+        period = _require_pos_int(params, "period")
+        perm_bits = (
+            math.log2(_require_pos_int(params, "vocab_size"))
+            if params.get("vocab_size") is not None
+            else math.fsum(math.log2(k) for k in range(1, 30))
+        )
+        return perm_bits + period * _LOG2_29
+    if fam == "quagmire_4":
+        period = _require_pos_int(params, "period")
+        perm_bits = (
+            2.0 * math.log2(_require_pos_int(params, "vocab_size"))
+            if params.get("vocab_size") is not None
+            else 2.0 * math.fsum(math.log2(k) for k in range(1, 30))
+        )
+        return perm_bits + period * _LOG2_29
+    if fam == "gromark_z29":
+        primer_len = _require_pos_int(params, "primer_len")
+        base_raw = params.get("base", 29)
+        if isinstance(base_raw, bool) or not isinstance(base_raw, int) or base_raw < 2:
+            raise ValueError(f"base must be an integer >= 2, got {base_raw!r}")
+        primer_bits = primer_len * math.log2(base_raw)
+        if params.get("arbitrary_alphabet"):
+            alpha_bits = math.fsum(math.log2(k) for k in range(1, 30))
+        elif params.get("vocab_size") is not None:
+            alpha_bits = math.log2(_require_pos_int(params, "vocab_size"))
+        else:
+            alpha_bits = 0.0
+        return primer_bits + alpha_bits
+    if fam == "homophonic_reduced":
+        k_plain = _require_pos_int(params, "k_plain", default=26)
+        if k_plain < 2 or k_plain > 29:
+            raise ValueError(f"k_plain must be in 2..29, got {k_plain!r}")
+        return 29.0 * math.log2(k_plain)
+    if fam == "prng_sweep":
+        seed_count = _require_pos_int(params, "seed_count", default=1000)
+        api_count = _require_pos_int(params, "api_count", default=4)
+        mapping_count = _require_pos_int(params, "mapping_count", default=3)
+        return math.log2(max(1, seed_count * api_count * mapping_count))
+    if fam == "quasigroup_isotopic":
+        perm_count = _require_pos_int(params, "perm_count", default=2)
+        return perm_count * math.fsum(math.log2(k) for k in range(1, 30))
+    if fam == "quasigroup_general":
+        return 1510.0
+    if fam == "chaocipher29":
+        return 2.0 * math.fsum(math.log2(k) for k in range(1, 30))
     raise ValueError(f"Unknown cipher family: {family!r}")
 
 

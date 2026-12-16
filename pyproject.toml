@@ -10,6 +10,9 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = []
 
+[project.optional-dependencies]
+exact = ["ortools>=9.9,<10.0"]
+
 [project.scripts]
 trithemius = "workstation.cli.parser:main"
 

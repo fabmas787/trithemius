@@ -1,7 +1,7 @@
 # Cipher Tools
 
 ## Overview
-Offline $\text{GF}(29)$ cryptanalysis, statistical rigor, steganalysis, and hardware-accelerated solver package (**40 Python modules + 3 native C/Objective-C sources**, paired with the optional Tier-2C Rust crate `../trithemius_rs/`) for *Liber Primus* research. All modules are pure `ciphers/` packages with zero imports from `workstation/` and only optional/lazy imports from `agents.ledger` (`taxonomy.py`, `running_key.py`, `layout.py`, `lexicon.py`), preserving transparent pure-Python/NumPy fallbacks when native, Rust, Metal, or ANE acceleration is unavailable.
+Offline $\text{GF}(29)$ cryptanalysis, statistical rigor, steganalysis, and hardware-accelerated solver package (**46 Python modules + 3 native C/Objective-C sources**, paired with the optional Tier-2C Rust crate `../trithemius_rs/`) for *Liber Primus* research. All modules are pure `ciphers/` packages with zero imports from `workstation/` and only optional/lazy imports from `agents.ledger` (`taxonomy.py`, `running_key.py`, `layout.py`, `lexicon.py`), preserving transparent pure-Python/NumPy fallbacks when native, Rust, Metal, or ANE acceleration is unavailable.
 
 ## Interface
 
@@ -80,6 +80,13 @@ passed, metrics = is_plausible_english("WELCOME PILGRIMS ON THE SACRED PATH")
   - `spectral_masc.py`: `SparseNgramLM`, `GeneralizedSkipKneserNeyLM`, `spectral_vc_partition`, `build_high_order_z29_lm`, `build_glm_z29_lm`, `sinkhorn_knopp_log`, `hungarian_linear_assignment`, `project_affinity_bijection`, `solve_masc_beam_search`, `azdecrypt_structural_diagnostics`, `solve_hafer_ambiguous_shift`
   - `skip_beam.py`: `FstRule`, `simulate_anti_repeat_cipher`, `decode_skip_aware_beam`, `unified_fst_sweep`, `plant_and_recover_benchmark`
   - `transposition_2d.py`: `period_p_repeating_bigram_scan`, `lag_repulsion_and_bigram_ic_scan`, `sweep_2d_routes_z29`, `multichannel_dft_periodogram`, `lag_mutual_information`, `recurrence_radon_projection`
+  - `falsify.py`: `playfair_parity_test`, `absent_symbol_depletion_test`, `quasigroup_doublet_slot_test`, `simulate_chaocipher29`, `decrypt_chaocipher29`, `simulate_isotopic_quasigroup`, `decrypt_isotopic_quasigroup`, `compare_dynamic_fingerprints`, `run_free_falsification_suite`
+  - `isomorph.py`: `canonical_pattern`, `isomorph_scan`, `drag_crib_fuzzy`
+  - `depth_align.py`: `build_english_diff_llr_table`, `align_depth_pair`, `scan_multi_page_depth`
+  - `quagmire_gromark.py`: `build_mixed_alphabet`, `quagmire_encrypt`, `quagmire_decrypt`, `gromark_expand_keystream`, `gromark_encrypt`, `gromark_decrypt`, `solve_quagmire_z29`, `solve_gromark_z29`
+  - `prng_sweep.py`: `gen_mt19937_py`, `gen_glibc_lcg`, `gen_glibc_random_type3`, `gen_java_random`, `gen_rc4_bytes`, `build_cicada_seed_bank`, `sweep_prng_hypotheses`, `annihilation_scan`
+  - `homophonic.py`: `em_hmm_signal_test`, `homophonic_gibbs_solve`
+  - `exact_cpsat.py` *(optional extra `.[exact]` / `ortools`)*: `OptionalDependencyError`, `is_cpsat_available`, `solve_exact_cpsat`
   - `book_xor.py`: `BookIndex`, `AnchorWordLattice`, `multi_stream_combine`, `xor_depth_crib_drag`, `shake_xof_keystream`
   - `lattice29.py`: `lll_reduce_exact`, `babai_nearest_plane`, `coppersmith_univariate_small_roots`, `gematria_subset_sum`, `find_gematria_linear_relations`, `detect_truncated_lcg_mod29`
   - `segmentation.py`: `segment_latin_viterbi`, `segment_runes_viterbi`

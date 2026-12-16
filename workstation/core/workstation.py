@@ -40,6 +40,7 @@ from workstation.core.results import (
     OracleEvalResult,
     StegoDctResult,
     NistF29Result,
+    ExactCpsatResult,
 )
 from workstation.services.corpus_service import CorpusService
 from workstation.services.system_service import SystemService
@@ -156,6 +157,11 @@ class TerminalWorkstation:
         hill_dim: int = 0,
         sbox: bool = False,
         route_2d: bool = False,
+        quagmire: bool = False,
+        gromark: bool = False,
+        prng: bool = False,
+        prng_budget: int = 0,
+        homophonic: bool = False,
         use_metal: bool = True,
         use_ane: bool = True,
         zlead: bool = False,
@@ -197,6 +203,11 @@ class TerminalWorkstation:
             hill_dim=hill_dim,
             sbox=sbox,
             route_2d=route_2d,
+            quagmire=quagmire,
+            gromark=gromark,
+            prng=prng,
+            prng_budget=prng_budget,
+            homophonic=homophonic,
             use_metal=use_metal,
             use_ane=use_ane,
             zlead=zlead,
@@ -253,14 +264,14 @@ class TerminalWorkstation:
             top_k=top_k,
         )
 
-    def run_triage(self, target: str) -> TriageResult:
-        return self.ciphers.run_triage(target)
+    def run_triage(self, target: str, falsify: bool = False) -> TriageResult:
+        return self.ciphers.run_triage(target, falsify=falsify)
 
     def run_period(self, target: str, max_period: int = 30) -> PeriodResult:
         return self.ciphers.run_period(target, max_period=max_period)
 
-    def run_crib(self, target: str, crib: str) -> CribResult:
-        return self.ciphers.run_crib(target, crib)
+    def run_crib(self, target: str, crib: str, fuzzy: bool = False, max_skips: int = 0) -> CribResult:
+        return self.ciphers.run_crib(target, crib, fuzzy=fuzzy, max_skips=max_skips)
 
     def run_running_key(
         self,
@@ -280,6 +291,8 @@ class TerminalWorkstation:
         top_k: int = 5,
         force: bool = False,
         f_skip: bool = False,
+        depth: bool = False,
+        max_drift: int = 8,
         dedup_db_path: Optional[str] = None,
         progress_callback: Optional[Callable[[Any], None]] = None,
         cancel_event: Optional[Any] = None,
@@ -291,6 +304,8 @@ class TerminalWorkstation:
             top_k=top_k,
             force=force,
             f_skip=f_skip,
+            depth=depth,
+            max_drift=max_drift,
             dedup_db_path=dedup_db_path,
             progress_callback=progress_callback,
             cancel_event=cancel_event,
@@ -368,6 +383,12 @@ class TerminalWorkstation:
         if isinstance(res, dict) and "calc_steps" in res:
             self.last_calc_steps = res.get("calc_steps", [])
         return res
+
+    def run_exact_cpsat(self, *args: Any, **kwargs: Any) -> ExactCpsatResult:
+        return self.ciphers.run_exact_cpsat(*args, **kwargs)
+
+    def print_exact_cpsat(self, res: ExactCpsatResult) -> None:
+        self.ui.print_exact_cpsat(res)
 
     # -------------------------------------------------------------------------
     # Corpus & Document Operations (Delegated to CorpusService)

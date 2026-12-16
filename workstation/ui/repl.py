@@ -202,6 +202,7 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
     mc_mode = "besag_clifford"
     use_glm = False
     use_donation_fdr = False
+    prng_budget = 0
     auto = False
     timeout = None
     interrupter_mode = None
@@ -249,6 +250,12 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
                     return None, err
             elif norm_flag in ("hill-dim", "hilldim"):
                 hill_dim, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=0, desc="a non-negative integer"
+                )
+                if err:
+                    return None, err
+            elif norm_flag in ("prng-budget", "prngbudget"):
+                prng_budget, i, err = _parse_int_option(
                     args, i, norm_flag, has_inline, inline_val, min_val=0, desc="a non-negative integer"
                 )
                 if err:
@@ -406,6 +413,11 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
         "hill_dim": int(resolved.get("hill_dim", 0)),
         "sbox": bool(resolved.get("sbox", False)),
         "route_2d": bool(resolved.get("route_2d", False)),
+        "quagmire": bool(resolved.get("quagmire", False)),
+        "gromark": bool(resolved.get("gromark", False)),
+        "prng": bool(resolved.get("prng", False)),
+        "prng_budget": prng_budget,
+        "homophonic": bool(resolved.get("homophonic", False)),
         "crib_limit": crib_limit if crib_limit is not None else resolved.get("crib_limit"),
         "top_k": eff_top_k,
         "seed": seed,
@@ -430,6 +442,11 @@ def _parse_crack_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
     p3_err = validate_crack_p3_options(result)
     if p3_err:
         return None, p3_err
+    from workstation.commands import validate_prng_budget
+
+    pb_err = validate_prng_budget(prng_budget)
+    if pb_err:
+        return None, pb_err
     result["max_degree"] = max_degree if max_degree is not None else 2
     result["max_monomials"] = max_monomials if max_monomials is not None else 256
     result["ecc_prime"] = ecc_prime if ecc_prime is not None else 3301
@@ -588,6 +605,8 @@ def _parse_running_key_scan_args(args: List[str]) -> tuple[Optional[dict], Optio
     top_k = 5
     force = False
     f_skip = False
+    depth = False
+    max_drift = 8
     pos_page = None
     flag_page = None
     i = 0
@@ -616,12 +635,20 @@ def _parse_running_key_scan_args(args: List[str]) -> tuple[Optional[dict], Optio
                 )
                 if err:
                     return None, err
+            elif norm_flag in ("max-drift",):
+                max_drift, i, err = _parse_int_option(
+                    args, i, norm_flag, has_inline, inline_val, min_val=1, desc="a positive integer"
+                )
+                if err:
+                    return None, err
             elif has_inline:
                 return None, f"--{norm_flag} does not take a value"
             elif norm_flag == "force":
                 force = True
             elif norm_flag in ("f-skip", "fskip"):
                 f_skip = True
+            elif norm_flag == "depth":
+                depth = True
             else:
                 return None, f"unknown option '--{norm_flag}'"
         elif pos_page is None:
@@ -640,7 +667,72 @@ def _parse_running_key_scan_args(args: List[str]) -> tuple[Optional[dict], Optio
         "top_k": top_k,
         "force": force,
         "f_skip": f_skip,
+        "depth": depth,
+        "max_drift": max_drift,
     }, None
+
+
+def _parse_exact_cpsat_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
+    from workstation.commands import validate_exact_cpsat_options
+
+    if not args:
+        return None, "missing target runes, filepath, or page"
+    mode = "masc_bigram"
+    k_plain = 29
+    crib = None
+    enforce_word_patterns = True
+    timeout = None
+    seed = None
+    clean: List[str] = []
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a.startswith("-"):
+            nf, has_in, in_val = a.lstrip("-").lower().partition("=")
+            if nf == "mode":
+                mode, i, err = _parse_value_option(args, i, nf, has_in, in_val)
+                if err:
+                    return None, err
+            elif nf == "k-plain":
+                k_plain, i, err = _parse_int_option(args, i, nf, has_in, in_val, min_val=20, desc="an integer in 20..29")
+                if err:
+                    return None, err
+            elif nf == "crib":
+                crib, i, err = _parse_value_option(args, i, nf, has_in, in_val)
+                if err:
+                    return None, err
+            elif nf == "timeout":
+                timeout, i, err = _parse_float_option(args, i, nf, has_in, in_val, min_val=0.0, exclusive_min=True, desc="a positive number")
+                if err:
+                    return None, err
+            elif nf == "seed":
+                seed, i, err = _parse_int_option(args, i, nf, has_in, in_val, min_val=None, desc="an integer")
+                if err:
+                    return None, err
+            elif has_in:
+                return None, f"--{nf} does not take a value"
+            elif nf == "no-word-patterns":
+                enforce_word_patterns = False
+            else:
+                return None, f"unknown option '--{nf}'"
+        else:
+            clean.append(a)
+    if not clean:
+        return None, "missing target runes, filepath, or page"
+    opts = {
+        "target": " ".join(clean),
+        "mode": mode,
+        "k_plain": k_plain,
+        "crib": crib,
+        "enforce_word_patterns": enforce_word_patterns,
+        "timeout": timeout,
+        "seed": seed,
+    }
+    verr = validate_exact_cpsat_options(opts)
+    if verr:
+        return None, verr
+    return opts, None
 
 
 def _parse_key_sweep_args(args: List[str]) -> tuple[Optional[dict], Optional[str]]:
@@ -843,6 +935,35 @@ def validate_solver_command(command: str) -> Optional[str]:
     if cmd == "/ecc-stream":
         _, err = _parse_ecc_stream_args(args)
         return err
+    if cmd == "/exact-cpsat":
+        _, err = _parse_exact_cpsat_args(args)
+        return err
+    if cmd == "/triage":
+        for a in args:
+            if a.startswith("-") and a != "--falsify":
+                return f"unknown option {a!r}"
+        return None
+    if cmd == "/crib":
+        idx = 0
+        pos_c = 0
+        while idx < len(args):
+            a = args[idx]
+            idx += 1
+            if a.startswith("-"):
+                nf, has_in, in_val = a.lstrip("-").lower().partition("=")
+                if nf == "max-skips":
+                    _, idx, err = _parse_int_option(args, idx, nf, has_in, in_val, min_val=0, desc="a non-negative integer")
+                    if err:
+                        return err
+                elif nf == "fuzzy" and not has_in:
+                    continue
+                else:
+                    return f"unknown option '--{nf}'"
+            else:
+                pos_c += 1
+        if pos_c < 2:
+            return "Usage: /crib <text_or_page> <crib_word> [--fuzzy] [--max-skips N]"
+        return None
     if cmd == "/running-key-scan":
         _, err = _parse_running_key_scan_args(args)
         return err
@@ -1436,6 +1557,11 @@ def dispatch_repl_command(
                         hill_dim=parsed["hill_dim"],
                         sbox=parsed["sbox"],
                         route_2d=parsed["route_2d"],
+                        quagmire=parsed["quagmire"],
+                        gromark=parsed["gromark"],
+                        prng=parsed["prng"],
+                        prng_budget=parsed["prng_budget"],
+                        homophonic=parsed["homophonic"],
                         crib_limit=parsed["crib_limit"],
                         top_k=parsed["top_k"],
                         seed=parsed["seed"],
@@ -1541,6 +1667,30 @@ def dispatch_repl_command(
                 parameters={k: v for k, v in parsed_ecc.items() if k != "target"},
             )
 
+        elif cmd == "/exact-cpsat":
+            usage = "Usage: /exact-cpsat <target> [--mode masc_bigram|homophonic_bigram] [--k-plain N] [--crib C:P] [--no-word-patterns] [--timeout SEC] [--seed N]\n"
+            parsed_cp, err = _parse_exact_cpsat_args(args)
+            if err:
+                print(f"[!] {err}\n{usage}")
+                return None
+            return _run_recorded_repl(
+                cmd,
+                "exact-cpsat",
+                raw,
+                lambda: self.run_exact_cpsat(
+                    parsed_cp["target"],
+                    mode=parsed_cp["mode"],
+                    k_plain=parsed_cp["k_plain"],
+                    crib=parsed_cp["crib"],
+                    enforce_word_patterns=parsed_cp["enforce_word_patterns"],
+                    timeout=parsed_cp["timeout"],
+                    seed=parsed_cp["seed"],
+                ),
+                self.print_exact_cpsat,
+                target=parsed_cp["target"],
+                parameters={k: v for k, v in parsed_cp.items() if k != "target"},
+            )
+
         elif cmd == "/crack-batch":
             print(
                 "[!] /crack-batch is a CLI-only command. Run it from your shell:\n"
@@ -1559,16 +1709,30 @@ def dispatch_repl_command(
 
         elif cmd == "/triage":
             if not args:
-                print("Usage: /triage <text_or_page>\n")
+                print("Usage: /triage <text_or_page> [--falsify]\n")
             else:
-                target = " ".join(args)
+                falsify = False
+                t_parts: List[str] = []
+                for a in args:
+                    if a == "--falsify":
+                        falsify = True
+                    elif a.startswith("-"):
+                        print(f"[!] unknown option {a!r}\nUsage: /triage <text_or_page> [--falsify]\n")
+                        return None
+                    else:
+                        t_parts.append(a)
+                if not t_parts:
+                    print("Usage: /triage <text_or_page> [--falsify]\n")
+                    return None
+                target = " ".join(t_parts)
                 _run_recorded_repl(
                     cmd,
                     "triage",
                     raw,
-                    lambda: self.run_triage(target),
+                    lambda: self.run_triage(target, falsify=falsify),
                     self.print_triage,
                     target=target,
+                    parameters={"falsify": falsify},
                 )
 
         elif cmd == "/period":
@@ -1597,19 +1761,42 @@ def dispatch_repl_command(
             )
 
         elif cmd == "/crib":
-            if len(args) < 2:
-                print("Usage: /crib <text_or_page> <crib_word>\n")
+            usage = "Usage: /crib <text_or_page> <crib_word> [--fuzzy] [--max-skips N]\n"
+            fuzzy = False
+            max_skips = 0
+            pos_crib: List[str] = []
+            c_idx = 0
+            c_err = None
+            while c_idx < len(args):
+                a = args[c_idx]
+                c_idx += 1
+                if a.startswith("-"):
+                    nf, has_in, in_val = a.lstrip("-").lower().partition("=")
+                    if nf == "max-skips":
+                        max_skips, c_idx, c_err = _parse_int_option(args, c_idx, nf, has_in, in_val, min_val=0, desc="a non-negative integer")
+                        if c_err:
+                            break
+                    elif nf == "fuzzy" and not has_in:
+                        fuzzy = True
+                    else:
+                        c_err = f"unknown option '--{nf}'"
+                        break
+                else:
+                    pos_crib.append(a)
+            if c_err or len(pos_crib) < 2:
+                if c_err:
+                    print(f"[!] {c_err}")
+                print(usage)
                 return None
-            else:
-                _run_recorded_repl(
-                    cmd,
-                    "crib",
-                    raw,
-                    lambda: self.run_crib(args[0], args[1]),
-                    self.print_crib,
-                    target=args[0],
-                    parameters={"crib": args[1]},
-                )
+            _run_recorded_repl(
+                cmd,
+                "crib",
+                raw,
+                lambda: self.run_crib(pos_crib[0], pos_crib[1], fuzzy=fuzzy, max_skips=max_skips),
+                self.print_crib,
+                target=pos_crib[0],
+                parameters={"crib": pos_crib[1], "fuzzy": fuzzy, "max_skips": max_skips},
+            )
 
         elif cmd == "/opsec":
             if not args:
@@ -1721,6 +1908,8 @@ def dispatch_repl_command(
                     top_k=parsed["top_k"],
                     force=parsed["force"],
                     f_skip=parsed["f_skip"],
+                    depth=parsed["depth"],
+                    max_drift=parsed["max_drift"],
                     progress_callback=progress_callback,
                     cancel_event=cancel_event,
                 ),

@@ -441,12 +441,29 @@ class GeneralizedSkipKneserNeyLM:
         self,
         order: int = 4,
         bias_texts: Optional[Sequence[str]] = None,
+        exclude_page_id: Optional[str] = None,
     ) -> None:
         if order not in (4, 5):
             order = 4
         self.order = order
         self.hist_len = order - 1
-        self._bias_texts = list(bias_texts) if bias_texts else []
+        self._exclude_page_id = exclude_page_id.strip().lower() if exclude_page_id else None
+        raw_bias = list(bias_texts) if bias_texts else []
+        if self._exclude_page_id and raw_bias:
+            try:
+                from ciphers.solved_pages import SOLVED_PAGES_REGISTRY
+                excluded_frags: List[str] = []
+                for entry in SOLVED_PAGES_REGISTRY:
+                    if entry.id.lower() == self._exclude_page_id or self._exclude_page_id in entry.title.lower():
+                        excluded_frags.extend(entry.expected_latin_fragments or [])
+                if excluded_frags:
+                    raw_bias = [
+                        b for b in raw_bias
+                        if not any(frag and frag[:16] in b for frag in excluded_frags)
+                    ]
+            except Exception:
+                pass
+        self._bias_texts = raw_bias
         self._built = False
 
         # Packed 32-bit tables: key = (mask << 25) | (ctx_packed << 5) | target
@@ -634,6 +651,7 @@ def build_glm_z29_lm(
     order: int = 4,
     bias_texts: Optional[Sequence[str]] = None,
     cache_dir: Optional[Union[str, Path]] = None,
+    exclude_page_id: Optional[str] = None,
 ) -> GeneralizedSkipKneserNeyLM:
     """Build or load cached GeneralizedSkipKneserNeyLM (.pkl.gz)."""
     corpus_hash = "none"
@@ -642,16 +660,17 @@ def build_glm_z29_lm(
         corpus_hash = hashlib.sha256("|".join(mtimes).encode("utf-8")).hexdigest()[:12]
 
     bias_key = _compute_bias_cache_key(bias_texts)
+    excl_tag = f"_lopo_{hashlib.sha256(exclude_page_id.strip().lower().encode('utf-8')).hexdigest()[:8]}" if exclude_page_id else ""
     cache_file: Optional[Path] = None
     if cache_dir is not None:
         cdir = Path(cache_dir)
         cdir.mkdir(parents=True, exist_ok=True)
-        cache_file = cdir / f"z29_glm_v1_o{order}_{corpus_hash}{bias_key}.pkl.gz"
+        cache_file = cdir / f"z29_glm_v1_o{order}_{corpus_hash}{bias_key}{excl_tag}.pkl.gz"
         if cache_file.is_file():
             with gzip.open(cache_file, "rb") as fh:
                 return pickle.load(fh)
 
-    lm = GeneralizedSkipKneserNeyLM(order=order, bias_texts=bias_texts)
+    lm = GeneralizedSkipKneserNeyLM(order=order, bias_texts=bias_texts, exclude_page_id=exclude_page_id)
     if cache_file is not None:
         lm._ensure_built()
         tmp = cache_file.with_suffix(".tmp.gz")

@@ -5,7 +5,8 @@ Top-level package for the Trithemius Liber Primus Cryptanalytic Workstation. Def
 
 ## Interface
 - Package lazy exports (`__init__.py`): `TerminalWorkstation`, `ConsoleRenderer`, `Settings`, `main`, `JsonRenderer`, `TypedResult` via PEP 562 `__getattr__`.
-- Command metadata & validation (`commands.py`): `CRACK_PRESETS`, `VALID_CRACK_STAGES`, `resolve_crack_preset_and_stages()`, `AUTO_TIER_CONTROLLED_FLAGS`, `validate_crack_auto_conflicts()`, `validate_crack_p3_options()`, `validate_algebraic_options()`, `validate_rsa_audit_options()`, `validate_ecc_stream_options()`, `parse_ecc_curve_spec()`, `Arg`, `Option`, `CommandSpec`, `COMMAND_SPECS`, `COMMAND_REGISTRY`, `get_command()`, `CommandDoc`, `build_command_docs()`.
+- Command metadata & validation (`commands.py`): `CRACK_PRESETS`, `VALID_CRACK_STAGES`, `resolve_crack_preset_and_stages()`, `AUTO_TIER_CONTROLLED_FLAGS`, `validate_crack_auto_conflicts()`, `validate_crack_p3_options()`, `validate_algebraic_options()`, `validate_rsa_audit_options()`, `validate_ecc_stream_options()`, `validate_exact_cpsat_options()`, `validate_prng_budget()`, `parse_ecc_curve_spec()`, `Arg`, `Option`, `CommandSpec`, `COMMAND_SPECS`, `COMMAND_REGISTRY`, `get_command()`, `CommandDoc`, `build_command_docs()`.
+  - Supports `--stage` extensions (`quagmire`, `gromark`, `prng`, `homophonic`), `--prng-budget`, `/triage --falsify`, `/crib --fuzzy --max-skips N`, `/running-key-scan --depth --max-drift N`, and optional `/exact-cpsat` (`pip install -e '.[exact]'`).
 - Runtime settings (`settings.py`): `Settings`, `Settings.from_env_and_args()`, `current()`, `set_current()` (supports `TRITHEMIUS_*` env vars and optional `trithemius.toml` / `~/.config/trithemius/config.toml`).
 - Subpackages:
   - [`workstation/cli`](./cli/README.md): CLI argument parsing (`build_parser`, `cli_dispatch`, `main`) with shared global options (`--json`, `--low-spec`, `--no-metal`, `--no-ane`) and experiment journal wrapping.

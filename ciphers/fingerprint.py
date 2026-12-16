@@ -201,6 +201,79 @@ def simulate(family: str, plaintext: Sequence[int], rng: Optional[random.Random]
             prev_last = word[-1]
         return out[:total]
 
+    if fam == "quasigroup_loop":
+        if not plaintext:
+            return []
+        e = int(kw.get("right_identity", 14)) % n
+        sigma = list(range(n))
+        beta = list(range(n))
+        rng.shuffle(sigma)
+        rng.shuffle(beta)
+        inv_sigma = [0] * n
+        for idx_s, val_s in enumerate(sigma):
+            inv_sigma[val_s] = idx_s
+        be = beta[e]
+        prev = int(kw.get("iv", rng.randrange(n))) % n
+        out = []
+        for p_raw in plaintext:
+            p = int(p_raw) % n
+            c_val = sigma[(inv_sigma[prev] + beta[p] - be) % n]
+            out.append(c_val)
+            prev = c_val
+        return out
+
+    if fam == "chaocipher29":
+        if not plaintext:
+            return []
+        left = list(range(n))
+        right = list(range(n))
+        rng.shuffle(left)
+        rng.shuffle(right)
+        nadir = n // 2
+        out = []
+        for p_raw in plaintext:
+            p = int(p_raw) % n
+            idx = right.index(p)
+            c_val = left[idx]
+            out.append(c_val)
+            # Left wheel permute: bring idx to zenith, extract idx+1, insert at nadir
+            left = left[idx:] + left[:idx]
+            extracted_l = left.pop(1)
+            left.insert(nadir, extracted_l)
+            # Right wheel permute: bring idx to zenith, shift 1, extract idx+2 (now 2), insert at nadir
+            right = right[idx:] + right[:idx]
+            right = right[1:] + right[:1]
+            extracted_r = right.pop(2)
+            right.insert(nadir, extracted_r)
+        return out
+
+    if fam == "gromark_z29":
+        if not plaintext:
+            return []
+        lags = tuple(kw.get("lags", (5, 4)))
+        a, b = int(lags[0]), int(lags[1])
+        p_len = max(a, b)
+        ks = [rng.randrange(n) for _ in range(p_len)]
+        while len(ks) < len(plaintext):
+            ks.append((ks[-a] + ks[-b]) % n)
+        if kw.get("mixed"):
+            perm = list(range(n))
+            rng.shuffle(perm)
+            return [perm[(int(p) + ks[i]) % n] for i, p in enumerate(plaintext)]
+        return [(int(p) + ks[i]) % n for i, p in enumerate(plaintext)]
+
+    if fam == "quagmire3":
+        if not plaintext:
+            return []
+        period = max(1, int(kw.get("period", 7)))
+        perm = list(range(n))
+        rng.shuffle(perm)
+        inv_perm = [0] * n
+        for idx_p, val_p in enumerate(perm):
+            inv_perm[val_p] = idx_p
+        shifts = [rng.randrange(n) for _ in range(period)]
+        return [perm[(inv_perm[int(p) % n] + shifts[i % period]) % n] for i, p in enumerate(plaintext)]
+
     raise ValueError(f"Unknown cipher family: {family}")
 
 
